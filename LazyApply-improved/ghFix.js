@@ -254,6 +254,29 @@
     return !!a && norm(a) !== norm(shown);
   }
 
+  // ---------------------------------- text another extension wrote over --
+  const typed = new Map();
+  const isText = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && /^(text|email|tel|url|number|)$/.test(el.getAttribute("type") || ""))) && el.getAttribute("role") !== "combobox" && !el.getAttribute("aria-autocomplete") && !/location/i.test((el.id || "") + (el.name || ""));
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (!isText(el)) return;
+    if (e.isTrusted) typed.delete(el); // you typed: yours stays
+    else if (g.__lazyPick && g.__lazyPick.own() && el.value.trim()) typed.set(el, el.value);
+  }, true);
+  function restoreTyped() {
+    let n = 0;
+    for (const [el, v] of typed) {
+      if (!el.isConnected || el.value === v || false) continue;
+      // The site's own formatting of the same value ("+353 87..." / spaces) is not a change.
+      const bare = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (bare(el.value) === bare(v) || (el.type === "tel" && bare(el.value).slice(-7) === bare(v).slice(-7))) continue;
+      setText(el, v);
+      n++;
+    }
+    if (n) log("info", n + " field(s) another extension had changed were put back");
+    return n;
+  }
+
   // What is left to do: [{kind, el, q}].
   function todo() {
     const A = answers();
@@ -543,7 +566,7 @@
     } catch (e) {} finally { assisting = false; }
   }
 
-  g.__lazyGhFix = { cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
+  g.__lazyGhFix = { restoreTyped, typed, cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
   if (!ATS_HOST.test(location.hostname)) return;
   if (/(^|\.)lever\.co$/i.test(location.hostname)) {
     document.addEventListener("input", (e) => {
@@ -581,6 +604,7 @@
       }
     }
     if (form && mine) { pressedAt = Date.now(); pressed = b; }
+    if (mine && running) { try { restoreTyped(); } catch (x) {} }
     if (held === location.href) return;
     if (!todo().length && !cvFields().some((x) => x.need && !x.attached)) return;
     held = location.href;

@@ -253,7 +253,8 @@
   const STD_YN = [["stdNonCompete", "nonCompete"], ["stdGovernment", "government"], ["stdGovernmentFamily", "governmentFamily"], ["stdDriving", "driving"],
     ["stdAuthEU", "authEU"], ["stdSponsorEU", "sponsorEU"], ["stdAuthUK", "authUK"], ["stdSponsorUK", "sponsorUK"],
     ["stdAuthUS", "authUS"], ["stdSponsorUS", "sponsorUS"], ["stdAuthCA", "authCA"], ["stdSponsorCA", "sponsorCA"],
-    ["stdRelocate", "relocate"], ["stdRemote", "remote"], ["stdOnsite", "onsite"], ["stdAssessments", "assessments"], ["stdBackground", "background"], ["stdDrugTest", "drugTest"]];
+    ["stdRelocate", "relocate"], ["stdRemote", "remote"], ["stdOnsite", "onsite"], ["stdAssessments", "assessments"], ["stdBackground", "background"], ["stdDrugTest", "drugTest"],
+    ["stdTravel", "travel"], ["stdAccommodation", "accommodation"], ["stdAppliedBefore", "appliedBefore"], ["stdFutureRoles", "futureRoles"]];
   const STD_TXT = [["stdHeard", "heardAbout"], ["stdBirthCountry", "birthCountry"], ["stdDob", "dob"]];
   chrome.storage.local.get(STD, (r) => {
     const v = (r && r[STD]) || {};
@@ -269,7 +270,7 @@
     for (const [id, k] of STD_YN) v[k] = $(id).value;
     for (const [id, k] of STD_TXT) v[k] = $(id).value.trim();
     chrome.storage.local.set({ [STD]: v }, () => {
-      const set = [v.salary && "salary", v.notice && "notice period", v.start && "start date", v.nonCompete && "non-compete", v.government && "government job", v.governmentFamily && "family in government", v.driving && "driving licence", (v.authEU || v.authUK || v.authUS || v.authCA || v.sponsorEU || v.sponsorUK || v.sponsorUS || v.sponsorCA) && "right to work / sponsorship by region", (v.relocate || v.remote || v.onsite || v.assessments || v.background || v.drugTest) && "work preferences", v.heardAbout && "how you heard", v.birthCountry && "country of birth", v.dob && "date of birth"].filter(Boolean);
+      const set = [v.salary && "salary", v.notice && "notice period", v.start && "start date", v.nonCompete && "non-compete", v.government && "government job", v.governmentFamily && "family in government", v.driving && "driving licence", (v.authEU || v.authUK || v.authUS || v.authCA || v.sponsorEU || v.sponsorUK || v.sponsorUS || v.sponsorCA) && "right to work / sponsorship by region", (v.relocate || v.remote || v.onsite || v.assessments || v.background || v.drugTest || v.travel || v.accommodation || v.appliedBefore || v.futureRoles) && "work preferences", v.heardAbout && "how you heard", v.birthCountry && "country of birth", v.dob && "date of birth"].filter(Boolean);
       $("stdStatus").textContent = set.length ? "Saved. Used for " + set.join(", ") + " questions." : "Saved. The AI answers these questions.";
       $("stdStatus").className = "ok";
       $("stdStatus").style.color = "var(--ok)";

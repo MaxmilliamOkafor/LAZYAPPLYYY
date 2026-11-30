@@ -233,8 +233,8 @@
     const en = (Array.isArray(list) ? list : []).find((x) => /^english\b/i.test(String(x && typeof x === "object" ? x.language || x.name : x).trim()));
     if (!en) return null;
     const saved = levelOf(typeof en === "object" ? en.level || en.proficiency || en.fluency : "");
-    // Listed with no level: fluent at most (never claims "native" on its own).
-    const want = saved || "fluent";
+    if (!saved) return null; // listed with no level: left
+    const want = saved;
     const order = LEVELS.map(([k]) => k);
     for (let i = order.indexOf(want); i < order.length; i++) {
       const hit = opts.find((o) => levelOf(o) === order[i]);
@@ -279,6 +279,7 @@
     authEU: "", authUK: "", authUS: "", authCA: "", sponsorEU: "", sponsorUK: "", sponsorUS: "", sponsorCA: "",
     relocate: "", remote: "", onsite: "", assessments: "", background: "", drugTest: "",
     heardAbout: "", dob: "", birthCountry: "",
+    appliedBefore: "", accommodation: "", travel: "", futureRoles: "",
   };
   try {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
@@ -463,6 +464,7 @@
   }
 
   /** Answer for one question, or null to leave it as it is. */
+  const STATUS_LIST = (t, real) => /\b(status|basis|eligib\w*|right to work|authori[sz]\w*)\b/.test(t) && real.some((o) => /\bcitizen\b/.test(norm(o))) && real.some((o) => /\b(visa|permit|sponsor\w*)\b/.test(norm(o)));
   function answerFor(q, profile, jobPlace) {
     const question = String((q && (q.question || q.label)) || "");
     const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
@@ -526,6 +528,16 @@
       }
       return null;
     }
+    // 1c. "Status that allows you to work in that country": a list offering
+    // "citizen / permanent resident", "visa" or "sponsorship". Citizen only
+    // where the profile's citizenship gives that right.
+    if (STATUS_LIST(t, real)) {
+      const where = placeAsked(question, jobPlace).country || placeAsked("", jobPlace).country;
+      const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
+      const ok = where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
+      const cit = real.filter((o) => /\bcitizen\b/.test(norm(o)) && !/\b(not|non|neither)\b/.test(norm(o)));
+      return ok && cit.length === 1 ? cit[0] : null;
+    }
     // 2. Work permit / passport / authorised to work: only from the profile.
     if (WORK_RIGHT.test(t) && !SPONSOR.test(t)) {
       {
@@ -584,7 +596,7 @@
       return null;
     }
     // 5. Available for the job's hybrid / office arrangement.
-    if (ARRANGEMENT.test(t) && WILLING.test(t)) return YES(opts) || null;
+    if (ARRANGEMENT.test(t) && WILLING.test(t)) return null; // only your Standard answer (above)
     // 6. Worked at / employee of the hiring company: from the work history.
     const emp = employerAnswer(question, profile, opts);
     if (emp) return emp;
@@ -628,9 +640,11 @@
     const list = (profile && profile.resume_data && profile.resume_data.languages) || [];
     return (Array.isArray(list) ? list : []).map((x) => ({
       name: norm(typeof x === "object" && x ? x.language || x.name : x),
-      level: levelOf(typeof x === "object" && x ? x.level || x.proficiency || x.fluency || "" : "") || "fluent",
+      level: levelOf(typeof x === "object" && x ? x.level || x.proficiency || x.fluency || "" : "") || "",
     })).filter((x) => x.name);
   }
+  // Yes / No from the user's own Standard answers; not set = left.
+  const own2 = (k, real) => (STD[k] === "yes" ? YES2(real) || null : STD[k] === "no" ? NO2(real) || null : null);
   const langIn = (text, name) => (LANG_WORDS[name] || new RegExp("\\b" + name + "\\b")).test(text);
   // Level words in French / German / Spanish lists ("Courant", "Langue maternelle").
   const LEVELS_INTL = [
@@ -642,6 +656,7 @@
   ];
   const levelOf2 = (x) => levelOf(x) || ((l) => (l ? l[0] : ""))(LEVELS_INTL.find(([, re]) => re.test(norm(x))));
   function levelPick(want, opts) {
+    if (!want) return null;
     const order = LEVELS.map(([k]) => k);
     for (let i = Math.max(0, order.indexOf(want)); i < order.length; i++) {
       const hit = opts.find((o) => levelOf2(o) === order[i]);
@@ -676,7 +691,7 @@
     const field = /\bscience\b/.test(want) ? /\bscience|msc|bsc|m sc|b sc\b/ : /\barts\b/.test(want) ? /\barts|\bma\b|\bba\b/ : /\bengineering\b/.test(want) ? /\bengineering|meng|beng\b/ : null;
     return (field && same.find((o) => field.test(norm(o)))) || same.find((o) => /\b(degree|master s|bachelor s)\b/.test(norm(o))) || same[0];
   }
-  const ACK_Q = /\b(have you (read|reviewed|examined|understood|seen)|are you aware|do you (understand|acknowledge|accept|agree)|background (check|screening|investigation)|reference (check|or background)|acknowledg(e|ment)|consent to|i have read)\b/;
+  const ACK_Q = /\b(have you (read|reviewed|examined|understood|seen)|are you aware (that|this|we|the)|do you (understand|acknowledge|accept|agree)|background (check|screening|investigation)|reference (check|or background)|acknowledg(e|ment)|consent to|i have read)\b/;
   const OPTIN_Q = /\b(future (roles|opportunit\w*|positions|vacancies|jobs)|talent (pool|community|network|database)|keep (you|your (details|profile|cv|resume|information|data)) (in mind|on file|for)|refer you to other|send (you )?(updates|messages|notifications)|via (text|sms)|by (text|sms)|text messages?|sms (updates|messages|notifications))\b/;
   const CONFLICT_Q = /\b(relatives?|family members?|close family|covered relationships?|spouse|domestic partner|household members?)\b.{0,200}\b(work|worked|working|employ\w*|audit|partner|official|government)\b|\breferred\b.{0,80}\b(government|state owned|public official|public sector)\b|\b(institutional review board|independent ethics committee|ethics committee)\b|\bconflicts? of interest\b/;
   const APPLIED_BEFORE_Q = /\b(previously|ever|before|already|in the past)\b.{0,30}\b(appl(y|ied)|interview\w*|been (in|through) (a|our|the) (recruitment|hiring|interview) process)\b|\b(recruitment|hiring|interview) process with (us|our)\b/;
@@ -702,9 +717,42 @@
       const l = langs.find((x) => langIn(" " + x.name + " ", askedLang) || x.name === askedLang);
       if (yesNoList(real)) {
         if (!l) return NO2(real) || null;
+        if (!l.level) return null; // the profile gives no level
         return ["native", "fluent", "professional"].includes(l.level) ? YES2(real) || null : NO2(real) || null;
       }
       return l ? levelPick(l.level, real) : null;
+    }
+    // "Employment history with us": lists such as "I have never worked for X".
+    if (/\bemployment history\b|\b(worked|employed) (for|at|by|with)\b/.test(t) && !yesNoList(real)) {
+      const never = real.filter((o) => /\b(never|not|no prior)\b.{0,30}\b(work|employ)/.test(norm(o)));
+      const hist = workHistory(profile);
+      if (never.length === 1 && hist.length) {
+        const all = " " + t + " " + real.map(norm).join(" ") + " ";
+        if (!hist.some((w) => w.name.length > 1 && (all.includes(" " + w.name + " ") || all.includes(" " + w.name.split(" ")[0] + " ")))) return never[0];
+      }
+      return null;
+    }
+    // Field of study: only a listed field the profile's own field names.
+    if (/^(discipline|field of study|major|area of study|course of study|specialization|specialisation)$/.test(t)) {
+      const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+      for (const e of ed) {
+        const d = e.degree && typeof e.degree === "object" ? e.degree : {};
+        for (const f of [].concat(d.specialization || d.fieldOfStudy || e.specialization || e.fieldOfStudy || [])) {
+          const w = norm(typeof f === "object" && f ? f.label || f.value || f.name : f);
+          const hit = w && (real.find((o) => norm(o) === w) || real.find((o) => norm(o).split(" ").length >= 2 && (" " + w + " ").includes(" " + norm(o) + " ")));
+          if (hit) return hit;
+        }
+      }
+      return real.find((o) => /^other\b/.test(norm(o))) || null;
+    }
+    if (/^(school|university|college|institution|school name)$/.test(t)) {
+      const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+      for (const e of ed) {
+        const w = norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
+        const hit = w && real.find((o) => norm(o) === w);
+        if (hit) return hit;
+      }
+      return null;
     }
     // Degree of a school entry, or the highest degree.
     if (DEGREE_Q.test(t)) return degreeAnswer(q, profile, real);
@@ -762,23 +810,24 @@
     // hid the company name: Yes only if a company of the history is named.
     if (PREV_EMP.test(t) || CUR_EMP.test(t) || /\b(employee|staff member|working student|intern)\b.{0,40}\b(of|at|in|for)\b/.test(t) || /\b(are you|currently)\b.{0,30}\b(employee|staff member)\b/.test(t)) {
       const hist = workHistory(profile);
-      if (hist.length) {
+      const vague = /\b(agency|agencies|like (ours|us)|similar)\b/.test(t);
+      if (hist.length && !(vague && !hist.some((w) => w.name.length > 2 && (" " + t + " ").includes(" " + w.name + " ")))) {
         const named = hist.some((w) => w.name.length > 2 && (" " + t + " ").includes(" " + w.name + " "));
         return named ? YES2(real) || null : NO2(real) || null;
       }
     }
     // Applied to / interviewed with the company before: LazyApply has no
     // record of it, the usual answer is No.
-    if (APPLIED_BEFORE_Q.test(t)) return NO2(real) || null;
+    if (APPLIED_BEFORE_Q.test(t)) return own2("appliedBefore", real);
     // Accommodations / adjustments for the interview.
-    if (/\b(accommodations?|adjustments?)\b/.test(t) && /\b(need|require|like|request|want)\b/.test(t)) return NO2(real) || null;
+    if (/\b(accommodations?|adjustments?)\b/.test(t) && /\b(need|require|like|request|want)\b/.test(t)) return own2("accommodation", real);
     // Willing to travel; working from the company's office some days.
-    if (/\b(willing(ness)? to travel|able to travel|travel to (customer|client)s?|travel (is|will be) required)\b/.test(t)) return YES2(real) || null;
-    if (/\b(work(ing)?|be) (in|at|from) (our|the) [a-z ]{0,30}office\b|\boffice\b.{0,40}\b(\d|one|two|three|four)\b.{0,8}\b(times?|days?)\b|\banchor days?\b|\b(100|fully) (in office|on ?site|office based)\b/.test(t)) return YES2(real) || null;
+    if (/\b(willing(ness)? to travel|able to travel|travel to (customer|client)s?|travel (is|will be) required)\b/.test(t)) return own2("travel", real);
+    if (/\b(work(ing)?|be) (in|at|from) (our|the) [a-z ]{0,30}office\b|\boffice\b.{0,40}\b(\d|one|two|three|four)\b.{0,8}\b(times?|days?)\b|\banchor days?\b|\b(100|fully) (in office|on ?site|office based)\b/.test(t)) return own2("onsite", real);
     // Opt-ins about the user's own application and future roles.
-    if (OPTIN_Q.test(t)) return YES2(real) || null;
-    // Available on the dates / for the length the posting gives.
-    if (/\b(disponible|available)\b.{0,40}\b(date|duree|duration|period|dates)\b.{0,40}\b(annonce|posting|advert|listed|indicated|stated)\b/.test(t)) return YES2(real) || null;
+    if (OPTIN_Q.test(t)) return own2("futureRoles", real);
+    // (Available on the dates the posting gives: not in the profile, left.)
+    if (/\b(disponible|available)\b.{0,40}\b(date|duree|duration|period|dates)\b.{0,40}\b(annonce|posting|advert|listed|indicated|stated)\b/.test(t)) return null;
     // Read / understood / consent to checks.
     if (ACK_Q.test(t) && !SENSITIVE.test(t) && !/\b(years?|experience|degree|certifi(ed|cations?)|licen[cs]e)\b/.test(t)) {
       const strong = real.find((o) => ACK_STRONG.test(norm(o)) && !NOT_ACK.test(norm(o)));
@@ -820,6 +869,15 @@
     for (const v of Object.values(all)) for (const u of Array.isArray(v) ? v : [v]) if (!link && typeof u === "string" && /^https?:\/\//i.test(u.trim()) && net[1].test(u)) link = u.trim();
     return link;
   }
+  const CLAIM_RIGHTS = /\b(authori[sz]ed|eligible|entitled|permitted|allowed|right|permission) (to|for) (\w+ ){0,3}work\b|\b(work (permit|visa|authori[sz]ation)|visa status|permanent residen\w*|security clearance|(visa|require|requiring|need|without|no)( \w+)? sponsorship)\b|\b(irish|eu|european|british|uk|us|dual|american) (citizen|national)(ship)?\b|\bi (am|m) an? (\w+ )?citizen\b/i;
+  function dropClaims(question, text) {
+    const asked = norm(question);
+    if (WORK_RIGHT.test(asked) || SPONSOR.test(asked) || /\b(citizen|clearance|visa|permit|authori[sz]|eligib|immigration|residen)/.test(asked)) return text;
+    const parts = String(text).match(/[^.!?\n]+[.!?]*(\s+|$)|\n+/g);
+    if (!parts) return text;
+    const keep = parts.filter((p) => !CLAIM_RIGHTS.test(p));
+    return keep.length === parts.length ? text : keep.join("").trim();
+  }
   function fix(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
@@ -848,12 +906,18 @@
           // Free text: the user's own salary / notice / start date, the current employer.
           const own = textAnswer(q.question || q.label, profile);
           if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
+          else if (typeof q.answer === "string" && q.answer.length > 40) {
+            const cut = dropClaims(q.question || q.label, q.answer);
+            if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
+          }
           continue;
         }
         if (!q || !Array.isArray(q.options) || !q.options.length) continue;
         const ours = answerFor(q, profile, place);
         const opts = q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o));
         const nq = norm(q.question);
+        // A status the profile does not give is not left to the AI's guess.
+        if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
         if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
@@ -893,6 +957,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
