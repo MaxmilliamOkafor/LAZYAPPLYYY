@@ -2125,13 +2125,14 @@
       return false;
     };
     const dbLive = { jobs: [], files: 0 };
+    let read = 0; // postings read before any filter
     const dbRun = off.has("aihawkdb")
       ? Promise.resolve({ jobs: [], files: 0, complete: true })
-      : searchDb(win, deadline, off, (j) => dbTitleOk(j) && cheap(j), dbLive).catch(() => ({ jobs: [], files: 0, complete: false }));
+      : searchDb(win, deadline, off, (j) => (read++, dbTitleOk(j) && cheap(j)), dbLive).catch(() => ({ jobs: [], files: 0, complete: false }));
     const timing = { boardsMs: 0, workdayMs: 0 };
     const tStart = Date.now();
     const [{ jobs: boardJobs, boards, complete }, wdComplete, srComplete] = await Promise.all([
-      loadAll(deadline, cheap, fresh, off).then((r) => ((timing.boardsMs = Date.now() - tStart), r)),
+      loadAll(deadline, (j) => (read++, cheap(j)), fresh, off).then((r) => ((timing.boardsMs = Date.now() - tStart), r)),
       workdayRun.then((r) => ((timing.workdayMs = Date.now() - tStart), r)),
       srRun,
     ]);
@@ -2265,6 +2266,7 @@
       jobs,
       matched: final.length,
       scanned: all.length,
+      read: read + workdayJobs.length + srJobs.length + wkJobs.length + icJobs.length,
       boards: boards + workdaySites.length + srCompanies.length,
       ms: Date.now() - started,
       partial,
@@ -2290,15 +2292,18 @@
     // folder are a newer version than the one running, reload so the new
     // version takes over without a trip to chrome://extensions.
     let lastUpdateCheck = 0;
+    let searching = 0;
+    let lastSearch = 0;
     const checkForUpdate = () => {
       try {
         const running = chrome.runtime.getManifest();
+        if (searching || Date.now() - lastSearch < 120000) return;
         if (running.update_url || Date.now() - lastUpdateCheck < 5000) return;
         lastUpdateCheck = Date.now();
         fetch(chrome.runtime.getURL("manifest.json") + "?t=" + Date.now(), { cache: "no-store" })
           .then((r) => r.json())
           .then((m) => {
-            if (m && m.version && m.version !== running.version) chrome.runtime.reload();
+            if (m && m.version && m.version !== running.version && !searching) chrome.runtime.reload();
           })
           .catch(() => {});
       } catch (e) {}
@@ -2323,7 +2328,10 @@
       if (!request || !["SEARCH_BOOST", "SEARCH_BOOST_LEARN", "SEARCH_BOOST_FILTER", "SEARCH_BOOST_WARM", "OPEN_ATS_CREDENTIALS"].includes(request.type)) return;
       const origin = (sender && (sender.origin || sender.url)) || "";
       if (!/^https:\/\/(app|beta)\.lazyapply\.com(\/|$)/.test(origin)) return;
-      checkForUpdate();
+      if (request.type === "SEARCH_BOOST") {
+        searching++;
+        lastSearch = Date.now();
+      } else checkForUpdate();
       if (request.type === "OPEN_ATS_CREDENTIALS") {
         try {
           chrome.runtime.openOptionsPage();
@@ -2355,7 +2363,8 @@
       }
       searchJobs(request.query || {})
         .then((res) => sendResponse({ ok: true, version: chrome.runtime.getManifest().version, ...res }))
-        .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e), jobs: [] }));
+        .catch((e) => sendResponse({ ok: false, error: String((e && e.message) || e), jobs: [] }))
+        .finally(() => { searching--; lastSearch = Date.now(); });
       return true;
     });
   }

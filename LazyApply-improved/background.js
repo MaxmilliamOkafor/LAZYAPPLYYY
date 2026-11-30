@@ -29,8 +29,14 @@ try {
   console.error("Debugger failed to load", error);
 }
 // Extra job source for the dashboard search (see searchBoost.js).
+// The database reader on its own: if it cannot load, the search still does.
 try {
-  importScripts("lazyParquet.js", "searchBoostBoards.js", "searchBoost.js");
+  importScripts("lazyParquet.js");
+} catch (error) {
+  console.error("Job database reader failed to load", error);
+}
+try {
+  importScripts("searchBoostBoards.js", "searchBoost.js");
 } catch (error) {
   console.error("Search boost failed to load", error);
 }

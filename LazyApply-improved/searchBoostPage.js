@@ -25,6 +25,9 @@
   // still giving new jobs. They end after this many rounds in a row with
   // nothing new (the sites have nothing more), or once the target is reached.
   const STALE_ROUNDS_TO_STOP = 5;
+  // A round the extension did not answer (it was starting, reloading or busy),
+  // or in which no job site could be read, is asked again this many times.
+  const LOST_ROUNDS_TO_STOP = 4;
   // LazyApply's own server can take 25-40 s per batch. Once the extension has
   // jobs ready, the batch is answered with those after this grace period and
   // the server's jobs follow in the next batch.
@@ -296,6 +299,19 @@
             }
             s.staleRounds = fresh ? 0 : (s.staleRounds || 0) + 1;
           } else s.staleRounds = (s.staleRounds || 0) + 1;
+          if (r && r.ok) s.read = Math.max(s.read || 0, Number(r.read) || 0);
+          if (!r || !r.ok || !(Number(r.read) || r.jobs.length)) {
+            s.lost = (s.lost || 0) + 1;
+            dbg("warn", "Search round " + (r && r.ok ? "read no job site" : "got no answer from the extension") + " (" + s.lost + "/" + LOST_ROUNDS_TO_STOP + ")", { error: (r && r.error) || "" });
+            if (s.lost < LOST_ROUNDS_TO_STOP && !s.stopNext) {
+              s.running = new Promise((res) => setTimeout(res, 1500 * s.lost)).then(() => run(round));
+              return s.running;
+            }
+            s.gaveUp = true;
+          } else {
+            s.lost = 0;
+            s.gaveUp = false;
+          }
           s.firstDone = true;
           s.lastPartial = !!(r && r.ok && r.partial);
           if (r && r.ok && r.partial && !s.stopNext && s.staleRounds < STALE_ROUNDS_TO_STOP) run(round + 1);
@@ -773,7 +789,11 @@
       const span = s.window && s.window.usedMs ? s.window.usedMs : SUB_DAY_RE.test(tf) ? subDayMs(tf) : WINDOWS[tf];
       const when = span ? ` posted in the past ${span >= 86400000 && span < 2 * 86400000 ? "24 hours" : span === 7 * 86400000 ? "week" : fmtSpan(span)}` : "";
       const where = wantLoc.length ? ` in ${wantLoc[0]}` : "";
-      showNotice(
+      if (s.gaveUp) showNotice(
+        (s.read ? `Search stopped early: ${s.sent} of ${target} jobs. The extension stopped answering part-way` : `Search not complete: the extension could not read any job site`) +
+          `, so this is not every job there is. Press F5 on this page and search again. If it happens again, turn LazyApply off and on in chrome://extensions and check your connection.`
+      );
+      else showNotice(
         `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${when}${where} on the sites LazyApply can apply to ` +
           `(${sitesSearched()}). The target did not hold any back.`
       );
