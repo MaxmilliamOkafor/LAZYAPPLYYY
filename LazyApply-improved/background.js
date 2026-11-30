@@ -1267,6 +1267,20 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   return true;
 });
 
+// Is this the tab of a running, unpaused run? (ghFix.js)
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_IS_RUN_TAB") return;
+  (async () => {
+    try {
+      const tabId = sender && sender.tab && sender.tab.id;
+      const all = await chrome.storage.local.get(["applicationState", "automationTabId", "applicationState@w" + tabId]);
+      let mine = tabId === all.automationTabId, st = all.applicationState;
+      if (self.LazyParallel) { await self.LazyParallel.ready; if (self.LazyParallel.isWorker(tabId)) { mine = true; st = all["applicationState@w" + tabId]; } }
+      sendResponse({ ok: !!(mine && st && st.isAutomationActive && !st.isPaused) });
+    } catch (e) { sendResponse({ ok: false }); }
+  })();
+  return true;
+});
 // May this Workday page be opened again? Only in the tab of a running run,
 // and never once Submit was pressed (workdayStuck.js asks once per job).
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {

@@ -100,7 +100,7 @@
       if (!opts.length) continue;
       const nc = norm(city);
       const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
-      const best = (want && hits.find((o) => norm(o.textContent).includes(want))) || hits[0];
+      const best = (g.__lazyPick && g.__lazyPick.pickCity(hits, city, want)) || (want && hits.find((o) => norm(o.textContent).includes(want))) || (want ? null : hits[0]);
       if (best) {
         const text = best.textContent.trim();
         choose(best);
@@ -126,6 +126,27 @@
     return !!picked(input);
   }
 
+  const phone0 = () => { const p = document.getElementById("phone"); return !!(p && p.value.trim()); };
+  // A phone country that is picked but is not the profile's ("US +1" for an
+  // Irish number ends in "invalid phone number").
+  async function checkCode(input, country) {
+    const now = picked(input), n = norm(country);
+    if ((" " + norm(now) + " ").includes(" " + n + " ")) { input.setAttribute("data-lazy-ok", now); return; }
+    typeInto(input, country);
+    const opts = await waitOptions(input, 3000);
+    const best = opts.find((o) => norm(o.textContent) === n) || opts.find((o) => norm(o.textContent.replace(/\+?\d+/g, "")) === n);
+    const code = best && (/\+\s?(\d+)/.exec(best.textContent) || [])[1];
+    if (!best || (code && (/\+\s?(\d+)/.exec(now) || [])[1] === code)) {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      input.setAttribute("data-lazy-ok", now);
+      return;
+    }
+    choose(best);
+    await sleep(300);
+    input.setAttribute("data-lazy-ok", picked(input));
+    log("info", 'phone country changed from "' + now + '" to "' + picked(input) + '"');
+  }
+
   let busy = false, tries = 0;
   async function check() {
     if (busy || tries > 6) return;
@@ -135,11 +156,13 @@
     const ctry = document.querySelector('input#country[role="combobox"], input#country[aria-autocomplete]');
     const locTodo = loc && !picked(loc) && (loc.value || loc.getAttribute("data-lazy-typed"));
     const phone = document.getElementById("phone");
+    const codeBad = ctry && picked(ctry) && g.__lazyProfileCountry && phone0() && ctry.getAttribute("data-lazy-ok") !== picked(ctry) && /country/i.test(labelText(ctry));
     const ctryTodo = ctry && !picked(ctry) && phone && phone.value.trim() && /country/i.test(labelText(ctry));
-    if (!locTodo && !ctryTodo) return;
+    if (!locTodo && !ctryTodo && !codeBad) return;
     busy = true; tries++;
     try {
       const country = (g.__lazyProfileCountry || "") || countryGuess(loc && (loc.value || loc.getAttribute("data-lazy-typed")));
+      if (codeBad) await checkCode(ctry, g.__lazyProfileCountry);
       if (locTodo) await fixLocation(loc, country);
       if (ctryTodo) await fixCountry(ctry, country || countryGuess(loc && loc.getAttribute("data-lazy-typed")));
     } catch (e) {} finally { busy = false; }
@@ -186,13 +209,59 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
     el.dispatchEvent(new Event("blur", { bubbles: true }));
   }
+  // ------------------------------------------------ resume really attached --
+  const CV = /\b(resume|cv|curriculum vitae|lebenslauf)\b/i;
+  const FILE = /\.(pdf|docx?|rtf|odt|txt)\b/i;
+  function cvFields() {
+    const out = [];
+    for (const inp of document.querySelectorAll('input[type="file"]')) {
+      if (/image/i.test(inp.accept || "")) continue;
+      const box = inp.closest('[class*="_fieldEntry"], .ashby-application-form-field-entry, .file-upload, .application-question, .field, li') || inp.parentElement;
+      if (!box || box.closest('[class*="autofill" i], [class*="Autofill"]') || /autofill from resume/i.test(box.textContent)) continue;
+      const lab = box.querySelector("label, legend, [class*='label' i]");
+      const q = ((lab && lab.textContent) || "") + " " + (inp.name || "") + " " + (inp.id || "");
+      if (!CV.test(q.replace(/[_-]/g, " ")) || /cover/i.test(q)) continue;
+      const need = inp.required || /\*|✱/.test((lab && lab.textContent) || "") || /required/i.test((lab && lab.className) || "") || /missing entry for required field:?\s*(resume|cv)/i.test(document.body.textContent);
+      out.push({ inp, box, need, attached: FILE.test(box.textContent.replace(/(accepted|file types?|\(.*?\))[^.]*(\.?(pdf|docx?|rtf|odt|txt)[,\s)]*)+/gi, " ")) });
+    }
+    return out;
+  }
+  async function attachCv() {
+    const cv = g.__lazyCv;
+    const f = cvFields().find((x) => x.need && !x.attached);
+    if (!f || !cv || !cv.url) return false;
+    const r = await new Promise((res) => { try { chrome.runtime.sendMessage({ method: "getFile", fileURL: cv.url, name: cv.name }, (x) => { void chrome.runtime.lastError; res(x); }); } catch (e) { res(null); } });
+    if (!r || !r.arrayBuffer) { log("warn", "resume could not be loaded for the check before Submit"); return false; }
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(r.arrayBuffer).buffer], r.fileName, { type: r.type }));
+    const inp = f.inp.isConnected ? f.inp : (cvFields().find((x) => x.need && !x.attached) || {}).inp;
+    if (!inp) return false;
+    inp.files = dt.files;
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+    for (let t = 0; t < 10000; t += 250) {
+      await sleep(250);
+      if (!cvFields().some((x) => x.need && !x.attached)) { log("info", "resume was missing from the form: attached again"); return true; }
+    }
+    log("warn", "resume still not shown on the form");
+    return false;
+  }
+  // A sponsorship question whose shown answer is not the one you confirmed.
+  function wrongSponsor(q, shown, opts) {
+    const A = answers();
+    if (!A || !shown || !/sponsor/i.test(q)) return false;
+    const a = A.answerFor({ question: q.replace(/\s*\*\s*$/, ""), options: opts }, profile(), jobPlace());
+    return !!a && norm(a) !== norm(shown);
+  }
+
   // What is left to do: [{kind, el, q}].
   function todo() {
     const A = answers();
     const out = [];
     for (const el of document.querySelectorAll('input[role="combobox"]')) {
-      if (!visible(el) || el.id === "candidate-location" || picked(el)) continue;
+      if (!visible(el) || el.id === "candidate-location") continue;
       const q = questionOf(el);
+      if (picked(el) && !(/^(yes|no)$/i.test(picked(el)) && wrongSponsor(q, picked(el), ["Yes", "No"]))) continue;
       if (q && required(el, q) && !(el.id === "country" && /^country/i.test(q.trim()))) out.push({ kind: "combo", el, q });
     }
     for (const el of document.querySelectorAll("select")) {
@@ -216,20 +285,22 @@
       groups.get(el.name).push(el);
     }
     for (const [, radios] of groups) {
-      if (radios.some((r) => r.checked)) continue;
       const box = radios[0].closest('fieldset, [class*="_fieldEntry"], .application-question, [class*="question"], .field');
       const lg = box && box.querySelector("legend, label:not(:has(input)), [class*='_label'], [class*='question-label']");
       const q = (lg && lg.textContent.trim()) || "";
+      const on = radios.find((r) => r.checked), txt = (r) => ((r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label") || { textContent: r.value }).textContent.trim();
+      if (on) { if (wrongSponsor(q, txt(on), radios.map(txt))) out.push({ kind: "radio", radios, q }); continue; }
       if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || /\*\s*$/.test(q))) out.push({ kind: "radio", radios, q });
     }
     // Ashby's Yes / No buttons with neither chosen.
     for (const wrap of document.querySelectorAll('[class*="_yesno"], [class*="yesno" i]')) {
       const btns = Array.from(wrap.querySelectorAll("button")).filter(visible);
-      if (btns.length < 2 || btns.some((b) => b.getAttribute("aria-pressed") === "true" || /_active|active|selected/i.test(b.className))) continue;
+      if (btns.length < 2) continue;
+      const onB = btns.find((b) => b.getAttribute("aria-pressed") === "true" || /_active|active|selected/i.test(b.className));
       const box = wrap.closest('[class*="_fieldEntry"], fieldset, .field') || wrap.parentElement;
       const lab = box && box.querySelector("label, legend, [class*='_label']");
       const q = (lab && lab.textContent.trim()) || "";
-      if (q) out.push({ kind: "buttons", btns, q });
+      if (onB ? wrongSponsor(q, onB.textContent.trim(), btns.map((b) => b.textContent.trim())) : q) out.push({ kind: "buttons", btns, q });
     }
     if (A && A.isStartQuestion) {
       for (const el of document.querySelectorAll('input[type="date"], input[placeholder], input[class*="date" i]')) {
@@ -368,6 +439,7 @@
     assisting = true;
     let n = 0;
     try {
+      try { if (await attachCv()) n++; } catch (e) {}
       const list = todo();
       if (list.length) log("info", "second pass (" + why + "): " + list.length + " required question(s) still empty");
       for (const it of list) { try { if (await answerOne(it)) n++; } catch (e) {} }
@@ -377,9 +449,9 @@
   const ATS_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com)$/i;
   const SUBMIT = /^(submit( application| your application)?|apply|send application|apply now)$/i;
   function errorsShown() {
-    const t = Array.from(document.querySelectorAll('.helper-text--error, .error-message, [class*="error-message"], [class*="_errorMessage"], [role="alert"], .application-error, .iCIMS_ErrorText, .iCIMS_Error, .field-error, [class*="FieldError"], [class*="field-error"]'))
+    const t = Array.from(document.querySelectorAll('.helper-text--error, .ashby-application-form-failure-container, [class*="_errors"], [class*="failure"], .error-message, [class*="error-message"], [class*="_errorMessage"], [role="alert"], .application-error, .iCIMS_ErrorText, .iCIMS_Error, .field-error, [class*="FieldError"], [class*="field-error"]'))
       .filter(visible).map((e) => e.textContent || "").join(" ");
-    return /required|can.t be blank|please (select|enter|fill|answer|choose)|must be/i.test(t);
+    return /required|missing entry|can.t be blank|please (select|enter|fill|answer|choose)|must be/i.test(t);
   }
 
   // ------------------------------------------------------- Lever location --
@@ -410,7 +482,7 @@
         }
         const nc = norm(city);
         const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
-        const best = (want && hits.find((o) => norm(o.textContent).includes(want))) || hits[0];
+        const best = (g.__lazyPick && g.__lazyPick.pickCity(hits, city, want)) || (want && hits.find((o) => norm(o.textContent).includes(want))) || (want ? null : hits[0]);
         if (!best) continue;
         const text = best.textContent.trim();
         choose(best);
@@ -459,7 +531,7 @@
         }
         const words = norm(q.split(",")[0]);
         const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + words + " "));
-        const best = (country && hits.find((o) => norm(o.textContent).includes(country))) || hits[0];
+        const best = (g.__lazyPick && g.__lazyPick.pickCity(hits, q.split(",")[0], country)) || (country && hits.find((o) => norm(o.textContent).includes(country))) || (country ? null : hits[0]);
         if (!best) continue;
         const text = best.textContent.trim();
         choose(best);
@@ -471,7 +543,7 @@
     } catch (e) {} finally { assisting = false; }
   }
 
-  g.__lazyGhFix = { check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
+  g.__lazyGhFix = { cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
   if (!ATS_HOST.test(location.hostname)) return;
   if (/(^|\.)lever\.co$/i.test(location.hostname)) {
     document.addEventListener("input", (e) => {
@@ -482,13 +554,35 @@
   }
   if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(ashbyLocation, 3000);
   // Before LazyApply's Submit: fill what is still empty, once per page, then press it again.
-  let held = "";
+  let held = "", pressedAt = 0, pressed = null, running = false, again = 0;
+  const startedAt = Date.now();
+  // Is this the tab of a running run? (asked again as the run moves on)
+  function readRun() {
+    try {
+      chrome.runtime.sendMessage({ type: "LAZY_IS_RUN_TAB" }, (r) => { void chrome.runtime.lastError; running = !!(r && r.ok); });
+    } catch (e) { running = false; }
+  }
+  readRun();
+  setInterval(readRun, 3000);
   document.addEventListener("click", (e) => {
     const b = e.target && e.target.closest && e.target.closest('button, input[type="submit"]');
-    if (!b || e.isTrusted || held === location.href) return;
+    if (!b || e.isTrusted) return;
     const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim();
     if (!SUBMIT.test(label)) return;
-    if (!todo().length) return;
+    const form = document.querySelector('input[type="email"], #email, input[name="email"], input[type="file"]');
+    const mine = !g.__lazyPick || g.__lazyPick.own();
+    if (!mine && window === window.top && !/icims/i.test(location.hostname)) {
+      // Another extension pressing Submit while LazyApply is still filling
+      // sends a half-filled form: held until LazyApply pressed it itself.
+      if (running && form && !pressedAt && Date.now() - startedAt < 240000) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        log("warn", "another extension pressed Submit before the form was finished: held");
+        return;
+      }
+    }
+    if (form && mine) { pressedAt = Date.now(); pressed = b; }
+    if (held === location.href) return;
+    if (!todo().length && !cvFields().some((x) => x.need && !x.attached)) return;
     held = location.href;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -498,7 +592,15 @@
   }, true);
   // After the site complained: up to three more passes.
   let afterErrors = 0;
-  setInterval(() => { if (afterErrors < 3 && errorsShown() && todo().length) { afterErrors++; assist("site shows required fields"); } }, 5000);
+  setInterval(() => { if (afterErrors < 3 && !assisting && errorsShown() && (todo().length || cvFields().some((x) => x.need && !x.attached))) {
+      afterErrors++;
+      assist("site shows required fields").then((n) => {
+        // LazyApply had pressed Submit and something was repaired since: press it once more.
+        if (!n || !pressedAt || again >= 2 || !running || !pressed) return;
+        const b = pressed.isConnected ? pressed : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((x) => visible(x) && SUBMIT.test((x.textContent || x.value || "").replace(/\s+/g, " ").trim()));
+        if (b && !todo().length && !cvFields().some((x) => x.need && !x.attached)) { again++; log("info", "repaired what the site asked for: Submit pressed again"); b.click(); }
+      });
+    } }, 2000);
   if (!/(^|\.)greenhouse\.io$/i.test(location.hostname)) return;
   // Typed text is lost when the box loses focus; remember what was typed.
   document.addEventListener("input", (e) => {
