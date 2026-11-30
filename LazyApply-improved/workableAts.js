@@ -1,0 +1,681 @@
+/*
+ * Workable auto-apply (jobs.workable.com/view/... and apply.workable.com/...).
+ *
+ * LazyApply's form engine (atsAutomation.bundle.js) only starts filling once
+ * the page address looks like a form ("/apply", "step=application"), and
+ * Workable opens its form on the job page without changing the address, so
+ * this script drives Workable jobs itself, with the same pieces the engine
+ * uses for every other ATS:
+ *  - the resume and profile chosen on the dashboard (lazyapplyV2/resume/{id}),
+ *  - LazyApply's AI answers for the form's questions (saveQuestionsV2), then
+ *    answerFix.js for work-permit / sponsorship / option wording,
+ *  - the resume file uploaded the same way ("getFile" in background.js),
+ *  - the same job status, failedLinks / skippedLinks, analytics call (so the
+ *    application counts like any other) and move to the next job.
+ * Basic fields (name, email, phone, links, location) follow the user's own
+ * Workable filler (OptimHire patch, workableAutofill) with LazyApply's profile.
+ *
+ * Never guesses a required answer the profile and AI do not give: the job is
+ * then marked failed with the fields Workable flagged. A captcha is never
+ * solved; the job is left with the reason. Runs only in the automation tab
+ * while a LazyApply run is active.
+ */
+(function () {
+  "use strict";
+  if (window.__lazyWorkable || window.top !== window) return;
+  window.__lazyWorkable = true;
+  if (!/(^|\.)workable\.com$/i.test(location.hostname)) return;
+
+  const TAG = "[LazyApply Workable]";
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const store = {
+    get: (k) => new Promise((r) => chrome.storage.local.get(k, (v) => r(v || {}))),
+    set: (o) => new Promise((r) => chrome.storage.local.set(o, () => r())),
+    remove: (k) => new Promise((r) => chrome.storage.local.remove(k, () => r())),
+  };
+  const send = (msg) =>
+    new Promise((r) => {
+      try {
+        chrome.runtime.sendMessage(msg, (res) => {
+          void chrome.runtime.lastError;
+          r(res);
+        });
+      } catch (e) {
+        r(null);
+      }
+    });
+  function log(level, text, data) {
+    try {
+      console[level === "error" ? "error" : level === "warn" ? "warn" : "log"](TAG + " " + text);
+      if (self.__lazyDbg && self.__lazyDbg.log) self.__lazyDbg.log("job", level, "Workable: " + text, data);
+    } catch (e) {}
+  }
+
+  const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  const clean = (s) => norm(s).replace(/^\*\s*/, "").replace(/\s*\*$/, "");
+  const visible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return (r.width > 0 || r.height > 0) && cs.visibility !== "hidden" && cs.display !== "none";
+  };
+
+  // ------------------------------------------------------------- panel --
+  async function say(main, sub, bar) {
+    try {
+      const st = await store.get(["automationTabId", "applicationState"]);
+      const a = st.applicationState;
+      if (!st.automationTabId || !a || !Array.isArray(a.links)) return;
+      await send({
+        type: "AUTOMATION_CONTROL_TAB",
+        tabId: st.automationTabId,
+        message: { automationControlMessageMain: main, automationControlMessage: sub || "", automationControlProgressBar: bar !== false, automationControlJobDetails: a.links[a.currentIndex], atsForm: true },
+      });
+    } catch (e) {}
+  }
+
+  // ------------------------------------------------------- run control --
+  async function getState() {
+    return (await store.get("applicationState")).applicationState || null;
+  }
+  async function saveState(a) {
+    await store.set({ applicationState: Object.assign({}, a, { isAutomationActive: true }) });
+  }
+  async function setJobTimeout(ms) {
+    const a = await getState();
+    if (!a) return;
+    await store.set({ jobTimeoutSet: { time: Date.now(), jobIndex: a.currentIndex, timeoutMs: ms } });
+  }
+  const clearJobTimeout = () => store.remove("jobTimeoutSet");
+
+  async function nextJob() {
+    await clearJobTimeout();
+    const a = await getState();
+    if (!a || !Array.isArray(a.links)) return;
+    if (a.currentIndex + 1 < a.links.length) {
+      a.currentIndex += 1;
+      const n = a.links[a.currentIndex];
+      await saveState(a);
+      if (n && n.url) send({ type: "OPEN_NEXT_LINK", url: n.url });
+    } else {
+      send({ type: "AUTOMATION_COMPLETE" });
+    }
+  }
+
+  async function leave(kind, reason, stage) {
+    const a = await getState();
+    if (!a || !Array.isArray(a.links)) return;
+    const link = a.links[a.currentIndex];
+    if (link) {
+      if (kind === "failed") {
+        link.status = "failed";
+        link.error = reason;
+        (a.failedLinks = Array.isArray(a.failedLinks) ? a.failedLinks : []).push({ url: link.url || "", error: reason, stage: stage || "workable" });
+      } else {
+        link.status = "skipped";
+        link.error = reason;
+        (a.skippedLinks = Array.isArray(a.skippedLinks) ? a.skippedLinks : []).push({ url: link.url || "", reason, timestamp: new Date().toISOString() });
+      }
+      await saveState(a);
+    }
+    log(kind === "failed" ? "error" : "warn", (kind === "failed" ? "Failed: " : "Skipped: ") + reason);
+    await say(kind === "failed" ? "Could not apply: " + reason : reason, "Moving to the next job...", false);
+    await sleep(1500);
+    await nextJob();
+  }
+
+  // ----------------------------------------------------------- profile --
+  async function loadProfile() {
+    const st = await store.get(["token", "resumeMeta", "applicationSessionId", "v2Id", "user"]);
+    const token = st.token || null;
+    const meta = st.resumeMeta || null;
+    if (!token || !meta || !meta.resumeId) throw new Error("No resume chosen for this run");
+    const r = await (globalThis.__lazyResumeFetch || fetch)("https://backend.lazyapply.com/lazyapplyV2/resume/" + encodeURIComponent(meta.resumeId), {
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+    });
+    if (!r.ok) throw new Error("Could not load the resume (" + r.status + ")");
+    const data = ((await r.json()) || {}).data || {};
+    // The server sends the sections either inside resume_data or (newer) at
+    // the top level of the record, with the file under mainFileDetails.
+    const SECTIONS = ["personalInformation", "workExperience", "education", "skills", "languages", "achievements", "certifications", "miscellaneous", "additionalContext"];
+    let rd = data.resume_data && typeof data.resume_data === "object" ? data.resume_data : null;
+    if (!rd || !rd.personalInformation) {
+      const top = {};
+      for (const k of SECTIONS) if (data[k] != null) top[k] = data[k];
+      if (top.personalInformation) rd = Object.assign({}, rd || {}, top);
+    }
+    if (!rd || !rd.personalInformation) throw new Error("The resume has no details");
+    const file = data.mainFileDetails || {};
+    return { token, sessionId: st.applicationSessionId, v2Id: st.v2Id || (st.user && st.user.v2Id) || null, resumeId: data.resumeId || meta.resumeId, resumeName: data.resumeName, fileUrl: data.location || file.location, fileName: data.originalname || file.originalname, resume_data: rd };
+  }
+
+  // Workable's phone field picks the country from a leading "+code"; a number
+  // without one keeps whatever country is selected. Add the code from the
+  // profile's country (leading 0 dropped), as the user would type it.
+  const DIAL = { ireland: "353", "united kingdom": "44", uk: "44", "great britain": "44", england: "44", "united states": "1", usa: "1", us: "1", canada: "1", india: "91", germany: "49", france: "33", spain: "34", italy: "39", netherlands: "31", belgium: "32", portugal: "351", poland: "48", sweden: "46", norway: "47", denmark: "45", finland: "358", switzerland: "41", austria: "43", australia: "61", "new zealand": "64", singapore: "65", "united arab emirates": "971", uae: "971", nigeria: "234", "south africa": "27", kenya: "254", ghana: "233", brazil: "55", mexico: "52", philippines: "63", pakistan: "92", greece: "30", romania: "40", "czech republic": "420", czechia: "420", hungary: "36", israel: "972", japan: "81", china: "86" };
+  function intlPhone(phone, country) {
+    const raw = norm(phone);
+    if (!raw || /^\+/.test(raw)) return raw;
+    if (/^00\d/.test(raw)) return "+" + raw.slice(2);
+    const code = DIAL[norm(country).toLowerCase()];
+    return code ? "+" + code + " " + raw.replace(/^0+/, "") : raw;
+  }
+
+  function basics(p) {
+    const rd = p.resume_data || {};
+    const pi = rd.personalInformation || {};
+    const mi = rd.miscellaneous || {};
+    const phone = intlPhone(pi.phoneNumber || pi.phone || "", pi.country);
+    return {
+      first: norm(pi.firstName || pi.first_name),
+      last: norm(pi.lastName || pi.last_name),
+      email: norm(pi.email),
+      phone,
+      city: norm(pi.city),
+      country: norm(pi.country),
+      address: [pi.address, pi.city, pi.state, pi.country].map(norm).filter(Boolean).join(", "),
+      zip: norm(pi.zipCode || pi.zipcode || pi.postalCode),
+      linkedin: norm(mi.linkedinUrl || pi.linkedin),
+      github: norm(mi.githubUrl),
+      website: norm(mi.portfolioUrl || mi.otherUrl),
+      // No headline in the profile: the most recent job title from it.
+      headline: norm(pi.title || pi.headline || ((Array.isArray(rd.workExperience) && rd.workExperience.find((w) => w && w.jobTitle)) || {}).jobTitle || ""),
+      summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || (typeof rd.additionalContext === "string" ? rd.additionalContext : "") || ""),
+    };
+  }
+
+  // ------------------------------------------------------------ fields --
+  function setValue(el, value) {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    el.focus();
+    setter.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true }));
+  }
+  // Workable puts the question's label id on the option wrapper
+  // (div[role=radio]) and the fieldset[role=radiogroup], not on the hidden input.
+  const holders = (el) => [el, el.closest('[role="radio"], [role="checkbox"]'), el.closest('[role="radiogroup"], [role="group"], fieldset')].filter(Boolean);
+  function labelText(el) {
+    for (const h of holders(el)) {
+      const ids = norm(h.getAttribute("aria-labelledby")).split(" ").filter(Boolean);
+      for (const id of ids) {
+        const l = document.getElementById(id);
+        if (l && clean(l.textContent) && !/^(radio|checkbox)_label_/.test(id)) return clean(l.textContent);
+      }
+    }
+    if (el.id) {
+      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l && clean(l.textContent)) return clean(l.textContent);
+    }
+    if (el.name) {
+      const l = document.getElementById(el.name + "_label");
+      if (l && clean(l.textContent)) return clean(l.textContent);
+    }
+    const fs = el.closest("fieldset");
+    const lg = fs && fs.querySelector("legend");
+    if (lg && clean(lg.textContent)) return clean(lg.textContent);
+    return clean(el.getAttribute("aria-label") || el.placeholder || el.name || "");
+  }
+  function optionText(input) {
+    const ids = holders(input).slice(0, 2).flatMap((h) => norm(h.getAttribute("aria-labelledby")).split(" ")).filter((id) => /^radio_label_|^checkbox_label_/.test(id));
+    for (const id of ids) {
+      const l = document.getElementById(id);
+      if (l && clean(l.textContent)) return clean(l.textContent);
+    }
+    const l = (input.id && document.querySelector('label[for="' + CSS.escape(input.id) + '"]')) || input.closest("label");
+    return clean((l && l.textContent) || input.value || "");
+  }
+  function rawLabel(el) {
+    const h = holders(el).find((x) => x.getAttribute("aria-labelledby"));
+    const id = h && norm(h.getAttribute("aria-labelledby")).split(" ").filter(Boolean)[0];
+    const l = (id && document.getElementById(id)) || (el.name && document.getElementById(el.name + "_label")) || (el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]'));
+    return (l && l.textContent) || "";
+  }
+  // Workable marks required with a "*" beside the label, or on the hidden
+  // input that holds a dropdown's value (same data-ui box).
+  const required = (el) => {
+    if (el.required || el.getAttribute("aria-required") === "true" || /^\s*\*/.test(rawLabel(el))) return true;
+    const box = el.closest('[data-ui^="QA_"], [data-ui^="CA_"], [data-input-type]');
+    return !!(box && box.querySelector('[required], [aria-required="true"]'));
+  };
+
+  const BASIC = [
+    [/^first ?name$|^firstname$/i, "first"],
+    [/^last ?name$|^lastname$|^surname$/i, "last"],
+    [/^e-?mail/i, "email"],
+    [/^phone|mobile|telephone/i, "phone"],
+    [/^(city|town)$/i, "city"],
+    [/^country$/i, "country"],
+    [/^address/i, "address"],
+    [/zip|postal|post ?code/i, "zip"],
+    [/linkedin/i, "linkedin"],
+    [/github/i, "github"],
+    [/^(website|portfolio|personal (site|website))/i, "website"],
+    [/^headline$/i, "headline"],
+    [/^(professional )?summary$|^about (you|yourself)$/i, "summary"],
+    [/^summary$/i, "summary"],
+  ];
+  function basicKey(el) {
+    const name = (el.name || el.id || "").toLowerCase();
+    if (name === "firstname") return "first";
+    if (name === "lastname") return "last";
+    if (name === "email" || el.type === "email") return "email";
+    if (name === "phone" || el.type === "tel") return "phone";
+    if (name === "cover_letter") return "cover";
+    const l = labelText(el);
+    for (const [re, k] of BASIC) if (re.test(l) || re.test(name)) return k;
+    return "";
+  }
+
+  // The form's questions in the shape LazyApply's AI expects, with the
+  // element(s) to fill kept alongside.
+  function collect(form, b) {
+    const qs = [];
+    const done = new Set();
+    let id = 0;
+    for (const el of form.querySelectorAll("input, textarea, select")) {
+      if (done.has(el) || el.disabled || el.type === "hidden" || el.type === "file" || el.type === "submit" || el.type === "button") continue;
+      if (el.closest('[data-ui="phone"]') && el.type !== "tel") continue; // the phone's country search box
+      // The hidden input that holds a Workable dropdown's value: the visible picker is the question.
+      if (el.getAttribute("aria-hidden") === "true" && el.type !== "radio" && el.type !== "checkbox") continue;
+      if (el.closest(".iti__country-selector, [role=dialog][id*=country]")) continue;
+      if (el.type === "radio" || el.type === "checkbox") {
+        let group = el.name ? [...form.querySelectorAll('input[name="' + CSS.escape(el.name) + '"]')] : [el];
+        // Workable sometimes gives each choice of one question ("Yes" / "No")
+        // its own checkbox name. Treated one by one, a required "No" could
+        // never be ticked ("Have you ever been employed with X before?").
+        // The choices of one question share its fieldset / group box.
+        if (group.length === 1 && el.type === "checkbox") {
+          const box = el.closest('fieldset, [role="group"], [data-ui="checkboxes"], [data-ui*="question"]');
+          const mates = box ? [...box.querySelectorAll('input[type="checkbox"]')].filter((c) => !done.has(c) && !c.disabled) : [];
+          if (mates.length > 1 && mates.length <= 12) group = mates;
+        }
+        group.forEach((g) => done.add(g));
+        const options = group.map(optionText);
+        let question = labelText(el);
+        if (group.length === 1 && el.type === "checkbox" && (!question || question === el.name)) question = options[0] || question;
+        qs.push({ id: id++, type: el.type, question, options: el.type === "checkbox" && group.length === 1 ? ["Yes", "No"] : options, placeholder: "", els: group, required: group.some(required), single: group.length === 1 });
+        continue;
+      }
+      done.add(el);
+      const key = basicKey(el);
+      if (key && key !== "cover" && b[key] !== undefined && (key !== "summary" || b.summary)) {
+        qs.push({ id: id++, type: "basic", key, question: labelText(el), options: [], els: [el], required: required(el) });
+        continue;
+      }
+      if (key === "cover" && !required(el)) continue; // optional cover letter: left empty
+      if (el.getAttribute("role") === "combobox" && el.tagName === "INPUT") {
+        qs.push({ id: id++, type: "select", combo: true, question: labelText(el), options: [], els: [el], required: required(el) });
+        continue;
+      }
+      if (el.tagName === "SELECT") {
+        const options = [...el.options].map((o) => clean(o.textContent)).filter((t, i) => t && !(i === 0 && /^(select|choose|please)/i.test(t)));
+        qs.push({ id: id++, type: "select", question: labelText(el), options, placeholder: "", els: [el], required: required(el) });
+        continue;
+      }
+      qs.push({ id: id++, type: el.tagName === "TEXTAREA" ? "textarea" : el.type === "number" ? "number" : "text", question: labelText(el), options: [], placeholder: el.placeholder || "", els: [el], required: required(el) });
+    }
+    return qs;
+  }
+
+  async function comboOptions(el) {
+    el.click();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    for (let i = 0; i < 10; i++) {
+      await sleep(150);
+      const lb = el.getAttribute("aria-controls") && document.getElementById(el.getAttribute("aria-controls"));
+      const opts = [...(lb || document).querySelectorAll('[role="option"]')].filter(visible);
+      if (opts.length) return opts;
+    }
+    return [];
+  }
+
+  async function aiAnswers(p, qs) {
+    const ask = qs.filter((q) => q.type !== "basic");
+    if (!ask.length) return;
+    for (const q of ask)
+      if (q.combo) {
+        const opts = await comboOptions(q.els[0]);
+        q.options = opts.map((o) => clean(o.textContent));
+        document.body.click();
+      }
+    const keep = ["personalInformation", "workExperience", "education", "skills", "languages", "achievements", "certifications", "miscellaneous"];
+    const resumeData = Object.fromEntries(Object.entries(p.resume_data || {}).filter(([k]) => keep.includes(k)));
+    const body = { questions: ask.map((q) => ({ id: q.id, type: q.type === "select" ? "select" : q.type, question: q.question, options: q.options, placeholder: q.placeholder || "" })), platformname: "workable", resumeId: p.resumeId, resumeData, url: location.href };
+    // Up to 3 tries: when the server did not answer once, every question of
+    // the job went unanswered and the job failed.
+    let lastErr = "";
+    for (const wait of [0, 2000, 5000]) {
+      if (wait) await sleep(wait);
+      try {
+        const r = await fetch("https://backend.lazyapply.com/lazyapplyV2/saveQuestionsV2", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + p.token }, body: JSON.stringify(body) });
+        if (!r.ok) { lastErr = "HTTP " + r.status; if (r.status >= 400 && r.status < 500) break; continue; }
+        const j = await r.json();
+        const by = new Map(((j && j.answers) || []).map((a) => [a.id, a.answer]));
+        for (const q of ask) q.answer = by.has(q.id) ? by.get(q.id) : null;
+        lastErr = "";
+        break;
+      } catch (e) {
+        lastErr = (e && e.message) || "network error";
+      }
+    }
+    if (lastErr) log("warn", "AI answers unavailable: " + lastErr);
+    try {
+      if (self.__lazyAnswers) self.__lazyAnswers.fix(ask, { resume_data: p.resume_data });
+    } catch (e) {}
+  }
+
+  const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
+  function pickIndex(options, answer) {
+    if (answer == null || answer === "") return -1;
+    const list = Array.isArray(answer) ? answer : [answer];
+    for (const a of list) {
+      let i = options.findIndex((o) => same(o, a));
+      if (i < 0) i = options.findIndex((o) => clean(o).toLowerCase().startsWith(clean(a).toLowerCase()) || clean(a).toLowerCase().startsWith(clean(o).toLowerCase()));
+      if (i >= 0) return i;
+    }
+    return -1;
+  }
+
+  async function fillOne(q, b) {
+    const el = q.els[0];
+    if (q.type === "basic") {
+      const v = b[q.key];
+      if (!v || norm(el.value)) return !!norm(el.value);
+      setValue(el, v);
+      return true;
+    }
+    const ans = q.answer;
+    if (q.type === "radio") {
+      const i = pickIndex(q.options, ans);
+      if (i < 0) return false;
+      const r = q.els[i];
+      r.click();
+      await sleep(60);
+      const wrap = r.closest('[role="radio"]');
+      if (!r.checked && wrap) wrap.click();
+      return r.checked || (wrap && wrap.getAttribute("aria-checked") === "true");
+    }
+    if (q.type === "checkbox") {
+      if (q.single) {
+        const yes = /^(yes|true|i agree|agree|acknowledge|confirm)/i.test(String(ans || ""));
+        if (yes !== q.els[0].checked) q.els[0].click();
+        return yes || !q.required;
+      }
+      const want = Array.isArray(ans) ? ans : String(ans || "").split(/\s*[,;]\s*/);
+      let any = false;
+      q.els.forEach((c, i) => {
+        if (pickIndex([q.options[i]], want) === 0 && !c.checked) { c.click(); any = true; }
+      });
+      return any;
+    }
+    if (q.type === "select" && q.combo) {
+      const opts = await comboOptions(el);
+      const i = pickIndex(opts.map((o) => clean(o.textContent)), ans);
+      if (i < 0) { document.body.click(); return false; }
+      opts[i].click();
+      return true;
+    }
+    if (q.type === "select") {
+      const texts = [...el.options].map((o) => clean(o.textContent));
+      const i = pickIndex(texts, ans);
+      if (i < 0) return false;
+      setValue(el, el.options[i].value);
+      return true;
+    }
+    if (ans == null || ans === "") return false;
+    if (norm(el.value)) return true;
+    setValue(el, String(Array.isArray(ans) ? ans.join(", ") : ans));
+    return true;
+  }
+
+  async function uploadResume(form, p) {
+    const input = [...form.querySelectorAll('input[type="file"]')].find((f) => /resume|cv/i.test((f.closest('[data-ui="resume"]') ? "resume " : "") + labelText(f) + " " + (f.id || "") + " " + (f.closest("[data-ui]") || {}).getAttribute?.("data-ui"))) || form.querySelector('input[type="file"]');
+    if (!input || input.files.length || !p.fileUrl) return !!(input && input.files.length);
+    const res = await send({ method: "getFile", fileURL: p.fileUrl, name: p.fileName || "resume.pdf" });
+    if (!res || !res.arrayBuffer) throw new Error("Could not download the resume file");
+    const bytes = new Uint8Array(res.arrayBuffer);
+    const file = new File([bytes.buffer], res.fileName || p.fileName || "resume.pdf", { type: res.type || "application/pdf" });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files").set.call(input, dt.files);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    log("info", "Resume uploaded: " + file.name);
+    return true;
+  }
+
+  // ------------------------------------------------------------- pages --
+  const formEl = () => document.querySelector('form[data-ui="application-form"]') || [...document.querySelectorAll("form")].find((f) => f.querySelector('input[name="firstname"], input[name="email"]'));
+  const SUCCESS_RE = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|we('|’)ve received your application|successfully applied/i;
+  const CLOSED_RE = /(job|position|role) (is )?no longer (available|accepting|open)|this job (has )?(expired|closed)|page (you are looking for )?(was )?not found|not accepting applications/i;
+  const ALREADY_RE = /already applied/i;
+
+  function applyButton() {
+    return [...document.querySelectorAll('button, a[role="button"], a')].find((e) => visible(e) && (/^(overview|sticky)-apply-now$|^apply-button$/.test(e.getAttribute("data-ui") || "") || /^\s*apply(\s+(now|for this job))?\s*$/i.test(e.textContent || "")));
+  }
+  function captcha() {
+    return [...document.querySelectorAll('iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i]')].some((f) => visible(f) && f.getBoundingClientRect().height > 100);
+  }
+  function flagged(form) {
+    const out = [];
+    for (const el of form.querySelectorAll('[aria-invalid="true"]')) out.push(labelText(el));
+    for (const e of form.querySelectorAll('[data-ui="error"], [role="alert"], [class*="error" i]')) {
+      const t = clean(e.textContent);
+      if (t && t.length < 160 && visible(e)) {
+        const box = e.closest("[data-ui]");
+        const l = box && box.querySelector("label, legend");
+        out.push(((l && clean(l.textContent)) || "") + (l ? ": " : "") + t);
+      }
+    }
+    return [...new Set(out.filter(Boolean))].slice(0, 8);
+  }
+
+  async function waitFor(fn, ms, step) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(step || 300);
+    }
+    return null;
+  }
+
+  async function markCompleted(p) {
+    const a = await getState();
+    if (!a || !Array.isArray(a.links)) return;
+    const i = a.currentIndex;
+    const link = a.links[i];
+    if (!link) return;
+    link.status = "completed";
+    link.currentState = "completed";
+    await saveState(a);
+    await clearJobTimeout();
+    if (link.analyticCall || !p.token || !p.sessionId) return;
+    const data = {
+      sessionId: p.sessionId,
+      resumeName: p.resumeName,
+      resumeId: p.resumeId,
+      atsName: link.jobBoard || "workable",
+      jobLink: link.url || "",
+      jobId: link.jobId || "no_jobid",
+      jobTitle: link.title || "",
+      companyName: link.companyName || "",
+      applicationStatus: "completed",
+      emailApply: a.emailApplyOption,
+      emailStatus: null,
+    };
+    await store.set({ pendingAnalytics: { v2Id: p.v2Id, token: p.token, data, timestamp: Date.now(), linkIndex: i } });
+    const res = await send({ type: "MAKE_ANALYTICS_CALL", v2Id: p.v2Id, token: p.token, analyticsData: data });
+    if (res && res.success) {
+      const b = await getState();
+      if (b && b.links && b.links[i]) {
+        b.links[i].analyticCall = true;
+        await saveState(b);
+      }
+      await store.remove("pendingAnalytics");
+    }
+  }
+
+  let running = false;
+  async function run() {
+    if (running) return;
+    running = true;
+    try {
+      const st = await store.get(["applicationState", "automationTabId"]);
+      const a = st.applicationState;
+      if (!a || !a.isAutomationActive || !Array.isArray(a.links)) return;
+      const me = await send({ type: "GET_CURRENT_TAB" });
+      if (!me || !me.tabId || me.tabId !== st.automationTabId) return;
+      const link = a.links[a.currentIndex];
+      if (!link || !/workable\.com/i.test(String(link.url || ""))) return;
+      if (["completed", "failed", "skipped", "timeout"].includes(link.status)) return;
+      // Only on this job's own page: a page left over from the previous job
+      // (it can load twice while the tab moves on) must not act for this one.
+      const jobKey = (u) => {
+        const m = /jobs\.workable\.com\/view\/([A-Za-z0-9]+)/.exec(u) || /apply\.workable\.com\/([^/?#]+)\/j\/([A-Za-z0-9]+)/.exec(u);
+        return m ? m.slice(1).join("/").toLowerCase() : "";
+      };
+      const want = jobKey(String(link.url)), here = jobKey(location.href);
+      if (want && here && want !== here && /^(jobs|apply)\./.test(location.hostname) && new URL(link.url).hostname === location.hostname) return;
+      const onceKey = "lazyWorkable:" + a.currentIndex + ":" + link.url;
+      if (sessionStorage.getItem(onceKey)) return;
+      sessionStorage.setItem(onceKey, "1");
+
+      link.status = "inProgress";
+      await saveState(a);
+      await setJobTimeout(300000);
+      log("info", "Applying: " + (link.title || "") + " at " + (link.companyName || "") + " (" + location.pathname.slice(0, 80) + ")", { url: location.href });
+      await say("Applying Now...", "Workable");
+
+      await waitFor(() => document.readyState === "complete" && (formEl() || applyButton() || CLOSED_RE.test(document.body.innerText || "")), 20000);
+      const text = () => document.body.innerText || "";
+      if (!formEl() && !applyButton()) {
+        if (CLOSED_RE.test(text())) { log("info", "Page says: " + (text().match(CLOSED_RE) || [""])[0]); return leave("skipped", "Job closed or gone (Workable says it is no longer available)"); }
+        return leave("failed", "No Apply button or form on the Workable page", "open");
+      }
+      if (ALREADY_RE.test(text()) && !formEl()) return leave("skipped", "Already applied to this job");
+
+      let form = formEl();
+      if (!form) {
+        const btn = applyButton();
+        const before = location.href;
+        btn.click();
+        form = await waitFor(formEl, 15000);
+        if (!form) {
+          if (location.href !== before && !/workable\.com/i.test(location.hostname)) return leave("skipped", "Applies on the company's own site, not on Workable");
+          return leave("skipped", "The job applies on the company's own site (no Workable form opened)");
+        }
+      }
+      await sleep(800);
+
+      const p = await loadProfile();
+      const b = basics(p);
+      await say("Filling Form Now...", "Uploading resume");
+      try {
+        await uploadResume(form, p);
+        await sleep(2500); // Workable reads the CV and may prefill fields
+      } catch (e) {
+        log("warn", "Resume upload: " + e.message);
+      }
+      form = formEl() || form;
+
+      // Workable's cookie banner takes the clicks meant for the form: decline
+      // the optional cookies (from AIHawk's Workable notes).
+      try {
+        const banner = document.querySelector('div[aria-label="Cookie Consent"], [data-ui="cookie-consent"]');
+        const no = banner && [...banner.querySelectorAll("button")].find((x) => /^\s*decline all\s*$/i.test(x.textContent || ""));
+        if (no) { no.click(); await sleep(400); }
+      } catch (e) {}
+      const qs = collect(form, b);
+      log("info", "Form has " + qs.length + " fields (" + qs.filter((q) => q.type !== "basic").length + " questions)", { questions: qs.map((q) => ({ q: q.question, type: q.type, required: q.required, options: q.options && q.options.slice(0, 8) })) });
+      await say("Answering Questions...", qs.filter((q) => q.type !== "basic").length + " questions");
+      await aiAnswers(p, qs);
+
+      const missing = [];
+      for (const q of qs) {
+        let ok = false;
+        try {
+          ok = await fillOne(q, b);
+        } catch (e) {}
+        if (!ok && q.required) missing.push(q.question || q.key || "a field");
+        await sleep(80);
+      }
+      if (missing.length) log("warn", "No answer for required: " + missing.join(" | "));
+
+      if (captcha()) return leave("failed", "Workable showed a captcha (not solved by the automation)", "captcha");
+      const submit = [...document.querySelectorAll("button")].find((x) => visible(x) && (x.getAttribute("data-ui") === "application-form-submit" || /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")));
+      if (!submit) return leave("failed", "No Submit button on the Workable form", "submit");
+      await say("Submitting...", "");
+      const beforeText = text();
+      submit.click();
+      {
+        const s = await getState();
+        if (s && s.links && s.links[s.currentIndex]) {
+          s.links[s.currentIndex].status = "submit_clicked";
+          s.links[s.currentIndex].currentState = "submit_clicked";
+          await saveState(s);
+        }
+      }
+      const outcome = await waitFor(() => {
+        const now = text();
+        if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+        // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
+        if (SUCCESS_RE.test(now) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+        if (captcha()) return "captcha";
+        const f = formEl();
+        if (f && flagged(f).length) return "errors";
+        return null;
+      }, 25000, 500);
+      // Still "Submitting…": the send can take longer, or a Cloudflare check
+      // above the button holds it. Wait a little more, then say which.
+      const stuckBtn = () => [...document.querySelectorAll("button")].find((x) => visible(x) && /submitting/i.test(x.textContent || ""));
+      const cloudflare = () => [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare" i], .cf-turnstile')].some((f) => visible(f));
+      let late = null;
+      if (!outcome && stuckBtn()) {
+        late = await waitFor(() => {
+          if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+          if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+          return stuckBtn() ? null : "moved";
+        }, 20000, 500);
+        if (late !== "ok" && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
+      }
+      if (outcome === "ok" || late === "ok") {
+        await markCompleted(p);
+        log("info", "Applied");
+        await say("Application submitted", "Moving to the next job...", false);
+        await sleep(1500);
+        return nextJob();
+      }
+      if (outcome === "captcha") return leave("failed", "Workable showed a captcha after Submit (not solved by the automation)", "captcha");
+      const f = formEl();
+      const errs = f ? flagged(f) : [];
+      if (errs.length) return leave("failed", "Workable did not accept the form: " + errs.join(" | ").slice(0, 300), "validation");
+      if (missing.length) return leave("failed", "Required questions without an answer: " + missing.join(" | ").slice(0, 300), "answers");
+      if (!f) {
+        // The form went away without a message: submitted, not confirmed.
+        log("warn", "Form closed after Submit, no confirmation text");
+        await clearJobTimeout();
+        await say("Submitted (no confirmation shown)", "Moving to the next job...", false);
+        await sleep(1500);
+        return nextJob();
+      }
+      return leave("failed", "No confirmation after Submit", "confirm");
+    } catch (e) {
+      log("error", "Error: " + (e && e.message));
+      try {
+        await leave("failed", (e && e.message) || "Error on the Workable page", "error");
+      } catch (x) {}
+    } finally {
+      running = false;
+    }
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => setTimeout(run, 600));
+  else setTimeout(run, 600);
+  // The test harness and the Debugger can call it.
+  window.__lazyWorkableRun = run;
+  if (typeof module !== "undefined" && module.exports) module.exports = { collect, basics, pickIndex, intlPhone, comboOptions };
+})();

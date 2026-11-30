@@ -1,0 +1,381 @@
+/*
+ * Workday only: leave an application that is stuck, so no time is wasted on it.
+ *
+ * Runs on every Workday page (job, apply steps, sign-in, create account) and
+ * checks it every 3 s. The background only acts when the message comes from
+ * the tab of a running, unpaused automation, so it does nothing otherwise.
+ *
+ * Progress = the address, the step, the heading, the fields shown, or anything
+ * typed into them changing. The job is left:
+ *  - after 8 s on a dead end (error page, job closed, "verify your email",
+ *    locked account);
+ *  - on a sign-in / create-account screen: after 30 s with the screen not
+ *    changing and the automation not typing or clicking there, 2 min there in
+ *    total, or 10 s with a sign-in error still shown after its last try;
+ *  - after 25 s with the same error message on screen and nothing changing;
+ *  - after 45 s with no progress at all.
+ * While the automation is still busy filling the page (it keeps typing,
+ * clicking and choosing), that is progress too: long pages such as
+ * My Experience take 1-2 minutes. Then the limits are 60 s for the same
+ * error, and 4 minutes on the same step in total, so a loop still ends.
+ * Pressing keys or clicking in the page yourself holds it off for 60 s.
+ * A company whose Workday sign-in failed (wrong email / password, locked,
+ * email to verify) is remembered: the password it refused is not tried there
+ * again (the next job tries the other one LazyApply knows, see atsControls.js),
+ * the company is listed on the Credentials page with a link to its sign-in
+ * page, and once every known password failed in this run (or the account is
+ * locked / needs its email verified) its other jobs are skipped at once.
+ *
+ * Greenhouse, Lever, Ashby, iCIMS, Rippling, SmartRecruiters: only one rule.
+ * When a required question is still empty after the form was filled ("This
+ * field is required" shown) and nothing changes for 30 s after the automation
+ * last typed or clicked there, the job is left
+ * instead of waiting for the run's long timeout. Anything else on those sites
+ * keeps the normal timeout.
+ */
+(function () {
+  "use strict";
+  const g = typeof globalThis !== "undefined" ? globalThis : window;
+  if (g.__lazyStuck) return;
+
+  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000 };
+  const WD_HOST = /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i;
+  const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
+  const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
+  const REQUIRED_RE = /\b(this field is required|field is required|is required|required field|please (fill|complete|select|answer|choose|enter)|can['’]?t be blank|cannot be blank|must be (selected|answered|filled))\b/i;
+  const DEAD_END = [
+    [/something went wrong|an (unexpected )?error (has )?occurred|we('re| are) (sorry|unable)[^.]{0,40}(error|problem)|service (is )?(temporarily )?unavailable/i, "Workday error page"],
+    [/the page you are looking for doesn['’]t exist|this job (posting )?is no longer available|job (is )?(closed|no longer accepting)/i, "job no longer open"],
+    [/verify your (email|account)|(we('ve)?|has been) sent (you )?an? (verification|confirmation) (email|link|code)|check your (email|inbox) (to|for) (verify|activate|confirm)/i, "email verification needed"],
+    [/account (is |has been )?locked|too many (failed |unsuccessful )?(sign[- ]?in |login )?attempts|session (has )?(expired|timed out)/i, "sign-in blocked"],
+  ];
+  // Workday's sign-in refusals. They often show as a short-lived message that
+  // is not in an error box, so the page text is read too and the last one seen
+  // is kept: without it the job ended as "stuck on sign-in for 30 s", the
+  // company was not remembered, and the other password was never tried.
+  const AUTH_REFUSED = /(you may have entered the wrong email address or password[^.]*|your account might be locked|verify your account before you sign in[^.]*|an email has been sent to you\. please verify your account|account (is |has been )?locked)/i;
+  const SUBMITTED = /application (has been |was )?(successfully )?submitted|thank you for (applying|your application)|you('ve| have) (already )?applied/i;
+  const AUTH_IDS = '[data-automation-id="signInContent"],[data-automation-id="createAccountContent"],[data-automation-id="signInSubmitButton"],[data-automation-id="createAccountSubmitButton"],[data-automation-id="signInLink"],[data-automation-id="createAccountLink"]';
+
+  function probe(doc) {
+    doc = doc || document;
+    const loc = (doc.defaultView && doc.defaultView.location) || location;
+    const vis = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
+    const q = (s) => Array.prototype.filter.call(doc.querySelectorAll(s), vis);
+    const text = (s) => q(s).map((e) => (e.innerText || e.textContent || "").trim()).join(" | ").slice(0, 300);
+    const fields = q("input:not([type=hidden]),textarea,select,[role=combobox],[data-automation-id*=selectedItem]");
+    let filled = 0, len = 0;
+    for (const f of fields) {
+      const v = f.value != null ? String(f.value) : (f.textContent || "");
+      if (v.trim() || f.checked) filled++;
+      len += Math.min(v.length, 200);
+    }
+    const body = ((doc.body && doc.body.innerText) || "").slice(0, 6000);
+    const heads = text("h1,h2,h3").slice(0, 160);
+    const auth = q(AUTH_IDS).length > 0 || q('input[type="password"]').length > 0 || /^(sign in|create account|sign up|log in)\b/im.test(heads);
+    // Workday also announces "<job title> page is loaded", "<file> successfully
+    // uploaded" and "Please wait" in a [role=alert] box for screen readers;
+    // those are not errors (jobs were left as "same error for 25 s: ... page
+    // is loaded").
+    const NOT_ERROR = /(page is loaded|successfully uploaded|\bloading|please wait[^|]*)\s*$/i;
+    const errors = q('[data-automation-id="errorBanner"],[data-automation-id="errorMessage"],[data-automation-id*="inputAlert"],[role="alert"]')
+      .map((e) => (e.innerText || e.textContent || "").trim())
+      .filter((t) => t && !NOT_ERROR.test(t))
+      .join(" | ")
+      .slice(0, 300);
+    // Required questions still empty: the field's label for each error shown.
+    const required = [];
+    for (const el of q('[aria-invalid="true"],.helper-text--error,[class*="error"],[id$="-error"],[role="alert"]')) {
+      const t = (el.innerText || el.textContent || "").trim();
+      if (el.getAttribute("aria-invalid") !== "true" && !(t.length < 140 && REQUIRED_RE.test(t))) continue;
+      const box = el.closest(".field-wrapper, .select, .application-question, .input-wrapper, fieldset, li, [class*='question'], [class*='field']") || el.parentElement;
+      const lab = box && box.querySelector("label, legend");
+      required.push(((lab && (lab.innerText || lab.textContent)) || t).trim().slice(0, 60));
+    }
+    const refused = auth ? ((AUTH_REFUSED.exec(body) || [])[0] || "") : "";
+    let dead = "";
+    for (const [re, why] of DEAD_END) if (re.test(body)) { dead = why; break; }
+    const base = [loc.pathname, loc.hash, text('[data-automation-id="progressBarActiveStep"],[aria-current="step"]'), heads, fields.length];
+    return {
+      step: base.slice(0, 4).join("¦"),
+      // On sign-in screens retyping the same details is not progress.
+      key: (auth ? base : base.concat([filled, len])).join("¦"),
+      auth,
+      refused,
+      errors,
+      dead,
+      required: Array.from(new Set(required)).join(" | ").slice(0, 200),
+      submitted: SUBMITTED.test(body),
+    };
+  }
+
+  // One check: returns why to skip, or "". `s` carries the timers between checks.
+  function step(s, p, now) {
+    if (p.key !== s.key) { s.key = p.key; s.moved = now; s.errSince = null; s.deadSince = null; }
+    if (p.step !== s.step) { s.step = p.step; s.stepSince = now; }
+    if (p.submitted) { s.moved = now; s.authSince = null; return ""; }
+    // The automation still working on this page counts as progress.
+    const busy = !p.auth && now - (s.busy || -Infinity) < STUCK.busy;
+    // Sign-in screens: the 30 s limit restarts when the screen itself changes
+    // (Sign In -> Create Account), up to 2 min in total there.
+    if (p.auth) {
+      if (s.authFirst == null) s.authFirst = now;
+      if (s.authSince == null || p.key !== s.authKey) { s.authSince = now; s.authKey = p.key; }
+    } else { s.authSince = null; s.authFirst = null; s.authKey = ""; }
+    // Only a refusal still on screen counts. It used to be kept after it was
+    // gone, so a message Workday showed on arrival (before LazyApply had typed
+    // anything) ended the job 10 s later even while it was creating the
+    // account or signing in again.
+    if (p.refused) { if (p.refused !== s.refused) s.refusedSince = now; s.refused = p.refused; s.lastRefused = p.refused; }
+    else { s.refused = ""; s.refusedSince = null; }
+    // A refusal on the sign-in screen: leave 10 s after it showed, or after the
+    // automation last typed / clicked there, whichever is later, saying why.
+    if (p.auth && s.refused && now - Math.max(s.refusedSince, s.busy) >= STUCK.authError && now - s.hands >= STUCK.hands) return "sign-in / sign-up error: " + s.refused.slice(0, 100);
+    if (now - s.hands < STUCK.hands) return "";
+    if (p.dead) { if (s.deadSince == null) s.deadSince = now; if (now - s.deadSince >= STUCK.dead) return p.dead; } else s.deadSince = null;
+    if (p.errors) {
+      if (p.errors !== s.errText) { s.errText = p.errors; s.errSince = now; }
+      if (p.auth && now - s.errSince >= STUCK.authError) return "sign-in / sign-up error: " + p.errors.slice(0, 80);
+      if (now - Math.max(s.errSince, s.moved) >= (busy ? STUCK.busyError : STUCK.error)) return "same error for " + (busy ? 60 : 25) + " s: " + p.errors.slice(0, 80);
+    } else { s.errText = ""; s.errSince = null; }
+    // 30 s with neither the screen changing nor the automation typing / clicking
+    // there, or 2 min on sign-in screens in total (a create-account loop).
+    if (p.auth) {
+      const idle = now - Math.max(s.authSince, s.busy) >= STUCK.auth;
+      if (idle || now - s.authFirst >= STUCK.authMax)
+        return "stuck on sign-in / create account for " + (idle ? 30 : 120) + " s" + (s.lastRefused ? ": " + s.lastRefused.slice(0, 100) : "");
+    }
+    // Only the automation's own activity kept it going: cap it per step.
+    if (!p.auth && p.step != null && now - s.moved >= STUCK.stall && now - s.stepSince >= STUCK.sameStep) return "same step for 4 min";
+    if (now - Math.max(s.moved, p.auth ? -Infinity : s.busy) >= STUCK.stall) return "no progress for 45 s";
+    return "";
+  }
+
+  // Greenhouse, Lever, ... : leave a job whose required question stays empty.
+  function stepOther(s, p, now) {
+    if (p.key !== s.key) { s.key = p.key; s.moved = now; s.errSince = null; }
+    if (p.submitted) { s.moved = now; return ""; }
+    if (now - s.hands < STUCK.hands) return "";
+    if (!p.required) { s.errText = ""; s.errSince = null; return ""; }
+    if (p.required !== s.errText) { s.errText = p.required; s.errSince = now; }
+    // Counted from when the automation last typed / clicked on the page: Ashby
+    // and Greenhouse show "required" errors as soon as the form opens, and
+    // jobs were left ~35 s in while LazyApply was still filling them.
+    if (now - Math.max(s.errSince, s.moved, s.busy) >= STUCK.required) return "required question left unanswered: " + p.required.slice(0, 100);
+    return "";
+  }
+
+  function fresh(now) {
+    return { key: "", step: "", stepSince: now, moved: now, busy: -Infinity, errText: "", errSince: null, deadSince: null, authSince: null, authFirst: null, authKey: "", hands: -Infinity, sent: false, refused: "", lastRefused: "", refusedSince: null };
+  }
+
+  // Companies whose Workday sign-in failed in this run: {session, hosts:{host: why}}.
+  const BAD_KEY = "lazyWdBadSignin";
+  const BAD_RE = /wrong email|password|locked|sign-in blocked|verif/i;
+  function badSignin(cb) {
+    try {
+      chrome.storage.local.get([BAD_KEY, "applicationSessionId"], (r) => {
+        const b = (r && r[BAD_KEY]) || {};
+        const sid = (r && r.applicationSessionId) || "";
+        cb(b.session === sid ? b.hosts || {} : {}, sid);
+      });
+    } catch (e) { cb({}, ""); }
+  }
+  // The company's Workday sign-in page (where "Forgot your password?" is).
+  function loginUrl() {
+    const m = /^\/([a-z]{2}-[A-Z]{2})\/([^/]+)/.exec(location.pathname);
+    return m ? location.origin + "/" + m[1] + "/" + m[2] + "/login" : location.origin;
+  }
+  function rememberBad(why) {
+    if (!BAD_RE.test(why)) return;
+    const tenant = location.hostname.split(".")[0].toLowerCase();
+    const password = /wrong email|password/i.test(why);
+    try {
+      chrome.storage.local.get(["lazyWdSignin", "lazyWdLastTry"], (r) => {
+        const all = Object.assign({}, (r && r.lazyWdSignin) || {});
+        const it = Object.assign({ failed: [] }, all[tenant] || {});
+        const kind = ((r && r.lazyWdLastTry) || {})[tenant] || "server";
+        if (password && !it.failed.includes(kind)) it.failed = it.failed.concat(kind);
+        Object.assign(it, { login: loginUrl(), why: why.slice(0, 140), at: Date.now(), retry: false });
+        all[tenant] = it;
+        chrome.storage.local.set({ lazyWdSignin: all });
+      });
+    } catch (e) {}
+    badSignin((hosts, sid) => {
+      const was = hosts[location.hostname] && typeof hosts[location.hostname] === "object" ? hosts[location.hostname] : { n: 0 };
+      const n = (was.n || 0) + 1;
+      // Skip the company's other jobs once a second password failed too, or
+      // straight away when the account is locked / needs its email verified.
+      hosts[location.hostname] = { n, why: why.slice(0, 120), stop: !password || n >= 2 };
+      try { chrome.storage.local.set({ [BAD_KEY]: { session: sid, hosts } }); } catch (e) {}
+    });
+  }
+
+  function watch() {
+    const wd = WD_HOST.test(location.hostname);
+    const other = !wd && OTHER_HOST.test(location.hostname);
+    if (!(wd && g.top === g) && !other) return; // Greenhouse forms may sit in a frame
+    const site = (SITE_NAME.find(([re]) => re.test(location.hostname)) || [0, "The job site"])[1];
+    const s = fresh(Date.now());
+    const touch = (e) => { if (e.isTrusted) s.hands = Date.now(); };
+    ["keydown", "mousedown", "touchstart"].forEach((t) => document.addEventListener(t, touch, true));
+    // Events the automation fires (not the user's) on the form: it is busy.
+    const work = (e) => { if (!e.isTrusted && e.target && e.target.nodeType === 1 && !(e.target.closest && e.target.closest("#lazy-panel,[id^=lazy],[class*=lazyapply]"))) s.busy = Date.now(); };
+    ["input", "change", "click", "mouseup", "keydown", "focus"].forEach((t) => document.addEventListener(t, work, true));
+    // Sign-in already failed on this company's Workday in this run.
+    if (wd) badSignin((hosts) => {
+      const was = hosts[location.hostname];
+      const stop = was && (typeof was === "string" || was.stop);
+      if (stop && !s.sent) s.early = "sign-in failed on this company's Workday earlier in this run (" + String(was.why || was).slice(0, 70) + "); see Workday sign-in problems on the Credentials page";
+    });
+    const timer = setInterval(() => {
+      if (s.sent) return;
+      let why = s.early || "";
+      if (!why)
+      try { why = (wd ? step : stepOther)(s, probe(document), Date.now()); } catch (e) { return; }
+      if (!why) return;
+      if (wd && why === "no progress for 45 s" && restartOnce()) return;
+      s.sent = true;
+      // "Verify your email": Workday's message is looked for in Gmail first
+      // (wdVerify.js); the job is left only when none comes.
+      if (wd && !s.early && /verif/i.test(why) && !s.verifyDone) {
+        s.verifyDone = true;
+        verifyEmail((r) => {
+          if (r && r.ok) {
+            Object.assign(s, fresh(Date.now()), { hands: s.hands, busy: Date.now(), early: "", verifyDone: true });
+            return;
+          }
+          leave(why + (r && r.why ? " (" + r.why + ")" : ""));
+        });
+        return;
+      }
+      leave(why);
+    }, STUCK.tick);
+    // The filler sometimes never starts, or stops half-way (its page was
+    // covered, a message went unanswered). The page is opened again once per
+    // job so it can carry on from Workday's saved draft. Never on the review
+    // step, on sign-in pages, or when an error is shown.
+    function restartOnce() {
+      try {
+        const p = probe(document);
+        const where = (document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent || "";
+        if (p.auth || p.errors || p.dead || p.submitted || /review|submit/i.test(where)) return false;
+        if (Array.from(document.querySelectorAll("button")).some((b) => /^submit\b/i.test((b.textContent || "").trim()))) return false;
+        const key = "lazyRestarted:" + location.pathname.replace(/\/apply.*$/, "");
+        if (sessionStorage.getItem(key)) return false;
+        sessionStorage.setItem(key, "1");
+        s.moved = Date.now(); // not opened again: the next 45 s decide
+        // Only the tab of the run, and never once Submit was pressed: the background knows.
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.ok) return;
+          try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "info", "Filling stopped: opening this page again once before leaving the job"); self.__lazyDbg.flush(); } } catch (e) {}
+          setTimeout(() => location.reload(), 200);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    function leave(why) {
+      if (wd && !s.early) rememberBad(why);
+      try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "warn", site + " stuck, asking to skip: " + why); self.__lazyDbg.snapshot("Stuck: " + why); self.__lazyDbg.flush(); } } catch (e) {}
+      try {
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", reason: why, site, url: location.href.slice(0, 300) }, (r) => {
+          void chrome.runtime.lastError;
+          if (r && r.skipped) {
+            clearInterval(timer);
+          } else {
+            // Paused, or not a run's tab: start counting again.
+            Object.assign(s, fresh(Date.now()), { hands: s.hands, busy: s.busy, early: "" });
+          }
+        });
+      } catch (e) {
+        clearInterval(timer); // the extension was reloaded
+      }
+    }
+  }
+
+  // ------------------------------------------------ verify by email --
+  const VERIFY_KEY = "lazyWdVerifyTried"; // {tenant: when}: one try per company per 30 min
+  const dbg = (lvl, msg) => { try { if (self.__lazyDbg) self.__lazyDbg.log("job", lvl, "Workday: " + msg); } catch (e) {} };
+  const isVisible = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
+  // The box Workday asks a code in, and the button that sends it.
+  function codeBox() {
+    for (const el of document.querySelectorAll("input:not([type=hidden]):not([type=password]):not([type=checkbox])")) {
+      if (!isVisible(el) || el.getAttribute("data-automation-id") === "beecatcher" || el.getAttribute("data-automation-id") === "email") continue;
+      const f = el.closest('[data-automation-id^="formField"]') || el.parentElement;
+      const said = [el.getAttribute("aria-label"), el.getAttribute("placeholder"), el.getAttribute("data-automation-id"), el.name, f && f.textContent].join(" ");
+      if (/\b(verification|security|one[- ]time|access)?\s*(code|passcode|pin)\b/i.test(said)) return el;
+    }
+    return null;
+  }
+  function typeCode(code) {
+    const box = codeBox();
+    if (!box) return false;
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    box.focus();
+    d.set.call(box, code);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+    box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    const btn = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isVisible)
+      .find((b) => /^(verify|submit|continue|confirm|sign in|next)\b/i.test((b.textContent || b.getAttribute("aria-label") || "").trim()));
+    if (btn) setTimeout(() => btn.click(), 400);
+    return true;
+  }
+  function forgetBad() {
+    const tenant = location.hostname.split(".")[0].toLowerCase();
+    try {
+      chrome.storage.local.get(["lazyWdSignin", BAD_KEY], (r) => {
+        const all = Object.assign({}, (r && r.lazyWdSignin) || {});
+        if (all[tenant] && /verif/i.test(all[tenant].why || "")) delete all[tenant];
+        const bad = (r && r[BAD_KEY]) || {};
+        if (bad.hosts && bad.hosts[location.hostname] && /verif/i.test(String(bad.hosts[location.hostname].why || bad.hosts[location.hostname]))) delete bad.hosts[location.hostname];
+        chrome.storage.local.set({ lazyWdSignin: all, [BAD_KEY]: bad });
+      });
+    } catch (e) {}
+  }
+  function verifyEmail(done) {
+    const tenant = location.hostname.split(".")[0].toLowerCase();
+    let once = false;
+    const finish = (r) => { if (!once) { once = true; done(r); } };
+    try {
+      chrome.storage.local.get(VERIFY_KEY, (r) => {
+        const tried = Object.assign({}, (r && r[VERIFY_KEY]) || {});
+        if (tried[tenant] && Date.now() - tried[tenant] < 30 * 60000) return finish({ ok: false, why: "its email was already looked for in Gmail" });
+        tried[tenant] = Date.now();
+        chrome.storage.local.set({ [VERIFY_KEY]: tried });
+        const box = document.querySelector('input[data-automation-id="email"]');
+        const email = (box && box.value) || "";
+        dbg("info", "asked to verify the email: looking for its message in Gmail (up to 2 min)");
+        // The run's per-job timer would end the job while the email is awaited.
+        const keep = setInterval(() => {
+          try {
+            chrome.storage.local.get("jobTimeoutSet", (t) => {
+              if (t && t.jobTimeoutSet) chrome.storage.local.set({ jobTimeoutSet: Object.assign({}, t.jobTimeoutSet, { time: Date.now() }) });
+            });
+          } catch (e) {}
+        }, 20000);
+        chrome.runtime.sendMessage({ type: "LAZY_WD_VERIFY", tenant, email, since: Date.now() }, (res) => {
+          void chrome.runtime.lastError;
+          clearInterval(keep);
+          res = res || { ok: false, why: "no answer from the background" };
+          if (!res.ok) return finish(res);
+          forgetBad();
+          if (res.code) {
+            if (typeCode(res.code)) { dbg("info", "typed the code from Workday's email"); return finish({ ok: true }); }
+            return finish({ ok: false, why: "a code came by email but no box to type it was found" });
+          }
+          dbg("info", "opened the verification link from Workday's email; signing in again");
+          finish({ ok: true });
+          setTimeout(() => location.reload(), 1200);
+        });
+      });
+    } catch (e) {
+      finish({ ok: false, why: "extension reloaded" });
+    }
+  }
+
+  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox };
+  try { watch(); } catch (e) {}
+})();

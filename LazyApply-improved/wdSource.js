@@ -1,0 +1,554 @@
+/*
+ * Workday "How Did You Hear About Us?": finish the pick list the application
+ * script leaves empty.
+ *
+ * It only acts after Workday has shown "The field How Did You Hear About Us?
+ * is required" (that is, after LazyApply pressed Save and Continue) and only
+ * while nothing is chosen. It then opens the list and picks, in this order:
+ * the company's own careers site / website, a job board or job website, or
+ * "Other". It never claims a referral, a recruiter, an agency, an event or a
+ * social network, since nothing says that happened. LazyApply finds Workday
+ * jobs on the company's own Workday careers site, so that is the true answer.
+ *
+ * Also on Workday:
+ *  - "School or University" search boxes: the application script types the
+ *    school's name but never picks it from the search results, so Workday
+ *    clears it. The name is searched and the matching result picked (else a
+ *    result such as "Other" / "Not listed", never a different school).
+ *  - Required dropdowns ("Select One") that Workday flags as missing: answered
+ *    with the same profile rules as the AI's answers (answerFix.js). A
+ *    question the profile cannot settle is left for the user.
+ */
+(function () {
+  "use strict";
+  const g = typeof globalThis !== "undefined" ? globalThis : window;
+  if (g.__lazyWdSource) return;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (s) => String(s == null ? "" : s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const log = (lvl, msg) => { try { if (self.__lazyDbg) self.__lazyDbg.log("field", lvl, "Workday: " + msg); } catch (e) {} };
+
+  const QUESTION = /how did you (hear|find|learn)|where did you (hear|find|see)|source of (this )?(application|referral)|how were you referred|^source$/i;
+  const PREFER = [
+    /career(s)? ?(site|web ?site|page|portal|section)|company (career|web ?site|site)|corporate (web ?site|site|career)|our (web ?site|career)|\bwebsite\b.*\bcompany\b|employer web ?site|careers$/,
+    /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?site\b|online/,
+    /^other\b|^others\b/,
+  ];
+  const NEVER = /refer|recruit|agency|head ?hunt|employee|friend|event|fair|university|campus|linkedin|facebook|twitter|instagram|social|newspaper|radio|tv|magazine|indeed|glassdoor|monster|seek|xing|stepstone/;
+
+  const visible = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
+  function sourceField() {
+    for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
+      const lab = f.querySelector("label, legend");
+      if (lab && QUESTION.test((lab.textContent || "").replace(/\*/g, "").trim()) && f.querySelector('[data-automation-id="searchBox"], input')) return f;
+    }
+    return null;
+  }
+  const chosen = (f) => !!f.querySelector('[data-automation-id="selectedItem"]');
+  function errorShown() {
+    const t = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).map((e) => e.textContent || "").join(" ");
+    return /how did you hear|how did you find|source/i.test(t) && /required/i.test(t);
+  }
+  function options() {
+    return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]')).filter(visible);
+  }
+  // Options that appeared after `before` (a list left open by another
+  // question must not be read as this one's).
+  async function freshOptions(before, ms) {
+    for (let t = 0; t < ms; t += 200) {
+      await sleep(200);
+      const now = options().filter((o) => !before.has(o));
+      if (now.length) { await sleep(150); return options().filter((o) => !before.has(o)); }
+    }
+    return [];
+  }
+  function best(opts) {
+    const named = opts.map((o) => ({ o, t: norm(o.getAttribute("data-automation-label") || o.textContent) })).filter((x) => x.t && !NEVER.test(x.t));
+    for (const re of PREFER) {
+      const hit = named.find((x) => re.test(x.t));
+      if (hit) return hit.o;
+    }
+    return null;
+  }
+  function press(el) {
+    for (const t of ["mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+  }
+
+  let busy = false, tries = 0;
+  async function check() {
+    if (busy || tries >= 3) return;
+    const f = sourceField();
+    if (!f || chosen(f) || !errorShown()) return;
+    busy = true; tries++;
+    try {
+      const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector("input");
+      // Clear what was typed (it matched nothing) and open the full list.
+      if (box.value) {
+        const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        d.set.call(box, "");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      let before = new Set(options());
+      box.focus();
+      press(box);
+      for (let level = 0; level < 3 && !chosen(f); level++) {
+        const opts = await freshOptions(before, 3000);
+        before = new Set(opts);
+        const pick = best(opts);
+        if (!pick) { log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); break; }
+        const text = (pick.getAttribute("data-automation-label") || pick.textContent || "").trim();
+        press(pick);
+        await sleep(700);
+        if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
+      }
+      try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+    } catch (e) {
+    } finally { busy = false; }
+  }
+
+  // ------------------------------------------------------------- schools --
+  const typedSchool = new WeakMap(); // search box -> the name the script typed
+  const typedAt = new WeakMap(); // search box -> when
+  let profile = null;
+  try { chrome.storage.local.get(["lazyAnswerProfile"], (r) => { profile = (r && r.lazyAnswerProfile) || null; }); } catch (e) {}
+  function schoolNames() {
+    const list = (profile && profile.resume_data && profile.resume_data.education) || [];
+    return (Array.isArray(list) ? list : []).map((e) => { const i = e && e.institution; return String((i && typeof i === "object" ? i.name || i.title : i) || "").trim(); }).filter(Boolean);
+  }
+  const SCHOOL = /\b(school|university|college|institution)\b/i;
+  function schoolFields() {
+    return Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => {
+      const lab = f.querySelector("label, legend");
+      return lab && SCHOOL.test(lab.textContent || "") && f.querySelector('[data-automation-id="searchBox"]') && !chosen(f);
+    });
+  }
+  const sameName = (a, b) => { const x = norm(a).replace(/\bthe\b/g, "").trim(), y = norm(b).replace(/\bthe\b/g, "").trim(); return x && y && (x === y || x.startsWith(y + " ") || y.startsWith(x + " ")); };
+  async function pickSchool(f, idx) {
+    const box = f.querySelector('[data-automation-id="searchBox"]');
+    const name = typedSchool.get(box) || box.value.trim() || schoolNames()[idx] || "";
+    if (!name) return false;
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    const before = new Set(options());
+    box.focus();
+    d.set.call(box, name);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    let opts = await freshOptions(before, 5000);
+    let texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+    // Not found under its full name ("Imperial College London" is listed as
+    // "Imperial College of Science, Technology and Medicine" on some sites):
+    // take a result holding its distinctive words, else search again with a
+    // shorter name. Never a different school.
+    const words = norm(name).split(" ").filter((w) => w.length > 2 && !/^(the|of|and|for|university|college|school|institute|london)$/.test(w));
+    const holds = (x) => { const t = " " + norm(x) + " "; return words.length > 0 && words.every((w) => t.includes(" " + w + " ")); };
+    let i = texts.findIndex((x) => sameName(x, name));
+    if (i < 0) i = texts.findIndex(holds);
+    for (const alt of [name.split(/\s+/).slice(0, 2).join(" "), words[0] || ""]) {
+      if (i >= 0 || !alt || alt.length < 4 || norm(alt) === norm(name)) continue;
+      const b2 = new Set(options());
+      d.set.call(box, alt);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+      opts = await freshOptions(b2, 5000);
+      texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+      i = texts.findIndex((x) => sameName(x, name));
+      if (i < 0) i = texts.findIndex(holds);
+    }
+    if (i < 0) i = texts.findIndex((x) => /^(other|others|not listed|school not listed|other school|other institution|none of the above)\b/i.test(x));
+    if (i < 0) { log("warn", '"School or University": no search result matched "' + name.slice(0, 60) + '"'); return false; }
+    press(opts[i]);
+    await sleep(700);
+    if (chosen(f)) { log("info", '"School or University" set to "' + texts[i].slice(0, 60) + '"'); return true; }
+    return false;
+  }
+  let schoolTries = 0;
+  async function schools() {
+    if (busy || schoolTries >= 4) return;
+    // Only once the script has moved on (typed over 6 s ago, box not focused).
+    const list = schoolFields().filter((f) => { const b = f.querySelector('[data-automation-id="searchBox"]'); return typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
+    if (!list.length) return;
+    busy = true; schoolTries++;
+    try {
+      const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
+      for (const f of list) { await pickSchool(f, Math.max(0, all.indexOf(f))); await sleep(500); }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // ----------------------------------------------------- flagged dropdowns --
+  function flaggedDropdowns() {
+    const out = [];
+    for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
+      const btn = f.querySelector('button[aria-haspopup="listbox"]');
+      if (!btn || !/^(select one|select|choose one)?$/i.test((btn.textContent || "").trim())) continue;
+      const err = f.querySelector('[data-automation-id="errorMessage"], [id*="error"], [aria-invalid="true"]') || btn.getAttribute("aria-invalid") === "true";
+      const lab = f.querySelector("label, legend");
+      const q = lab ? (lab.textContent || "").replace(/\*\s*$/, "").trim() : "";
+      if (err && q && !QUESTION.test(q) && !LANG_LABEL.test(q)) out.push({ f, btn, q });
+    }
+    return out;
+  }
+  let ddTries = 0;
+  async function dropdowns() {
+    const A = g.__lazyAnswers;
+    if (busy || ddTries >= 3 || !A) return;
+    const list = flaggedDropdowns();
+    if (!list.length) return;
+    busy = true; ddTries++;
+    try {
+      let place = (document.querySelector('[data-automation-id="locations"], [data-automation-id="jobPostingLocation"]') || {}).textContent || "";
+      if (!place) { const m = /\/job\/([^/]+)\//.exec(location.pathname); if (m) place = decodeURIComponent(m[1]).replace(/-+/g, " "); }
+      for (const it of list) {
+        const before = new Set(options());
+        press(it.btn);
+        const opts = await freshOptions(before, 3000);
+        const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+        const ans = texts.length ? A.answerFor({ question: it.q, options: texts, element: it.f }, profile || { resume_data: {} }, place) : null;
+        const i = ans ? texts.indexOf(ans) : -1;
+        if (i < 0) {
+          try { it.btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          if (texts.length) log("warn", '"' + it.q.slice(0, 80) + '": left for you (your profile does not settle it)');
+          continue;
+        }
+        press(opts[i]);
+        await sleep(600);
+        log("info", '"' + it.q.slice(0, 80) + '" set to "' + texts[i].slice(0, 60) + '"');
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // -------------------------------------------------------- start dates --
+  // Start-date / availability questions with Workday's date boxes: one month
+  // from the day of applying (answerFix.js startDate()).
+  let dateTries = 0;
+  function dates() {
+    const A = g.__lazyAnswers;
+    if (busy || dateTries >= 3 || !A || !A.isStartQuestion) return;
+    for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
+      const lab = f.querySelector("label, legend");
+      if (!lab || !A.isStartQuestion(lab.textContent)) continue;
+      const m = f.querySelector('[data-automation-id="dateSectionMonth-input"]');
+      const d = f.querySelector('[data-automation-id="dateSectionDay-input"]');
+      const y = f.querySelector('[data-automation-id="dateSectionYear-input"]');
+      if (!m || !y || (m.value && y.value)) continue;
+      dateTries++;
+      const when = A.startDate();
+      const set = (el, v) => { if (!el) return; const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); el.focus(); pd.set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); el.dispatchEvent(new Event("blur", { bubbles: true })); };
+      set(m, String(when.getMonth() + 1).padStart(2, "0"));
+      set(d, String(when.getDate()).padStart(2, "0"));
+      set(y, String(when.getFullYear()));
+      log("info", '"' + (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80) + '" set to ' + when.toDateString() + " (one month from today)");
+    }
+  }
+
+  // ------------------------------------------------------------ languages --
+  // Workday refuses a page with the same language twice ("Duplicate language
+  // entries are not allowed"); on sites where the language entries could not
+  // be told apart they all got the same answer. A repeated (or required and
+  // empty) language gets a language from the profile not used yet; when the
+  // profile has none left, that entry is deleted.
+  const LANG_LABEL = /^\s*languages?\s*\*?\s*$/i;
+  const langKey = (t) => norm(String(t || "").replace(/\(.*?\)/g, "")).split(" ")[0] || "";
+  function profileLanguages() {
+    const list = (profile && profile.resume_data && profile.resume_data.languages) || [];
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      const n = String((x && typeof x === "object" ? x.language || x.name : x) || "").trim();
+      if (n && !out.some((o) => langKey(o) === langKey(n))) out.push(n);
+    }
+    return out;
+  }
+  function languageFields() {
+    return Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => {
+      const lab = f.querySelector("label, legend");
+      return lab && LANG_LABEL.test(lab.textContent || "") && f.querySelector('button[aria-haspopup="listbox"]');
+    });
+  }
+  function entryGroup(f) {
+    for (let n = f.closest('[role="group"]'); n; n = n.parentElement && n.parentElement.closest('[role="group"]')) {
+      if (/^languages?\b/i.test(n.getAttribute("aria-labelledby") || "") || n.querySelector('button[data-automation-id="panel-set-delete-button"]')) return n;
+    }
+    return null;
+  }
+  const blankChoice = (t) => /^(select one|select|choose one)?$/i.test(String(t || "").trim());
+  function languageProblems() {
+    const fields = languageFields();
+    const seen = new Set();
+    const bad = [];
+    const dupShown = /duplicate language/i.test(Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).map((e) => e.textContent || "").join(" "));
+    for (const f of fields) {
+      const btn = f.querySelector('button[aria-haspopup="listbox"]');
+      const t = (btn.textContent || "").trim();
+      if (blankChoice(t)) {
+        if (f.querySelector('[data-automation-id="errorMessage"], [aria-invalid="true"]') || btn.getAttribute("aria-invalid") === "true") bad.push({ f, btn, blank: true });
+        continue;
+      }
+      const k = langKey(t);
+      // A repeat is only fixed once Workday itself refuses it: while the main
+      // filler is still going through the entries a repeat is often a step
+      // in between, and changing it then made both fill the same rows.
+      if (seen.has(k) && dupShown) bad.push({ f, btn, blank: false });
+      seen.add(k);
+    }
+    return { fields, bad, seen, dupShown };
+  }
+  let langTries = 0;
+  async function languages() {
+    if (busy || langTries >= 4) return;
+    const { bad, seen } = languageProblems();
+    if (!bad.length) return;
+    busy = true; langTries++;
+    try {
+      const left = profileLanguages().filter((n) => !seen.has(langKey(n)));
+      for (const it of bad) {
+        const want = left.shift();
+        if (!want) {
+          const grp = entryGroup(it.f);
+          const del = grp && (grp.querySelector('button[data-automation-id="panel-set-delete-button"]') || Array.from(grp.querySelectorAll("button")).find((b) => /^delete$/i.test((b.textContent || "").trim()) || /delete/i.test(b.getAttribute("aria-label") || "")));
+          if (del) { press(del); await sleep(700); log("info", '"Language": ' + (it.blank ? "empty" : "repeated") + " entry removed (every language in your profile is already listed)"); }
+          else log("warn", '"Language": ' + (it.blank ? "empty" : "repeated") + " entry could not be removed");
+          continue;
+        }
+        const before = new Set(options());
+        press(it.btn);
+        let opts = await freshOptions(before, 3000);
+        if (!opts.length) opts = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [data-automation-id="promptOption"]'));
+        const k = langKey(want);
+        const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+        let i = texts.findIndex((x) => norm(x) === norm(want));
+        if (i < 0) i = texts.findIndex((x) => langKey(x) === k);
+        if (i < 0) {
+          try { it.btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          log("warn", '"Language": no option for "' + want + '"');
+          continue;
+        }
+        try { opts[i].scrollIntoView({ block: "nearest" }); } catch (e) {}
+        press(opts[i]);
+        await sleep(600);
+        log("info", '"Language" ' + (it.blank ? "(empty)" : "(repeated)") + ' set to "' + texts[i].slice(0, 40) + '"');
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // ---------------------------------------------------- work-history dates --
+  // "My Experience": the From / To boxes of the jobs were filled one entry out
+  // of step (a current job has no To box, and the later values moved up one:
+  // a "from" date after its "to" date), so Workday
+  // refused the page ("Must end after start date", "From is required").
+  // Each entry is matched to the profile job by its own Company / Job Title
+  // and its dates are typed again from that job when they differ.
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function ym(v) {
+    const t = String(v == null ? "" : v).trim().toLowerCase();
+    let m;
+    if (!t || /^(present|current|now)$/.test(t)) return null;
+    if ((m = /^(\d{4})[-/.](\d{1,2})/.exec(t))) return { m: +m[2], y: +m[1] };
+    if ((m = /^(\d{1,2})[-/.](\d{4})$/.exec(t))) return { m: +m[1], y: +m[2] };
+    if ((m = /^([a-z]{3})[a-z]*\.?,? (\d{4})$/.exec(t)) && MON[m[1]]) return { m: MON[m[1]], y: +m[2] };
+    if ((m = /^(\d{4})$/.exec(t))) return { m: 0, y: +m[1] };
+    return null;
+  }
+  function profileJobs() {
+    const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
+    return (Array.isArray(list) ? list : []).map((w) => {
+      const c = w && w.company;
+      const current = !!w && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "")));
+      return { company: norm(c && typeof c === "object" ? c.name || c.title : c), title: norm(w && w.jobTitle), start: ym(w && w.startDate), end: current ? null : ym(w && w.endDate) };
+    }).filter((w) => w.company || w.title);
+  }
+  const inputVal = (el) => String((el && el.value) || "").trim();
+  function workEntries() {
+    const out = [];
+    for (const sd of document.querySelectorAll('div[id*="--startDate"][data-automation-id="dateInputWrapper"]')) {
+      const pre = sd.id.split("--")[0]; // "workExperience-21"
+      if (!/^workExperience-\d+$/i.test(pre)) continue;
+      const title = norm(inputVal(document.querySelector('input[id^="' + pre + '--jobTitle"]')));
+      const company = norm(inputVal(document.querySelector('input[id^="' + pre + '--companyName"]')));
+      const ed = document.getElementById(pre + "--endDate");
+      out.push({ pre, title, company, sd, ed });
+    }
+    return out;
+  }
+  function boxDate(wrap) {
+    if (!wrap) return null;
+    const m = wrap.querySelector('[data-automation-id="dateSectionMonth-input"]');
+    const y = wrap.querySelector('[data-automation-id="dateSectionYear-input"]');
+    return { m, y, mv: parseInt(inputVal(m), 10) || 0, yv: parseInt(inputVal(y), 10) || 0 };
+  }
+  async function typeDate(wrap, d) {
+    const b = boxDate(wrap);
+    if (!b || !b.y || !d) return false;
+    const parts = [];
+    if (b.m && d.m) parts.push([b.m, String(d.m).padStart(2, "0")]);
+    parts.push([b.y, String(d.y)]);
+    if (g.__lazyAts && g.__lazyAts.setDateParts) { await g.__lazyAts.setDateParts(parts); return true; }
+    const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    for (const [el, v] of parts) { el.focus(); pd.set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); el.dispatchEvent(new Event("blur", { bubbles: true })); await sleep(150); }
+    return true;
+  }
+  let lastTyping = 0;
+  let workTries = 0;
+  async function workDates() {
+    if (busy || workTries >= 3 || Date.now() - lastTyping < 6000) return;
+    const P = profileJobs();
+    if (!P.length) return;
+    const entries = workEntries();
+    if (!entries.length) return;
+    const same = (a, b) => a && b && (a === b || a.startsWith(b + " ") || b.startsWith(a + " "));
+    const fixes = [];
+    const used = new Set();
+    for (const e of entries) {
+      let i = P.findIndex((p, k) => !used.has(k) && same(p.company, e.company) && (!p.title || !e.title || p.title === e.title));
+      if (i < 0) i = P.findIndex((p, k) => !used.has(k) && same(p.company, e.company));
+      if (i < 0) continue; // an entry LazyApply cannot tell: left as it is
+      used.add(i);
+      const p = P[i];
+      const s = boxDate(e.sd), en = boxDate(e.ed);
+      const wrongStart = !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
+      const endShown = !!(en && en.y && e.ed.offsetParent !== null);
+      const wrongEnd = !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
+      if (wrongStart || wrongEnd) fixes.push({ e, p, wrongStart, wrongEnd });
+    }
+    if (!fixes.length) return;
+    busy = true; workTries++;
+    const fmt = (d) => (d ? (d.m ? d.m + "/" : "") + d.y : "current");
+    try {
+      for (const f of fixes) {
+        if (f.wrongStart) await typeDate(f.e.sd, f.p.start);
+        if (f.wrongEnd) await typeDate(f.e.ed, f.p.end);
+        log("info", "Work history dates corrected from your profile for " + (f.e.company || f.e.title) + ": " + fmt(f.p.start) + " - " + fmt(f.p.end));
+        await sleep(300);
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // ------------------------------------------- errors already put right --
+  // After AIHawk's Workday notes (github.com/feder-cr/Jobs_Applier_AI_Agent,
+  // MIT): "read the errors at the top and fix each field before clicking
+  // again". In the logs, 27 jobs were left on My Experience with "The field
+  // Company is required" (and From / To) while every flagged box showed its
+  // value: Save and Continue had been pressed while the CV and the entries were
+  // still being filled, and nobody pressed it again. When every field Workday
+  // flags now holds a value, each is committed once more (as typed) and Save
+  // and Continue pressed again; at most twice a step, never on Submit.
+  const REQUIRED_ERR = /The field (.+?) is required and must have a value/gi;
+  function requiredErrors() {
+    const t = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" | ");
+    const out = new Set();
+    let m;
+    REQUIRED_ERR.lastIndex = 0;
+    while ((m = REQUIRED_ERR.exec(t))) out.add(m[1].trim());
+    return out;
+  }
+  const DATE_PART = /dateSection(Month|Day|Year)-input/;
+  // The flagged fields: [box, value] for each one holding a value, and whether any is still empty.
+  function flaggedFields() {
+    const filled = [];
+    let empty = 0;
+    for (const el of document.querySelectorAll('[aria-invalid="true"]')) {
+      if (!visible(el)) continue;
+      if (el.matches("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea")) {
+        const v = String(el.value || "").trim();
+        if (v) filled.push([el, v]);
+        else empty++;
+      } else if (el.matches("button, [role=combobox], [data-automation-id=multiSelectContainer]")) {
+        // A list: chosen when it no longer reads "Select One".
+        if (blankChoice(el.textContent) && !(el.closest('[data-automation-id^="formField"]') || el).querySelector('[data-automation-id="selectedItem"]')) empty++;
+      }
+    }
+    return { filled, empty };
+  }
+  function nextButton() {
+    const b = Array.from(document.querySelectorAll('[data-automation-id="bottom-navigation-next-button"], [data-automation-id="pageFooterNextButton"]')).find(visible);
+    return b && !b.disabled && b.getAttribute("aria-disabled") !== "true" ? b : null;
+  }
+  const stepName = () => {
+    const s = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+    return norm(s ? s.textContent : "");
+  };
+  const resent = new Map(); // step -> times pressed again
+  async function staleErrors() {
+    if (busy || Date.now() - lastTyping < 5000) return;
+    const errs = requiredErrors();
+    if (!errs.size) return;
+    const { filled, empty } = flaggedFields();
+    if (empty || !filled.length) return; // something is still missing: left to the other fixes
+    const btn = nextButton();
+    if (!btn || /submit/i.test(btn.textContent || "")) return;
+    const key = location.pathname + "|" + stepName();
+    const n = resent.get(key) || 0;
+    if (n >= 2) return;
+    resent.set(key, n + 1);
+    busy = true;
+    try {
+      const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      const td = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      for (const [el, v] of filled) {
+        if (DATE_PART.test(el.getAttribute("data-automation-id") || el.id || "") && g.__lazyAts && g.__lazyAts.setSpin) {
+          await g.__lazyAts.setSpin(el, v);
+          continue;
+        }
+        const set = el.tagName === "TEXTAREA" ? td.set : pd.set;
+        el.focus();
+        set.call(el, "");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        set.call(el, v);
+        try { el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: v })); } catch (e) { el.dispatchEvent(new Event("input", { bubbles: true })); }
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        el.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+        el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        await sleep(120);
+      }
+      await sleep(900);
+      const again = nextButton();
+      if (again && !/submit/i.test(again.textContent || "")) {
+        log("info", "errors shown for fields that now hold values (" + [...errs].slice(0, 4).join(", ") + "): committed them again and pressed " + (again.textContent || "Save and Continue").trim().slice(0, 30));
+        again.click();
+      }
+    } catch (e) {
+    } finally { busy = false; }
+  }
+
+  // ------------------------------------------------------- robot trap --
+  // Workday's sign-in and create-account forms carry a hidden text box,
+  // `beecatcher` (name "website", "This input is for robots only"). Anything
+  // typed there marks the visitor a robot (AIHawk's Workday notes): it is kept
+  // empty, whatever fills it.
+  const isTrap = (el) => {
+    if (!el || el.tagName !== "INPUT") return false;
+    if (el.getAttribute("data-automation-id") === "beecatcher") return true;
+    if (el.name !== "website") return false;
+    const f = el.closest('[data-automation-id^="formField"]') || el.parentElement;
+    return /for robots only/i.test((f && f.textContent) || "") || /for robots only/i.test(el.getAttribute("aria-label") || "");
+  };
+  function clearTrap(el) {
+    if (!el.value) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    log("info", "kept the hidden robot-trap box empty (something had typed into it)");
+  }
+  function traps() {
+    for (const el of document.querySelectorAll('input[data-automation-id="beecatcher"], input[name="website"]')) if (isTrap(el)) clearTrap(el);
+  }
+
+  g.__lazyWdSource = { check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
+  // Remember what the script typed into a school search box (Workday clears it on blur).
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!e.isTrusted && t && t.getAttribute && t.getAttribute("data-automation-id") === "searchBox" && t.value && t.value.trim().length > 2) {
+      const f = t.closest('[data-automation-id^="formField"]');
+      const l = f && f.querySelector("label, legend");
+      if (l && SCHOOL.test(l.textContent || "")) { typedSchool.set(t, t.value.trim()); typedAt.set(t, Date.now()); }
+    }
+  }, true);
+  document.addEventListener("input", (e) => { if (!e.isTrusted) lastTyping = Date.now(); }, true);
+  // The robot trap is emptied the moment anything types into it, before the page reads it.
+  document.addEventListener("input", (e) => { if (isTrap(e.target)) clearTrap(e.target); }, true);
+  setInterval(traps, 1500);
+  setInterval(staleErrors, 4000);
+  setInterval(workDates, 4000);
+  setInterval(check, 3000);
+  setInterval(schools, 4000);
+  setInterval(dropdowns, 5000);
+  setInterval(dates, 4000);
+  setInterval(languages, 4000);
+})();
