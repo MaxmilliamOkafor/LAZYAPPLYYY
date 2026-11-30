@@ -1,0 +1,509 @@
+/*
+ * Greenhouse (job-boards.greenhouse.io): finish two search boxes the
+ * application script leaves half done.
+ *
+ *  - "Location (City)": the script types the profile's city, but Greenhouse
+ *    only accepts a city picked from its suggestions. When the box holds typed
+ *    text and nothing is picked, search again (the city's first part, e.g.
+ *    "Town" for "Town, County") and pick the suggestion that matches
+ *    the city, preferring one in the profile's country.
+ *  - "Country" (next to the phone number): when it is empty while the phone is
+ *    filled, pick the profile's country.
+ *
+ * It only acts after the form's name and email are filled (that is, while
+ * LazyApply is filling it), uses only the profile LazyApply already holds
+ * (the city and country the script typed / the phone's country), and sends
+ * nothing anywhere.
+ *
+ * Lever "Current location": the same as Greenhouse's Location (City). Lever
+ * only accepts a place picked from its suggestions (it fills a hidden
+ * "selectedLocation"); typed text alone fails with "Please select a location
+ * from the dropdown". The city is searched and the matching suggestion picked.
+ *
+ * Second pass (Greenhouse, Lever, Ashby, iCIMS, Rippling): required questions still empty when
+ * LazyApply presses Submit, or when the site shows "This field is required",
+ * are answered with the same profile rules as the AI's answers (answerFix.js):
+ * dropdowns (sponsorship, right to work, diversity questions, notices...),
+ * the user's standard answers for salary / notice period / start date, and
+ * required boxes consenting to the company processing the application, and
+ * start-date pickers (one month from the day of applying). A
+ * question the rules cannot settle is left for the user. Submit is held at
+ * most once per page, for up to 15 seconds, then pressed again.
+ */
+(function () {
+  "use strict";
+  const g = typeof globalThis !== "undefined" ? globalThis : window;
+  if (g.__lazyGhFix) return;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const norm = (s) => String(s == null ? "" : s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const log = (lvl, msg) => { try { if (self.__lazyDbg) self.__lazyDbg.log("field", lvl, "Greenhouse: " + msg); } catch (e) {} };
+
+  function nativeSet(el, v) {
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+  }
+  let ours = false;
+  function typeInto(el, v) {
+    ours = true;
+    setTimeout(() => { ours = false; }, 50);
+    el.focus();
+    nativeSet(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  // The react-select around an input, and whether something is picked.
+  function boxOf(input) { return input.closest('[class*="select__control"]') || input.closest('[class*="select-shell"]') || input.parentElement; }
+  function picked(input) {
+    const shell = input.closest('[class*="select__container"], [class*="select-shell"], .select') || boxOf(input);
+    const v = shell && shell.querySelector('[class*="single-value"], [class*="multi-value__label"]');
+    return v && v.textContent.trim() ? v.textContent.trim() : "";
+  }
+  function options(input) {
+    const id = input.getAttribute("aria-controls") || (input.id ? "react-select-" + input.id + "-listbox" : "");
+    const list = (id && document.getElementById(id)) || document.querySelector('[id^="react-select-"][id$="-listbox"]');
+    return list ? Array.from(list.querySelectorAll('[role="option"], [class*="select__option"]')) : [];
+  }
+  async function waitOptions(input, ms) {
+    for (let t = 0; t < ms; t += 200) {
+      const o = options(input).filter((x) => !/no options|loading|searching/i.test(x.textContent));
+      if (o.length) return o;
+      await sleep(200);
+    }
+    return [];
+  }
+  function choose(opt) {
+    for (const t of ["mouseover", "mousedown", "mouseup", "click"]) opt.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+  }
+  function labelText(input) {
+    const l = input.id && document.querySelector('label[for="' + CSS.escape(input.id) + '"]');
+    return l ? l.textContent : input.getAttribute("aria-label") || "";
+  }
+  const filled = (sel) => { const e = document.querySelector(sel); return !!(e && e.value && e.value.trim()); };
+
+  // Country from the phone's own country, or the city text "..., Ireland".
+  function countryGuess(cityText) {
+    const parts = String(cityText || "").split(",").map((x) => x.trim()).filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 1] : "";
+  }
+
+  async function fixLocation(input, country) {
+    if (picked(input)) return true;
+    const typed = (input.value || input.getAttribute("data-lazy-typed") || "").trim();
+    if (!typed) return false;
+    input.setAttribute("data-lazy-typed", typed);
+    const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
+    const city = parts[0];
+    const want = norm(country || countryGuess(typed));
+    const queries = Array.from(new Set([typed, city].filter(Boolean)));
+    for (const q of queries) {
+      typeInto(input, q);
+      const opts = await waitOptions(input, 5000);
+      if (!opts.length) continue;
+      const nc = norm(city);
+      const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
+      const best = (want && hits.find((o) => norm(o.textContent).includes(want))) || hits[0];
+      if (best) {
+        const text = best.textContent.trim();
+        choose(best);
+        await sleep(400);
+        if (picked(input)) { log("info", 'Location (City) picked "' + text + '" from the suggestions'); return true; }
+      }
+    }
+    log("warn", 'no suggestion for Location (City) matched "' + city + '"');
+    return false;
+  }
+
+  async function fixCountry(input, country) {
+    if (picked(input) || !country) return true;
+    typeInto(input, country);
+    const opts = await waitOptions(input, 3000);
+    const n = norm(country);
+    const best = opts.find((o) => norm(o.textContent) === n) || opts.find((o) => norm(o.textContent).startsWith(n + " ")) || opts.find((o) => norm(o.textContent).startsWith(n));
+    if (!best) { log("warn", 'no Country option for "' + country + '"'); return false; }
+    const text = best.textContent.trim();
+    choose(best);
+    await sleep(300);
+    if (picked(input)) log("info", 'Country picked "' + text + '"');
+    return !!picked(input);
+  }
+
+  let busy = false, tries = 0;
+  async function check() {
+    if (busy || tries > 6) return;
+    // Only while the form is being filled for the user.
+    if (!filled("#first_name") || !filled("#email")) return;
+    const loc = document.getElementById("candidate-location");
+    const ctry = document.querySelector('input#country[role="combobox"], input#country[aria-autocomplete]');
+    const locTodo = loc && !picked(loc) && (loc.value || loc.getAttribute("data-lazy-typed"));
+    const phone = document.getElementById("phone");
+    const ctryTodo = ctry && !picked(ctry) && phone && phone.value.trim() && /country/i.test(labelText(ctry));
+    if (!locTodo && !ctryTodo) return;
+    busy = true; tries++;
+    try {
+      const country = (g.__lazyProfileCountry || "") || countryGuess(loc && (loc.value || loc.getAttribute("data-lazy-typed")));
+      if (locTodo) await fixLocation(loc, country);
+      if (ctryTodo) await fixCountry(ctry, country || countryGuess(loc && loc.getAttribute("data-lazy-typed")));
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // The profile's country, read once from LazyApply's stored profile.
+  try {
+    chrome.storage.local.get(["lazyOwnMailProfile"], (r) => {
+      const p = r && r.lazyOwnMailProfile;
+      const c = p && ((p.personalInformation && p.personalInformation.country) || p.country);
+      if (c && typeof c === "string") g.__lazyProfileCountry = c;
+    });
+  } catch (e) {}
+
+  // ------------------------------------------------------------ second pass --
+  try {
+    chrome.storage.local.get(["lazyAnswerProfile"], (r) => { if (r && r.lazyAnswerProfile) g.__lazyAnsProfile = r.lazyAnswerProfile; });
+  } catch (e) {}
+  const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr)\b/;
+  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc)|other (roles|opportunit|positions)|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts)\b/;
+  const visible = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
+  function questionOf(el) {
+    const own = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+    if (own && own.textContent.trim()) return own.textContent.trim();
+    const by = el.getAttribute("aria-labelledby");
+    if (by) { const t = by.split(/\s+/).map((i) => (document.getElementById(i) || {}).textContent || "").join(" ").trim(); if (t) return t; }
+    const box = el.closest('fieldset, .field, .application-question, [class*="question"], [class*="_fieldEntry"], [class*="field-wrapper"], .select__container, li');
+    const l = box && box.querySelector("label, legend, [class*='label']");
+    return (l && l.textContent.trim()) || el.getAttribute("aria-label") || "";
+  }
+  const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || /\*\s*$/.test(q);
+  function answers() { return g.__lazyAnswers || null; }
+  function profile() { return g.__lazyAnsProfile || { resume_data: {} }; }
+  function jobPlace() {
+    const el = document.querySelector('.job__location, .location, [class*="job-location"], .posting-categories .location, [class*="_location"]');
+    return el ? el.textContent : "";
+  }
+  function setText(el, v) {
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const d = Object.getOwnPropertyDescriptor(proto, "value");
+    el.focus();
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true }));
+  }
+  // What is left to do: [{kind, el, q}].
+  function todo() {
+    const A = answers();
+    const out = [];
+    for (const el of document.querySelectorAll('input[role="combobox"]')) {
+      if (!visible(el) || el.id === "candidate-location" || picked(el)) continue;
+      const q = questionOf(el);
+      if (q && required(el, q) && !(el.id === "country" && /^country/i.test(q.trim()))) out.push({ kind: "combo", el, q });
+    }
+    for (const el of document.querySelectorAll("select")) {
+      if (!visible(el) || (el.value && el.selectedIndex > 0)) continue;
+      const q = questionOf(el);
+      if (q && required(el, q)) out.push({ kind: "select", el, q });
+    }
+    for (const el of document.querySelectorAll('input[type="checkbox"]')) {
+      if (el.checked || !(el.required || el.getAttribute("aria-required") === "true")) continue;
+      const q = questionOf(el) || (el.closest("label") || {}).textContent || "";
+      const n = norm(q);
+      // A lone required box (not one choice of a multi-choice question).
+      const group = el.name ? document.querySelectorAll('input[type="checkbox"][name="' + CSS.escape(el.name) + '"]').length : 1;
+      if (group === 1 && CONSENT.test(n) && !NO_CONSENT.test(n)) out.push({ kind: "consent", el, q });
+    }
+    // Radio questions with nothing chosen.
+    const groups = new Map();
+    for (const el of document.querySelectorAll('input[type="radio"]')) {
+      if (!el.name) continue;
+      if (!groups.has(el.name)) groups.set(el.name, []);
+      groups.get(el.name).push(el);
+    }
+    for (const [, radios] of groups) {
+      if (radios.some((r) => r.checked)) continue;
+      const box = radios[0].closest('fieldset, [class*="_fieldEntry"], .application-question, [class*="question"], .field');
+      const lg = box && box.querySelector("legend, label:not(:has(input)), [class*='_label'], [class*='question-label']");
+      const q = (lg && lg.textContent.trim()) || "";
+      if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || /\*\s*$/.test(q))) out.push({ kind: "radio", radios, q });
+    }
+    // Ashby's Yes / No buttons with neither chosen.
+    for (const wrap of document.querySelectorAll('[class*="_yesno"], [class*="yesno" i]')) {
+      const btns = Array.from(wrap.querySelectorAll("button")).filter(visible);
+      if (btns.length < 2 || btns.some((b) => b.getAttribute("aria-pressed") === "true" || /_active|active|selected/i.test(b.className))) continue;
+      const box = wrap.closest('[class*="_fieldEntry"], fieldset, .field') || wrap.parentElement;
+      const lab = box && box.querySelector("label, legend, [class*='_label']");
+      const q = (lab && lab.textContent.trim()) || "";
+      if (q) out.push({ kind: "buttons", btns, q });
+    }
+    if (A && A.isStartQuestion) {
+      for (const el of document.querySelectorAll('input[type="date"], input[placeholder], input[class*="date" i]')) {
+        if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
+        const ph = el.getAttribute("placeholder") || "";
+        if (el.type !== "date" && !/pick (a )?date|select (a )?date|mm|dd|yyyy|date/i.test(ph + " " + el.className)) continue;
+        const q = questionOf(el);
+        if (q && A.isStartQuestion(q)) out.push({ kind: "date", el, q });
+      }
+    }
+    if (A && A.textAnswer) {
+      for (const el of document.querySelectorAll('input[type="text"], input:not([type]), textarea')) {
+        if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
+        const q = questionOf(el);
+        if (q && required(el, q) && A.textAnswer(q, profile()) && !out.some((x) => x.el === el)) out.push({ kind: "text", el, q });
+      }
+    }
+    return out;
+  }
+  async function answerOne(it) {
+    const A = answers();
+    const q = it.q.replace(/\s*\*\s*$/, "");
+    if (it.kind === "consent") {
+      it.el.click();
+      if (it.el.checked) log("info", 'ticked the required box "' + q.slice(0, 80) + '"');
+      return it.el.checked;
+    }
+    if (it.kind === "date") return pickDate(it.el, q);
+    if (it.kind === "radio" || it.kind === "buttons") {
+      if (!A) return false;
+      const items = it.kind === "radio"
+        ? it.radios.map((r) => ({ el: r, t: ((r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label") || { textContent: r.value }).textContent.trim() }))
+        : it.btns.map((b) => ({ el: b, t: b.textContent.trim() }));
+      const ans = A.answerFor({ question: q, options: items.map((x) => x.t) }, profile(), jobPlace());
+      const hit = ans && items.find((x) => x.t === ans);
+      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)'); return false; }
+      hit.el.click();
+      log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"');
+      return true;
+    }
+    if (it.kind === "text") {
+      const v = A.textAnswer(q, profile());
+      if (!v) return false;
+      setText(it.el, v);
+      log("info", '"' + q.slice(0, 80) + '": your standard answer');
+      return true;
+    }
+    if (!A) return false;
+    if (it.kind === "select") {
+      const opts = Array.from(it.el.options).filter((o) => o.value && !/^(select|choose|please select|--)/i.test(o.textContent.trim()));
+      const ans = A.answerFor({ question: q, options: opts.map((o) => o.textContent.trim()) }, profile(), jobPlace());
+      const hit = ans && opts.find((o) => o.textContent.trim() === ans);
+      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)'); return false; }
+      it.el.value = hit.value;
+      it.el.dispatchEvent(new Event("change", { bubbles: true }));
+      log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"');
+      return true;
+    }
+    // react-select: open the list, read the options, pick the rule's answer.
+    const el = it.el;
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
+    const box = boxOf(el);
+    if (box) box.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+    const opts = await waitOptions(el, 2500);
+    const texts = opts.map((o) => o.textContent.trim());
+    const ans = texts.length ? A.answerFor({ question: q, options: texts }, profile(), jobPlace()) : null;
+    const hit = ans && opts.find((o) => o.textContent.trim() === ans);
+    if (!hit) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      if (texts.length) log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)');
+      return false;
+    }
+    choose(hit);
+    await sleep(300);
+    if (picked(el)) { log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"'); return true; }
+    return false;
+  }
+  const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  function formatFor(el, d) {
+    const p2 = (n) => String(n).padStart(2, "0");
+    const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+    if (el.type === "date" || /yyyy-mm-dd/.test(ph)) return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate());
+    if (/dd[\/.-]mm/.test(ph)) return p2(d.getDate()) + "/" + p2(d.getMonth() + 1) + "/" + d.getFullYear();
+    return p2(d.getMonth() + 1) + "/" + p2(d.getDate()) + "/" + d.getFullYear();
+  }
+  // The day button for `d` in an open calendar, if shown.
+  function dayButton(d) {
+    const m = MONTHS[d.getMonth()], day = d.getDate(), y = d.getFullYear();
+    const cells = Array.from(document.querySelectorAll('[role="gridcell"], [role="option"], .react-datepicker__day, button, td')).filter(visible);
+    const byLabel = cells.find((c) => {
+      const l = norm(c.getAttribute("aria-label") || c.getAttribute("title") || "");
+      return l && l.includes(m) && new RegExp("\\b" + day + "(st|nd|rd|th)?\\b").test(l) && l.includes(String(y)) && !/disabled|not available|outside/.test(l);
+    });
+    if (byLabel) return byLabel;
+    // A calendar whose heading names the month: the cell with the day's number.
+    const cal = Array.from(document.querySelectorAll('.react-datepicker, [role="dialog"], [class*="calendar" i], [class*="datepicker" i]')).filter(visible)
+      .find((c) => norm(c.textContent).includes(m + " " + y) || norm(c.textContent).includes(m));
+    if (!cal) return null;
+    return Array.from(cal.querySelectorAll('[role="gridcell"], .react-datepicker__day, button, td')).filter(visible)
+      .find((c) => c.textContent.trim() === String(day) && !/outside|disabled|muted|other-month/i.test(c.className + " " + (c.getAttribute("aria-disabled") || "")));
+  }
+  async function pickDate(el, q) {
+    const A = answers();
+    const d = A.startDate();
+    const label = d.toDateString();
+    // A calendar: open it, go forward a month if needed, click the day.
+    el.focus();
+    el.click();
+    await sleep(400);
+    for (let i = 0; i < 3; i++) {
+      const b = dayButton(d);
+      if (b) {
+        choose(b);
+        await sleep(300);
+        if (el.value.trim()) { log("info", '"' + q.slice(0, 80) + '" set to ' + label + " (one month from today)"); return true; }
+        break;
+      }
+      const next = Array.from(document.querySelectorAll('button, [role="button"]')).filter(visible).find((x) => /next month|next/i.test((x.getAttribute("aria-label") || x.title || x.textContent || "").trim()) && !/step|page|continue/i.test(x.textContent));
+      if (!next) break;
+      choose(next);
+      await sleep(300);
+    }
+    // A typed date: in the box's own format.
+    setText(el, formatFor(el, d));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    await sleep(300);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+    if (el.value.trim()) { log("info", '"' + q.slice(0, 80) + '" set to ' + label + " (one month from today)"); return true; }
+    return false;
+  }
+
+  let assisting = false;
+  async function assist(why) {
+    if (assisting) return 0;
+    assisting = true;
+    let n = 0;
+    try {
+      const list = todo();
+      if (list.length) log("info", "second pass (" + why + "): " + list.length + " required question(s) still empty");
+      for (const it of list) { try { if (await answerOne(it)) n++; } catch (e) {} }
+    } finally { assisting = false; }
+    return n;
+  }
+  const ATS_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com)$/i;
+  const SUBMIT = /^(submit( application| your application)?|apply|send application|apply now)$/i;
+  function errorsShown() {
+    const t = Array.from(document.querySelectorAll('.helper-text--error, .error-message, [class*="error-message"], [class*="_errorMessage"], [role="alert"], .application-error, .iCIMS_ErrorText, .iCIMS_Error, .field-error, [class*="FieldError"], [class*="field-error"]'))
+      .filter(visible).map((e) => e.textContent || "").join(" ");
+    return /required|can.t be blank|please (select|enter|fill|answer|choose)|must be/i.test(t);
+  }
+
+  // ------------------------------------------------------- Lever location --
+  let leverTries = 0, leverTypedAt = 0, leverTyped = "";
+  async function leverLocation() {
+    const inp = document.getElementById("location-input") || document.querySelector('input[name="location"].location-input, input[data-qa="location-input"]');
+    const hidden = document.getElementById("selected-location") || document.querySelector('input[name="selectedLocation"]');
+    if (!inp || !hidden || hidden.value || leverTries >= 3 || assisting) return;
+    const typed = (inp.value || leverTyped).trim();
+    if (!typed || document.activeElement === inp || Date.now() - leverTypedAt < 4000) return;
+    leverTries++;
+    assisting = true;
+    try {
+      const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
+      const city = parts[0];
+      const want = norm(g.__lazyProfileCountry || (parts.length > 1 ? parts[parts.length - 1] : ""));
+      for (const q of Array.from(new Set([typed, city]))) {
+        const before = new Set(document.querySelectorAll(".dropdown-location"));
+        ours = true; setTimeout(() => { ours = false; }, 50);
+        inp.focus();
+        nativeSet(inp, q);
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
+        let opts = [];
+        for (let t = 0; t < 5000 && !opts.length; t += 250) {
+          await sleep(250);
+          opts = Array.from(document.querySelectorAll(".dropdown-location, .dropdown-results [role='option']")).filter((o) => visible(o) && !before.has(o) && !/no location|no results/i.test(o.textContent));
+        }
+        const nc = norm(city);
+        const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
+        const best = (want && hits.find((o) => norm(o.textContent).includes(want))) || hits[0];
+        if (!best) continue;
+        const text = best.textContent.trim();
+        choose(best);
+        await sleep(400);
+        if (hidden.value) { log("info", 'Lever location picked "' + text + '" from the suggestions'); return; }
+      }
+      log("warn", 'no Lever location suggestion matched "' + city + '"');
+    } catch (e) {} finally { assisting = false; }
+  }
+
+
+  // ------------------------------------------------------- Ashby location --
+  // Ashby's "Current Location" / "Location" box only takes a place picked from
+  // its suggestions; typed text alone ends in "Missing entry for required
+  // field: Current Location" and the job was skipped. When Ashby shows that
+  // error, the profile's city is searched (then "city, county", then the
+  // county) and the suggestion in the profile's country is picked.
+  let ashTries = 0;
+  async function ashbyLocation() {
+    if (ashTries >= 3 || assisting) return;
+    const err = Array.from(document.querySelectorAll('[class*="error" i], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" ");
+    const m = /missing entry for required field:?\s*([^|\n]*?location)/i.exec(err);
+    if (!m) return;
+    const want = norm(m[1]);
+    const inp = Array.from(document.querySelectorAll('input[role="combobox"], input[aria-autocomplete], input[placeholder*="typing" i], input[type="text"]')).filter(visible).find((i) => {
+      const f = i.closest('[class*="fieldEntry" i], [class*="_field" i], fieldset, .ashby-application-form-field-entry') || i.parentElement;
+      const lab = (f && (f.querySelector("label") || {}).textContent) || i.getAttribute("aria-label") || "";
+      return norm(lab).includes(want) || (want.endsWith("location") && /location/i.test(lab));
+    });
+    if (!inp) return;
+    const pi = (profile().resume_data || {}).personalInformation || {};
+    const city = String(pi.city || "").trim(), county = String(pi.state || "").trim(), country = norm(pi.country || "");
+    if (!city && !county) return;
+    ashTries++;
+    assisting = true;
+    try {
+      for (const q of Array.from(new Set([city, city && county ? city + ", " + county : "", county].filter(Boolean)))) {
+        const before = new Set(document.querySelectorAll('[role="option"]'));
+        inp.focus();
+        nativeSet(inp, q);
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        let opts = [];
+        for (let t = 0; t < 5000 && !opts.length; t += 250) {
+          await sleep(250);
+          opts = Array.from(document.querySelectorAll('[role="option"]')).filter((o) => visible(o) && !before.has(o) && !/no (results|options|location)/i.test(o.textContent));
+        }
+        const words = norm(q.split(",")[0]);
+        const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + words + " "));
+        const best = (country && hits.find((o) => norm(o.textContent).includes(country))) || hits[0];
+        if (!best) continue;
+        const text = best.textContent.trim();
+        choose(best);
+        await sleep(500);
+        log("info", 'Ashby location picked "' + text.slice(0, 80) + '" from the suggestions');
+        return;
+      }
+      log("warn", 'no Ashby location suggestion matched "' + (city || county) + '"');
+    } catch (e) {} finally { assisting = false; }
+  }
+
+  g.__lazyGhFix = { check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
+  if (!ATS_HOST.test(location.hostname)) return;
+  if (/(^|\.)lever\.co$/i.test(location.hostname)) {
+    document.addEventListener("input", (e) => {
+      const t = e.target;
+      if (t && (t.id === "location-input" || t.name === "location") && !e.isTrusted && !ours && t.value && t.value.trim().length > 2) { leverTyped = t.value.trim(); leverTypedAt = Date.now(); }
+    }, true);
+    setInterval(leverLocation, 3000);
+  }
+  if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(ashbyLocation, 3000);
+  // Before LazyApply's Submit: fill what is still empty, once per page, then press it again.
+  let held = "";
+  document.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest && e.target.closest('button, input[type="submit"]');
+    if (!b || e.isTrusted || held === location.href) return;
+    const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim();
+    if (!SUBMIT.test(label)) return;
+    if (!todo().length) return;
+    held = location.href;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const go = () => { try { b.click(); } catch (x) {} };
+    const timer = setTimeout(go, 15000);
+    assist("before Submit").then(() => { clearTimeout(timer); setTimeout(go, 400); }, () => { clearTimeout(timer); go(); });
+  }, true);
+  // After the site complained: up to three more passes.
+  let afterErrors = 0;
+  setInterval(() => { if (afterErrors < 3 && errorsShown() && todo().length) { afterErrors++; assist("site shows required fields"); } }, 5000);
+  if (!/(^|\.)greenhouse\.io$/i.test(location.hostname)) return;
+  // Typed text is lost when the box loses focus; remember what was typed.
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t && t.id === "candidate-location" && !e.isTrusted && !ours && t.value && t.value.trim().length > 2) t.setAttribute("data-lazy-typed", t.value.trim());
+  }, true);
+  setInterval(check, 4000);
+})();

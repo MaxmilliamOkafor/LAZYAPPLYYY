@@ -1,0 +1,898 @@
+/*
+ * Answers for dropdown / yes-no questions the AI left unanswered or answered
+ * with text that matches none of the options (the field then stayed empty and
+ * the run waited on that job until its timeout).
+ *
+ * Only answers that follow from the user's own profile, or that apply the
+ * application itself:
+ *  - a privacy / data notice whose only option is "Acknowledge" / "Confirm";
+ *  - work permit / passport / "authorised to work in X": from the profile's
+ *    "Authorised to work" list, citizenship and visa requirement. If those do
+ *    not settle it, nothing is picked (never guessed);
+ *  - visa sponsorship needed: from the profile's visa requirement;
+ *  - willing to relocate: from the profile;
+ *  - available for the job's hybrid / office days: Yes (the job states it and
+ *    the user chose to apply);
+ *  - "have you worked at / are you an employee of <company>?": from the
+ *    profile's work history (Yes only if that company is in it);
+ *  - "are you a national / citizen of the country you are applying in?": from
+ *    the profile's citizenship and the job's country;
+ *  - English level: from the level saved with English in the profile, else
+ *    the profile's own fluency wording (never "native" unless the profile says so);
+ *  - a privacy / data / AI-use notice with several options: the option that
+ *    acknowledges it ("I have read and agree", "Yes, I confirm");
+ *  - voluntary diversity questions: Gender from the profile; race, ethnicity,
+ *    veteran, disability, sexual orientation, transgender: the "I don't wish
+ *    to answer" option (nothing about them is in the profile);
+ *  - free-text salary expectation, notice period and start date: the user's
+ *    own "Standard answers" (Credentials page), never invented; current
+ *    employer: the current job in the profile.
+ * Every answer is then matched to the exact option text ("Yes" -> "Yes, I am").
+ *
+ * Copied into atsAutomation.bundle.js (LAZY_ANSWER_FIX markers); loaded on its
+ * own by the tests.
+ */
+(function (g) {
+  "use strict";
+  if (g.__lazyAnswers) return;
+
+  const norm = (s) =>
+    String(s == null ? "" : s)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/[^a-z0-9+ ]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const EU = ["austria", "belgium", "bulgaria", "croatia", "cyprus", "czechia", "czech republic", "denmark", "estonia", "finland", "france", "germany", "greece", "hungary", "ireland", "italy", "latvia", "lithuania", "luxembourg", "malta", "netherlands", "poland", "portugal", "romania", "slovakia", "slovenia", "spain", "sweden"];
+  const EEA_EXTRA = ["norway", "iceland", "liechtenstein"];
+  const EU_WORDS = /\b(eu|e u|european union|eea|european economic area|europe)\b/;
+  const DEMONYM = { irish: "ireland", german: "germany", french: "france", spanish: "spain", italian: "italy", dutch: "netherlands", polish: "poland", portuguese: "portugal", austrian: "austria", belgian: "belgium", swedish: "sweden", danish: "denmark", finnish: "finland", greek: "greece", czech: "czechia", hungarian: "hungary", romanian: "romania", bulgarian: "bulgaria", croatian: "croatia", slovak: "slovakia", slovenian: "slovenia", estonian: "estonia", latvian: "latvia", lithuanian: "lithuania", maltese: "malta", cypriot: "cyprus", luxembourgish: "luxembourg", british: "united kingdom", american: "united states", canadian: "canada" };
+  const OTHER = ["united kingdom", "uk", "united states", "usa", "us", "canada", "switzerland", "australia", "new zealand", "india", "singapore", "united arab emirates", "uae"];
+  const ALIAS = { uk: "united kingdom", "great britain": "united kingdom", britain: "united kingdom", england: "united kingdom", usa: "united states", us: "united states", america: "united states", "czech republic": "czechia", holland: "netherlands", uae: "united arab emirates", deutschland: "germany", eire: "ireland" };
+  const canon = (c) => {
+    c = norm(c);
+    return ALIAS[c] || DEMONYM[c] || c;
+  };
+
+  function misc(profile) {
+    return (profile && profile.resume_data && profile.resume_data.miscellaneous) || {};
+  }
+  function personal(profile) {
+    return (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+  }
+  // Where the profile says the user may work: {countries:Set, euWide:bool}
+  function rights(profile) {
+    const m = misc(profile);
+    const list = Array.isArray(m.authorisedToWork) ? m.authorisedToWork : m.authorisedToWork ? String(m.authorisedToWork).split(/[,;/]+/) : [];
+    const countries = new Set();
+    let euWide = false;
+    for (const x of list) {
+      const v = typeof x === "object" && x ? x.label || x.value || x.name : x;
+      const n = norm(v);
+      if (!n) continue;
+      if (EU_WORDS.test(n)) euWide = true;
+      countries.add(canon(n));
+    }
+    const cit = canon(personal(profile).citizenship || m.citizenship || "");
+    if (cit) {
+      countries.add(cit);
+      if (EU.includes(cit) || EEA_EXTRA.includes(cit)) euWide = true; // an EU/EEA passport
+    }
+    return { countries, euWide, citizenEU: EU.includes(cit) || EEA_EXTRA.includes(cit), visa: norm(m.visaRequirement), known: countries.size > 0 || euWide };
+  }
+
+  const YES = (opts) => pick(opts, "yes");
+  const NO = (opts) => pick(opts, "no");
+  // The option that means yes / no / the given text, or "".
+  function pick(opts, want) {
+    const w = norm(want);
+    const list = (opts || []).map((o) => String(o == null ? "" : o));
+    const first = (o) => norm(o).split(" ")[0];
+    if (w === "yes" || w === "no") {
+      const hit = list.find((o) => first(o) === w) || list.find((o) => norm(o) === (w === "yes" ? "true" : "false"));
+      return hit || "";
+    }
+    return list.find((o) => norm(o) === w) || list.find((o) => norm(o).startsWith(w + " ")) || list.find((o) => w.startsWith(norm(o) + " ")) || "";
+  }
+  function matches(opts, ans) {
+    if (!ans || !Array.isArray(opts) || !opts.length) return false;
+    const a = norm(ans);
+    return opts.some((o) => norm(o) === a);
+  }
+
+  // The country a question asks about ("authorised to work in Germany"), or
+  // "eu", or the job's own location ("the specified hiring location").
+  function placeAsked(q, jobPlace) {
+    const t = " " + norm(q) + " ";
+    if (EU_WORDS.test(t)) return { eu: true };
+    const all = EU.concat(EEA_EXTRA, OTHER, Object.keys(ALIAS));
+    for (const c of all) if (t.includes(" " + c + " ")) return { country: canon(c) };
+    const jp = " " + norm(placeWithCountry(jobPlace || "")) + " ";
+    for (const c of all) if (jp.includes(" " + c + " ")) return { country: canon(c), fromJob: true };
+    return {};
+  }
+
+  let SENSITIVE = null; // set below
+  const WORK_RIGHT = /\b(passport|work permit|right to work|authori[sz]ed to work|authori[sz]ation to work|authori[sz]es you to work|eligible to work|legally (allowed|able|permitted|entitled) to work|legal right|permission to work|work authori[sz]ation)\b/;
+  const SPONSOR = /\b(sponsor|sponsorship|require a visa|need a visa|visa support)\b/;
+  // "Do you hold an ADDITIONAL / dual / second citizenship, nationality or
+  // permanent residency (of any other country)?"
+  const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b/;
+  // Answers the user confirmed themselves. They win over the
+  // AI and over the profile's visa setting.
+  const CONFIRMED = {
+    sponsorship: "", // "Will you now or in the future require sponsorship...?"
+    additionalCitizenship: "", // second citizenship / nationality / permanent residency
+  };
+  // Citizenships listed in the profile ("Irish, British" = two).
+  function citizenships(profile) {
+    const raw = personal(profile).citizenship || misc(profile).citizenship || "";
+    const list = Array.isArray(raw) ? raw : String(raw).split(/[,;/&]+|\band\b/);
+    return [...new Set(list.map((x) => canon(typeof x === "object" && x ? x.label || x.value : x)).filter(Boolean))];
+  }
+  const RELOCATE = /\b(relocat)/;
+  const ARRANGEMENT = /\b(hybrid|in office|in the office|on ?site|onsite|days (a|per) week in|office days|days in (the )?office|commute|work from (our|the) office)\b/;
+  const WILLING = /\b(happy|willing|able|available|comfortable|open|okay|ok|agree)\b/;
+  const NOTICE = /\b(privacy|personal data|data protection|gdpr|your data|data policy|acknowledge|confirm|consent|terms|notice)\b/;
+  const ACK_OPT = /^(i )?(acknowledge|confirm|agree|accept|consent|understand|yes|ok)\b|acknowledge|confirm/;
+
+  // "County" / "State" / "Province" / "Region" of the user's address, from the
+  // profile's state / city / address ("Town, County, Country" → Dublin).
+  const REGION = /^(county|state|province|region|state province|state or province|province or state|county or region|state region|prefecture|canton)( of residence)?$/;
+  const regionKey = (x) => norm(x).replace(/^(county|co|state of|province of)\s+/, "").replace(/\s+(county|province|state)$/, "").trim();
+  function regionAnswer(profile, opts) {
+    const p = personal(profile);
+    const parts = [];
+    for (const v of [p.state, p.county, p.region, p.province, p.city, p.address, p.location, misc(profile).location]) {
+      if (v && typeof v === "string") for (const x of v.split(/[,|]+/)) if (x.trim()) parts.push(x.trim());
+    }
+    const keys = Array.from(new Set(parts.map(regionKey).filter((k) => k && k.length > 1)));
+    if (!keys.length) return "";
+    for (const k of keys) {
+      const hit = opts.find((o) => regionKey(o) === k);
+      if (hit) return hit;
+    }
+    return "";
+  }
+
+  // "Prefix" / "Title" before the name: from the profile's gender only
+  // (Mr for male, Ms for female, which says nothing about marriage).
+  const PREFIX = /^(name )?(prefix|title|salutation|honorific)$/;
+  function prefixAnswer(profile, opts) {
+    const g = norm(personal(profile).gender);
+    const want = /^(male|man|m)$/.test(g) ? ["mr"] : /^(female|woman|f)$/.test(g) ? ["ms"] : [];
+    for (const w of want) {
+      const hit = opts.find((o) => norm(o) === w);
+      if (hit) return hit;
+    }
+    return "";
+  }
+
+  // "Have you previously worked for X?" / "Are you currently an employee of X?"
+  const PREV_EMP = /\b(previously|ever|before|formerly|in the past|prior)\b.{0,40}\b(worked|been employed|employed|work)\b|\b(worked|been employed)\b.{0,40}\b(before|previously|in the past)\b|\b(former|ex) (employee|staff)\b/;
+  const CUR_EMP = /\b(are you|currently)\b.{0,25}\b(an? )?(current )?(employee|employed|working)\b.{0,12}\b(of|at|by|with|for)\b/;
+  function workHistory(profile) {
+    const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
+    return (Array.isArray(list) ? list : []).map((w) => {
+      const c = w && w.company;
+      const name = norm(c && typeof c === "object" ? c.name || c.title : c);
+      const current = !!w && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim()));
+      return { name, current };
+    }).filter((w) => w.name);
+  }
+  // The company a question names: "worked at Hootsuite", "employee of Dataiku".
+  function companyAsked(question) {
+    const q = String(question || "");
+    let m = /\b(?:for|at|by|with|of)\s+([A-Z0-9][\w&.'’-]*(?:\s+(?:\([^)]{1,40}\)|[A-Z0-9][\w&.'’-]*)){0,4})/.exec(q);
+    if (!m && q === q.toLowerCase()) {
+      m = /\b(?:for|at|by|with|of)\s+([a-z0-9][\w&.'’-]*(?:\s+(?:\([^)]{1,40}\)|[a-z0-9][\w&.'’-]*)){0,3})\s*(?:\?|$|\(|,)/.exec(q);
+      if (m && /^(a|an|the|any|our|us|this|that|your|one|another|other|some|which|what|company|organi[sz]ation)\b/.test(m[1])) m = null;
+    }
+    if (!m) return "";
+    return norm(m[1].replace(/\([^)]*\)/g, " ")).replace(/\b(inc|ltd|llc|plc|gmbh|corp|corporation|company|limited|group)\b/g, "").trim();
+  }
+  function employerAnswer(question, profile, opts) {
+    const t = norm(question);
+    const current = CUR_EMP.test(t) && !PREV_EMP.test(t);
+    if (!PREV_EMP.test(t) && !current) return null;
+    // "an agency of / a subsidiary of / any of our affiliates": the history cannot tell.
+    if (/\b(agency|agencies|subsidiar|affiliate|partner|client|customer|any of)\b/.test(t)) return null;
+    const co = companyAsked(question);
+    const hist = workHistory(profile);
+    if (!co || co.length < 2 || !hist.length) return null;
+    const words = (x) => x.split(" ").filter((w) => w.length > 1);
+    const same = (a) => a === co || (words(co).length && words(co).every((w) => words(a).includes(w))) || (words(a).length && words(a).every((w) => words(co).includes(w)));
+    const hit = hist.some((w) => (!current || w.current) && same(w.name));
+    return hit ? YES(opts) || null : NO(opts) || null;
+  }
+
+  // "Are you a national / citizen of the country where you are applying?"
+  const NATIONAL = /\b(national|citizen)\b.{0,50}\b(country|countries)\b.{0,50}\b(apply|applying|position|role|job|located|based|work)\b/;
+  function nationalAnswer(question, profile, jobPlace, opts) {
+    const mine = citizenships(profile);
+    if (!mine.length) return null;
+    const where = placeAsked(question, jobPlace).country || placeAsked("", jobPlace).country;
+    if (!where) return null;
+    return mine.includes(where) ? YES(opts) || null : NO(opts) || null;
+  }
+
+  // English level, from the profile's languages.
+  const ENGLISH = /\benglish\b.{0,50}\b(level|proficien|rate|fluen|skill|command|abilit)|\b(level|proficien|rate|fluen|command)\w*\b.{0,50}\benglish\b/;
+  const LEVELS = [
+    ["native", /\b(native|mother tongue|bilingual|first language)\b/],
+    ["fluent", /\b(fluent|full professional|c2|c1|advanced|proficient|excellent|expert)\b/],
+    ["professional", /\b(professional working|professional|upper intermediate|b2|good|very good)\b/],
+    ["intermediate", /\b(intermediate|limited working|b1|conversational|fair)\b/],
+    ["basic", /\b(basic|elementary|beginner|a1|a2|limited)\b/],
+  ];
+  const levelOf = (x) => { const n = norm(x); const l = LEVELS.find(([, re]) => re.test(n)); return l ? l[0] : ""; };
+  function englishAnswer(profile, opts) {
+    const list = (profile && profile.resume_data && profile.resume_data.languages) || [];
+    const en = (Array.isArray(list) ? list : []).find((x) => /^english\b/i.test(String(x && typeof x === "object" ? x.language || x.name : x).trim()));
+    if (!en) return null;
+    const saved = levelOf(typeof en === "object" ? en.level || en.proficiency || en.fluency : "");
+    // Listed with no level: fluent at most (never claims "native" on its own).
+    const want = saved || "fluent";
+    const order = LEVELS.map(([k]) => k);
+    for (let i = order.indexOf(want); i < order.length; i++) {
+      const hit = opts.find((o) => levelOf(o) === order[i]);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  // Notices: privacy / data / AI-use / recruitment statements to acknowledge.
+  const NOTICE_Q = /\b(privacy|personal data|data protection|gdpr|your data|data policy|privacy (notice|policy|statement)|recruitment (privacy|statement|notice)|ai (use )?policy|policy for application|have read|acknowledge|terms and conditions|candidate (notice|statement))\b/;
+  const ACK_STRONG = /\b(acknowledge|i confirm|confirm|agree|accept|consent|i have read|i understand|understood|read and)\b/;
+  const NOT_ACK = /\b(not|don t|do not|disagree|decline|withdraw|no)\b/;
+  function noticeAnswer(t, opts) {
+    if (!NOTICE_Q.test(t) || SENSITIVE.test(t) || /\b(future|other (roles|positions|opportunities)|talent (pool|community)|marketing|newsletter|contact you about)\b/.test(t)) return null;
+    const strong = opts.find((o) => ACK_STRONG.test(norm(o)) && !NOT_ACK.test(norm(o)));
+    if (strong) return strong;
+    if (/\b(confirm|acknowledge|have read|agree|accept|understand)\b/.test(t)) return YES(opts) || null;
+    return null;
+  }
+
+  // Voluntary diversity (EEO) questions.
+  const EEO = /\b(gender|race|racial|ethnic|ethnicity|hispanic|latin[oax]|latine|veteran|disabilit|disabled|sexual orientation|transgender|lgbt)/;
+  const DECLINE = /\b(decline|prefer not|don t wish|do not wish|not wish|choose not|rather not|not to (say|answer|disclose|self identify)|wish not|not disclose|undisclosed|do not want|don t want)\b/;
+  function eeoAnswer(t, profile, opts) {
+    if (!EEO.test(t) || !opts.length) return null;
+    const decline = opts.find((o) => DECLINE.test(norm(o)));
+    // Gender (not "transgender" / "gender identity... mark all"): the profile's own.
+    if (/\bgender\b|\bsex\b/.test(t) && !/\btransgender|trans\b|identity.*(apply|all)|pronoun/.test(t)) {
+      const gnd = norm(personal(profile).gender);
+      const want = /^(male|man|m)$/.test(gnd) ? /^(male|man|cis ?gender male|cis ?male|he him)\b/ : /^(female|woman|f)$/.test(gnd) ? /^(female|woman|cis ?gender female|cis ?female|she her)\b/ : null;
+      const hit = want && opts.find((o) => want.test(norm(o)));
+      if (hit) return hit;
+    }
+    return decline || null;
+  }
+
+  // The user's own standard answers (Credentials page → "Standard answers"):
+  // {salary, notice, start}. Read once from storage; the tests set them directly.
+  const STD = {
+    salary: "", notice: "", start: "", nonCompete: "", government: "", governmentFamily: "", driving: "",
+    // Per region (EU/EEA, UK, US, Canada): "yes" / "no" / "" (not set).
+    authEU: "", authUK: "", authUS: "", authCA: "", sponsorEU: "", sponsorUK: "", sponsorUS: "", sponsorCA: "",
+    relocate: "", remote: "", onsite: "", assessments: "", background: "", drugTest: "",
+    heardAbout: "", dob: "", birthCountry: "",
+  };
+  try {
+    if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+      const load = (v) => { v = v && typeof v === "object" ? v : {}; for (const k of Object.keys(STD)) STD[k] = typeof v[k] === "string" ? v[k].trim() : ""; };
+      chrome.storage.local.get("lazyStdAnswers", (r) => load(r && r.lazyStdAnswers));
+      chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.lazyStdAnswers) load(ch.lazyStdAnswers.newValue); });
+    }
+  } catch (e) {}
+  const SALARY_Q = /\b(salary|compensation|remuneration|pay|rate)\b.{0,40}\b(expect|requirement|range|desired|looking for)|\b(expected|desired|target)\b.{0,20}\b(salary|compensation|remuneration|pay|base)\b/;
+  const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|available to start|availability to start|date of joining|joining date|available start)\b/;
+  // "Start date" of a past job, a course, a school: a date from the profile,
+  // never the availability answer.
+  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
+  const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(t);
+  const CUR_TITLE_Q = /^(what is )?(your )?(current|present|most recent|latest) (job title|title|position|role|designation|job)( title)?$/;
+  // ---- Questions answered from the user's own Standard answers (Yes / No).
+  const NONCOMPETE_Q = /\b(non ?compete|non ?competition|non ?solicitation|restrictive covenant|garden leave)\b|\b(restrict\w*|prevent\w*|limit\w*)\b.{0,80}\b(agreement|covenant|contract)\b.{0,80}\b(employer|perform|work|job|role)\b|\bsubject to\b.{0,60}\bagreement\b.{0,80}\b(employer|restrict)/;
+  const GOV_FAMILY_Q = /\b(family|relative|spouse|partner|parent|sibling|child|children|household|in laws?)\b.{0,160}\b(government|public official|civil serv\w*|state owned|politically exposed|public sector official)\b|\b(government|public official|politically exposed)\b.{0,160}\b(family|relative|spouse|household)\b/;
+  const GOV_SELF_Q = /\b(government|public official|civil servant|state owned|politically exposed|public sector official|government (entity|agency|body|official))\b/;
+  const DRIVING_Q = /\b(driv(ing|er s?|ers) licen[cs]e|driving license|licen[cs]e to drive|prawo jazdy|f[uü]hrerschein|permis de conduire|carnet de conducir|patente di guida|rijbewijs|k[oö]rkort)\b/;
+  // ---- "Is the country of your citizenship one of: Cuba, Iran, North Korea...?"
+  const EMBARGOED = ["cuba", "iran", "north korea", "syria", "sudan", "crimea", "russia", "belarus", "venezuela", "myanmar", "donetsk", "luhansk"];
+  function embargoAnswer(t, profile, opts) {
+    // "an ADDITIONAL citizenship that is NOT Iran, Cuba..." is the additional-citizenship rule.
+    if (!/\b(citizen|citizenship|nationality|national)\b/.test(t) || ADDL_CIT.test(t)) return null;
+    const named = EMBARGOED.filter((c) => (" " + t + " ").includes(" " + c + " "));
+    if (named.length < 2) return null;
+    const mine = citizenships(profile);
+    if (!mine.length) return null;
+    return mine.some((c) => named.includes(norm(c))) ? YES(opts) || null : NO(opts) || null;
+  }
+  // ---- Notice period / start as a list of durations ("2 Weeks", "1-3 months").
+  function daysOf(x) {
+    const t = norm(x);
+    if (!t) return null;
+    if (/\b(immediate\w*|asap|now|none|no notice|0 days?)\b/.test(t)) return 0;
+    const m = /(\d+(?:\.\d+)?)\s*(?:to\s*)?(\d+)?\s*(day|week|month|year)/.exec(t);
+    if (!m) { const w = /\b(one|two|three|four|six)\s+(day|week|month)/.exec(t); if (!w) return null; return { one: 1, two: 2, three: 3, four: 4, six: 6 }[w[1]] * { day: 1, week: 7, month: 30 }[w[2]]; }
+    const n = parseFloat(m[2] || m[1]) * { day: 1, week: 7, month: 30, year: 365 }[m[3]];
+    return /\b(more than|over|longer than)\b/.test(t) || /\+/.test(String(x)) ? n + 1 : n;
+  }
+  // The lowest and highest number of days an option stands for.
+  function spanOf(o) {
+    const hi = daysOf(o);
+    if (hi == null) return null;
+    const t = norm(o);
+    if (/\b(more than|over|longer than)\b/.test(t) || /\+/.test(String(o))) return [hi, Infinity];
+    if (/\b(less than|under|up to|within)\b/.test(t)) return [0, hi];
+    const U = { day: 1, week: 7, month: 30, year: 365 };
+    const r = /(\d+(?:\.\d+)?)\s*(day|week|month|year)?s?\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*(day|week|month|year)/.exec(String(o).toLowerCase());
+    return r ? [parseFloat(r[1]) * U[r[2] || r[4]], parseFloat(r[3]) * U[r[4]]] : [hi, hi];
+  }
+  // Only an option that says the user's own period (4 weeks = 1 month), or a
+  // range holding it. Another period is never given in its place.
+  function durationOption(days, opts) {
+    const ds = opts.map((o) => ({ o, s: spanOf(o) })).filter((x) => x.s);
+    const same = (a) => Math.abs(a - days) <= (days >= 28 ? 3 : 0);
+    const hit = ds.find((x) => x.s[0] === x.s[1] && same(x.s[0])) || ds.find((x) => days >= x.s[0] && days <= x.s[1]);
+    return hit ? hit.o : null;
+  }
+  // ---- Salary as ranges ("60,000 - 70,000"): the range holding the user's figure.
+  function amountsOf(x) {
+    return (String(x || "").toLowerCase().replace(/,/g, "").match(/\d+(?:\.\d+)?\s*k?\b/g) || []).map((v) => parseFloat(v) * (/k/.test(v) ? 1000 : 1));
+  }
+  function salaryOption(opts) {
+    const want = amountsOf(STD.salary || PROFILE_STD.salary)[0];
+    if (!want) return null;
+    for (const o of opts) {
+      const a = amountsOf(o);
+      if (a.length >= 2 && want >= Math.min(a[0], a[1]) && want <= Math.max(a[0], a[1])) return o;
+      if (a.length === 1 && (/\b(more than|over|above)\b/.test(norm(o)) || /\+/.test(String(o))) && want >= a[0]) return o;
+      if (a.length === 1 && /\b(less than|under|below|up to)\b/.test(norm(o)) && want <= a[0]) return o;
+    }
+    return null;
+  }
+  // A statement is agreed to only when it is about the application itself
+  // (privacy, terms, truth of the answers, confidentiality). One that claims
+  // something about the user ("I certify that I have 5 years of ...") never is.
+  const AGREE_TO = /\b(privacy|polic(y|ies)|terms|conditions|notice|statement|data|information|answers?|details|application|accurate|true|complete|correct|confidential\w*|proprietary|disclos\w*|read|gdpr|cookies?)\b/;
+  const CLAIM = /\b(experience|years?|degree|certifi(ed|cations?)|licen[cs]e|qualif\w*|skills?|proficien\w*|fluent|able to|have worked|employed|hold|possess|reside|based|located|available|relocat\w*|salary|notice period|non ?compet\w*|at least|over 18|18 years)\b/;
+  const yn = (v, opts) => (norm(v) === "yes" ? YES(opts) || null : norm(v) === "no" ? NO(opts) || null : null);
+  // EU/EEA, UK, US or CA for a country (canonical name), else "".
+  function regionOf(c) {
+    if (!c) return "";
+    if (EU.includes(c) || EEA_EXTRA.includes(c)) return "EU";
+    return c === "united kingdom" ? "UK" : c === "united states" ? "US" : c === "canada" ? "CA" : "";
+  }
+  function regionAsked(question, jobPlace) {
+    const w = placeAsked(question, jobPlace);
+    return w.eu ? "EU" : regionOf(w.country);
+  }
+  // Edit distance, for the option closest to a typed answer (as AIHawk's
+  // find_best_match). Only a close one counts: never a far-off guess.
+  function lev(a, b) {
+    const m = a.length, n = b.length;
+    if (!m || !n) return m || n;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+  function closest(opts, want) {
+    const w = norm(want);
+    if (!w) return "";
+    const exact = pick(opts, want);
+    if (exact) return exact;
+    const list = (opts || []).map((o) => String(o == null ? "" : o)).filter((o) => norm(o));
+    const inside = list.filter((o) => norm(o).includes(w) || w.includes(norm(o)));
+    if (inside.length) return inside.sort((x, y) => norm(x).length - norm(y).length)[0];
+    let best = "", bd = Infinity;
+    for (const o of list) { const d = lev(norm(o), w); if (d < bd) { bd = d; best = o; } }
+    return best && bd <= Math.max(2, Math.floor(w.length * 0.34)) ? best : "";
+  }
+  // Questions answered from the extra standard answers.
+  const HEARD_Q = /\bhow (did|do) you (first )?(hear|find|learn|come across)\b|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
+  const DOB_Q = /\bdate of birth\b|\bbirth ?date\b|\bbirthday\b|^dob$|\bdob\b/;
+  const BIRTH_COUNTRY_Q = /\b(country|place) of birth\b|\bbirth ?(country|place)\b|\bborn in\b.{0,20}\bcountry\b/;
+  const REMOTE_Q = /\b(work(ing)?|role|position|job)\b.{0,30}\b(remote(ly)?|from home)\b|\bremote(ly)?\b.{0,40}\b(work|role|position|basis)\b/;
+  const ONSITE_Q = /\b(on ?site|in ?person|in the office|office based|from (our|the) office|relocat\w* to the office)\b/;
+  const ASSESS_Q = /\b(assessments?|aptitude test|skills? test|technical (test|exercise|assessment|challenge)|coding (test|challenge|exercise)|psychometric|take[a-z ]{0,20}\btests?\b)\b/;
+  const BACKGROUND_Q = /\bbackground (check|checks|screening|investigation|verification)\b|\b(criminal|credit) (record|history)? ?checks?\b|\bpre ?employment (screening|checks?)\b|\bvetting\b/;
+  const DRUG_Q = /\b(drug|alcohol|substance) (test|testing|screen|screening)\b/;
+  const CUR_EMPLOYER_Q = /^(name of )?(your )?(current|present|most recent|latest) (employer|company|organi[sz]ation|workplace)( (or )?(organi[sz]ation|company|employer))?( name)?$/;
+  function dateText(v) {
+    const d = new Date(v);
+    if (!v || isNaN(d)) return "";
+    if (d.getTime() < Date.now()) return "";
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  }
+  // Start date for date pickers: one month from the day of applying (the
+  // user's choice: never stale, and leaves room for a notice period).
+  function startDate(now) {
+    const d = now ? new Date(now) : new Date();
+    const day = d.getDate();
+    const out = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+    const last = new Date(out.getFullYear(), out.getMonth() + 1, 0).getDate();
+    out.setDate(Math.min(day, last));
+    return out;
+  }
+  const isStartQuestion = (q) => availQ(norm(q));
+  // When the Standard answers (Credentials page) are empty, the profile's own
+  // figures are used: expected salary + currency, notice period, citizenship.
+  // Without them Workday's required "notice period" / "salary expectation" /
+  // "nationality" boxes stayed empty and the job ran into its 6-minute timeout.
+  const PROFILE_STD = { salary: "" };
+  function ownSalary(profile) {
+    const m = misc(profile);
+    const amt = String(m.expectedSalaryAmount || m.expectedSalary || "").trim();
+    return amt ? (amt + " " + String(m.expectedSalaryCurrency || "").trim()).trim() : "";
+  }
+  function ownNotice(profile) { return String(misc(profile).noticePeriod || "").trim(); }
+  const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
+  /** A free-text answer the user set themselves (or the profile's current employer), else "". */
+  function textAnswer(question, profile) {
+    const t = norm(question).replace(/\s*\*$/, "");
+    if (!t) return "";
+    if (SALARY_Q.test(t)) return STD.salary || ownSalary(profile);
+    if (HEARD_Q.test(t) && STD.heardAbout) return STD.heardAbout;
+    if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
+    if (DOB_Q.test(t) && STD.dob) return STD.dob;
+    if (NOTICE_PERIOD_Q.test(t)) return STD.notice || ownNotice(profile);
+    if (NATIONALITY_Q.test(t) && !ADDL_CIT.test(t) && !/\b(second|other|additional|dual)\b/.test(t)) { const c = citizenships(profile); return c.length ? c[0].replace(/\b\w/g, (x) => x.toUpperCase()) : ""; }
+    if (availQ(t)) return STD.start || dateText(misc(profile).expectedDateOfJoining);
+    if (CUR_TITLE_Q.test(t)) {
+      const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
+      const cur = list.find((w) => w && w.jobTitle && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim()))) || list.find((w) => w && w.jobTitle);
+      return cur ? String(cur.jobTitle).trim() : "";
+    }
+    if (CUR_EMPLOYER_Q.test(t)) {
+      const cur = workHistory(profile).find((w) => w.current);
+      if (!cur) return "";
+      const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
+      const raw = list.find((w) => w && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim())));
+      const c = raw && raw.company;
+      return String((c && typeof c === "object" ? c.name || c.title : c) || "").trim();
+    }
+    return "";
+  }
+
+  /** Answer for one question, or null to leave it as it is. */
+  function answerFor(q, profile, jobPlace) {
+    const question = String((q && (q.question || q.label)) || "");
+    const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
+    const t = norm(question);
+    if (!t || !opts.length) return null;
+    const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
+    // 0. Voluntary diversity questions.
+    if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
+    // 0. Name prefix, from the profile's gender.
+    if (PREFIX.test(t)) return prefixAnswer(profile, real) || null;
+    // 0. County / state of the user's address.
+    if (REGION.test(t)) return regionAnswer(profile, real) || null;
+    // 0. Citizenship of an embargoed country: from the profile's citizenship.
+    { const e = embargoAnswer(t, profile, real); if (e) return e; }
+    // 0. Your own Standard answers: non-compete, government ties, driving licence.
+    if (GOV_FAMILY_Q.test(t)) { const a = yn(STD.governmentFamily, opts); if (a) return a; }
+    else if (GOV_SELF_Q.test(t) && /\b(you|your|yourself)\b/.test(t) && !/\b(contracts?|clients?|customers?|sector|experience|working with|work with|projects?)\b/.test(t)) { const a = yn(STD.government, opts); if (a) return a; }
+    if (NONCOMPETE_Q.test(t)) { const a = yn(STD.nonCompete, opts); if (a) return a; }
+    if (DRIVING_Q.test(t)) { const a = yn(STD.driving, opts); if (a) return a; }
+    // 0. Extra standard answers (only the ones the user set).
+    if (HEARD_Q.test(t) && STD.heardAbout) { const a = closest(real, STD.heardAbout); if (a) return a; }
+    if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) { const a = closest(real, STD.birthCountry); if (a) return a; }
+    if (DRUG_Q.test(t)) { const a = yn(STD.drugTest, opts); if (a) return a; }
+    else if (BACKGROUND_Q.test(t) && /\b(willing|consent|agree|able|happy|undergo|submit|pass|comfortable)\b/.test(t)) { const a = yn(STD.background, opts); if (a) return a; }
+    if (ASSESS_Q.test(t) && WILLING.test(t)) { const a = yn(STD.assessments, opts); if (a) return a; }
+    if (REMOTE_Q.test(t) && WILLING.test(t) && !ONSITE_Q.test(t)) { const a = yn(STD.remote, opts); if (a) return a; }
+    if ((ONSITE_Q.test(t) || ARRANGEMENT.test(t)) && WILLING.test(t)) { const a = yn(STD.onsite, opts); if (a) return a; }
+    // 0. Notice period / availability / salary given as a list.
+    { const nt = STD.notice || ownNotice(profile); if (NOTICE_PERIOD_Q.test(t) && nt && daysOf(nt) != null) { const a = durationOption(daysOf(nt), real); if (a) return a; } }
+    if (availQ(t) && !real.some((o) => /^(yes|no)\b/i.test(String(o).trim()))) { const d = STD.start && daysOf(STD.start) != null ? daysOf(STD.start) : 30; const a = durationOption(d, real); if (a) return a; }
+    if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) { PROFILE_STD.salary = ownSalary(profile); const a = salaryOption(real); if (a) return a; }
+    // 0. How to contact you: email.
+    if (/\b(communication|contact) (method|preference|channel)|\bhow (would|should|do) (you like|we) (us to )?(contact|communicate|reach)/.test(t)) { const a = real.find((o) => /^e ?mail\b/i.test(String(o).trim())); if (a) return a; }
+    // 0. A statement to agree to ("I agree that I will not disclose...", "I certify that...").
+    if (/^(i )?(agree|acknowledge|confirm|certify|understand|accept|consent|declare)\b/.test(t) && !SENSITIVE.test(t) && AGREE_TO.test(t) && !CLAIM.test(t)) {
+      const strong = real.find((o) => ACK_STRONG.test(norm(o)) && !NOT_ACK.test(norm(o)));
+      if (strong) return strong;
+      const y = YES(real); if (y) return y;
+    }
+    // 1. A notice whose only real option is "Acknowledge/Confirm".
+    if (real.length === 1 && NOTICE.test(t) && ACK_OPT.test(norm(real[0]))) return real[0];
+    // 2a. Additional citizenship / nationality / permanent residency: Yes only
+    //     when the profile lists more than one citizenship; otherwise the
+    //     user's confirmed answer (No).
+    if (ADDL_CIT.test(t) && !SPONSOR.test(t)) {
+      if (citizenships(profile).length >= 2) return YES(opts) || null;
+      return CONFIRMED.additionalCitizenship === "no" ? NO(opts) || null : null;
+    }
+    // 1b. "Citizenship Status" (Citizen / Permanent Resident / Work Visa ...):
+    // "Citizen" when the job's country (or the EU, for an EU citizen in an EU
+    // country) is one of the profile's citizenships; anything else is left.
+    if (/\b(citizenship|citizen|residency|immigration) status\b/.test(t) && !ADDL_CIT.test(t)) {
+      const mine = citizenships(profile);
+      const where = placeAsked(question, jobPlace).country || placeAsked("", jobPlace).country;
+      if (mine.length && where) {
+        const own = mine.includes(where);
+        const euBoth = !own && EU.concat(EEA_EXTRA).includes(where) && mine.some((c) => EU.concat(EEA_EXTRA).includes(c));
+        const nonCit = /\b(non|not)\b/;
+        if (own) { const hit = real.find((o) => /\b(citizen|national)\b/.test(norm(o)) && !nonCit.test(norm(o)) && !/\b(eu|european|other|foreign|dual)\b/.test(norm(o))) || real.find((o) => /\b(citizen|national)\b/.test(norm(o)) && !nonCit.test(norm(o))); if (hit) return hit; }
+        if (euBoth) { const hit = real.find((o) => /\b(eu|eea|european)\b/.test(norm(o)) && /\b(citizen|national)\b/.test(norm(o)) && !nonCit.test(norm(o))); if (hit) return hit; }
+      }
+      return null;
+    }
+    // 2. Work permit / passport / authorised to work: only from the profile.
+    if (WORK_RIGHT.test(t) && !SPONSOR.test(t)) {
+      {
+        const reg = regionAsked(question, jobPlace);
+        const own = reg ? norm(STD["auth" + reg]) : "";
+        if (own === "yes" || own === "no") {
+          // "Do you NEED a work permit / visa to work in ...?" asks it the other way round.
+          const inverted = /\b(do|will|would) you (need|require)\b/.test(t) && !/\b(have|hold)\b/.test(t);
+          const ok = own === "yes" ? !inverted : inverted;
+          const a = ok ? YES(opts) : NO(opts);
+          if (a) return a;
+        }
+      }
+      const r = rights(profile);
+      const where = placeAsked(question, jobPlace);
+      let yes = null;
+      if (where.eu) {
+        // "EU passport or a valid work permit for the hiring location"
+        const jobCountry = placeAsked("", jobPlace).country;
+        if (r.euWide) yes = true;
+        else if (/\bor\b/.test(t) && jobCountry && r.countries.has(jobCountry)) yes = true;
+        else if (r.known && (!/\bor\b/.test(t) || jobCountry)) yes = false;
+      } else if (where.country) {
+        if (r.countries.has(where.country) || (r.euWide && (EU.includes(where.country) || EEA_EXTRA.includes(where.country)))) yes = true;
+        else if (r.known && !where.fromJob) yes = false;
+      }
+      if (yes === null && r.visa === "need sponsorship" && !r.known) yes = false;
+      if (yes === null) return commonAnswer(q, question, t, profile, jobPlace, opts, real);
+      return yes ? YES(opts) || null : NO(opts) || null;
+    }
+    // 3. Visa sponsorship needed: from the profile's visa requirement.
+    if (SPONSOR.test(t)) {
+      const v = rights(profile).visa;
+      const reg = regionAsked(question, jobPlace);
+      const own = reg ? norm(STD["sponsor" + reg]) : "";
+      const needs =
+        own === "yes" ? true
+        : own === "no" ? false
+        : CONFIRMED.sponsorship === "no" ? false
+        : CONFIRMED.sponsorship === "yes" ? true
+        : v === "need sponsorship" ? true
+        : v === "have work permit" || v === "not required" ? false
+        : null;
+      if (needs === null) return null;
+      // "Can you work here WITHOUT sponsorship?" asks the opposite way round:
+      // not needing sponsorship is a Yes there.
+      const inverted = /\bwithout\b.{0,60}\bsponsor/.test(t) || /\b(do not|don t|will not|won t|never) (need|require)\b.{0,40}\bsponsor/.test(t);
+      return (inverted ? !needs : needs) ? YES(opts) || null : NO(opts) || null;
+    }
+    // 4. Willing to relocate: from the profile.
+    if (RELOCATE.test(t)) {
+      { const a = yn(STD.relocate, opts); if (a) return a; }
+      const v = norm(misc(profile).willingToRelocation);
+      if (v === "yes") return YES(opts) || null;
+      if (v === "no") return NO(opts) || null;
+      return null;
+    }
+    // 5. Available for the job's hybrid / office arrangement.
+    if (ARRANGEMENT.test(t) && WILLING.test(t)) return YES(opts) || null;
+    // 6. Worked at / employee of the hiring company: from the work history.
+    const emp = employerAnswer(question, profile, opts);
+    if (emp) return emp;
+    // 7. National / citizen of the job's country.
+    if (NATIONAL.test(t)) return nationalAnswer(question, profile, jobPlace, opts) || commonAnswer(q, question, t, profile, jobPlace, opts, real);
+    // 8. English level.
+    if (ENGLISH.test(t)) return englishAnswer(profile, real) || commonAnswer(q, question, t, profile, jobPlace, opts, real);
+    // 9. A notice to acknowledge, with several options.
+    return noticeAnswer(t, real) || commonAnswer(q, question, t, profile, jobPlace, opts, real);
+  }
+
+
+  // ------------------------------------------------- common questions --
+  // Questions the 26 / 27 Nov runs left for the user although the profile,
+  // or the answer nearly every applicant gives, settles them. Anything the
+  // profile cannot tell (country of birth, taxes paid abroad...) stays left.
+  const YES2 = (opts) => YES(opts) || (opts || []).find((o) => /^(oui|si|ja|sim|yes)\b/.test(norm(o))) || "";
+  const NO2 = (opts) => NO(opts) || (opts || []).find((o) => /^(non|nein|nao|no)\b/.test(norm(o))) || "";
+  const yesNoList = (opts) => (opts || []).some((o) => /^(yes|no|oui|non|ja|nein|si|true|false)\b/.test(norm(o)));
+  // The text of the question's own section (which school / language entry).
+  function sectionText(q) {
+    try {
+      let n = q && q.element, best = "";
+      for (let i = 0; n && i < 7; i++, n = n.parentElement) {
+        const t = n.textContent || "";
+        if (t.length > 3000) break;
+        best = t;
+      }
+      return norm(best);
+    } catch (e) {
+      return "";
+    }
+  }
+  const LANG_WORDS = {
+    english: /\b(english|anglais|anglaise|ingles|englisch|inglese|engels)\b/, spanish: /\b(spanish|espagnol|espanol|spanisch|spagnolo|castellano)\b/,
+    french: /\b(french|francais|franzosisch|frances|francese|frans)\b/, german: /\b(german|allemand|deutsch|aleman|tedesco|duits)\b/,
+    italian: /\b(italian|italien|italiano|italienisch)\b/, portuguese: /\b(portuguese|portugais|portugues|portugiesisch)\b/,
+    dutch: /\b(dutch|neerlandais|niederlandisch|nederlands)\b/, polish: /\b(polish|polonais|polnisch|polski)\b/,
+  };
+  function profileLangs(profile) {
+    const list = (profile && profile.resume_data && profile.resume_data.languages) || [];
+    return (Array.isArray(list) ? list : []).map((x) => ({
+      name: norm(typeof x === "object" && x ? x.language || x.name : x),
+      level: levelOf(typeof x === "object" && x ? x.level || x.proficiency || x.fluency || "" : "") || "fluent",
+    })).filter((x) => x.name);
+  }
+  const langIn = (text, name) => (LANG_WORDS[name] || new RegExp("\\b" + name + "\\b")).test(text);
+  // Level words in French / German / Spanish lists ("Courant", "Langue maternelle").
+  const LEVELS_INTL = [
+    ["native", /\b(maternelle|muttersprache|nativo|nativa|lengua materna|bilingue|zweisprachig)\b/],
+    ["fluent", /\b(courant|fluide|fliessend|verhandlungssicher|fluido|avance|avancee|avanzado|sehr gut)\b/],
+    ["professional", /\b(professionnel|bon niveau|gut|bueno|alto)\b/],
+    ["intermediate", /\b(intermediaire|intermedio|mittel|mittelstufe)\b/],
+    ["basic", /\b(debutant|notions|grundkenntnisse|basico|elemental|scolaire)\b/],
+  ];
+  const levelOf2 = (x) => levelOf(x) || ((l) => (l ? l[0] : ""))(LEVELS_INTL.find(([, re]) => re.test(norm(x))));
+  function levelPick(want, opts) {
+    const order = LEVELS.map(([k]) => k);
+    for (let i = Math.max(0, order.indexOf(want)); i < order.length; i++) {
+      const hit = opts.find((o) => levelOf2(o) === order[i]);
+      if (hit) return hit;
+    }
+    // A 1-5 (or 1-10) scale.
+    const nums = opts.filter((o) => /^\s*\d+\b/.test(String(o)));
+    if (nums.length >= 3) {
+      const top = Math.max(...nums.map((o) => parseInt(o, 10)));
+      const score = { native: 5, fluent: 4.5, professional: 3.5, intermediate: 2.5, basic: 1 }[want] || 4;
+      const tgt = Math.round((score / 5) * top);
+      return nums.find((o) => parseInt(o, 10) === tgt) || null;
+    }
+    return null;
+  }
+  const DEGREE_Q = /^(degree|degree type|type of degree|degree level|level of (education|degree)|education level|educational level|highest (level of )?(education|degree|qualification)( (completed|achieved|obtained|attained))?|qualification|academic degree)$/;
+  function degreeAnswer(q, profile, opts) {
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+    const sec = sectionText(q);
+    const name = (e) => norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
+    const dn = (e) => norm(e.degree && typeof e.degree === "object" ? e.degree.degreeName || e.degree.degreeType : e.degree);
+    let entry = sec && ed.find((e) => name(e) && sec.includes(name(e)));
+    const rank = (s) => (/\b(doctor|phd|ph d|doctorate)\b/.test(s) ? 3 : /\b(master|msc|m sc|mba|ma|meng|postgraduate|post graduate)\b/.test(s) ? 2 : /\b(bachelor|bsc|b sc|ba|beng|undergraduate|licence)\b/.test(s) ? 1 : 0);
+    if (!entry) entry = ed.slice().sort((a, b) => rank(dn(b)) - rank(dn(a)))[0];
+    const want = entry ? dn(entry) : norm(misc(profile).highestEducationLevel);
+    const r = rank(want) || rank(norm(misc(profile).highestEducationLevel));
+    if (!r) return null;
+    const exact = opts.find((o) => norm(o) === want);
+    if (exact) return exact;
+    const same = opts.filter((o) => rank(norm(o)) === r && !/\b(student|studying|in progress|ongoing|current|pursuing|incomplete)\b/.test(norm(o)));
+    if (!same.length) return null;
+    const field = /\bscience\b/.test(want) ? /\bscience|msc|bsc|m sc|b sc\b/ : /\barts\b/.test(want) ? /\barts|\bma\b|\bba\b/ : /\bengineering\b/.test(want) ? /\bengineering|meng|beng\b/ : null;
+    return (field && same.find((o) => field.test(norm(o)))) || same.find((o) => /\b(degree|master s|bachelor s)\b/.test(norm(o))) || same[0];
+  }
+  const ACK_Q = /\b(have you (read|reviewed|examined|understood|seen)|are you aware|do you (understand|acknowledge|accept|agree)|background (check|screening|investigation)|reference (check|or background)|acknowledg(e|ment)|consent to|i have read)\b/;
+  const OPTIN_Q = /\b(future (roles|opportunit\w*|positions|vacancies|jobs)|talent (pool|community|network|database)|keep (you|your (details|profile|cv|resume|information|data)) (in mind|on file|for)|refer you to other|send (you )?(updates|messages|notifications)|via (text|sms)|by (text|sms)|text messages?|sms (updates|messages|notifications))\b/;
+  const CONFLICT_Q = /\b(relatives?|family members?|close family|covered relationships?|spouse|domestic partner|household members?)\b.{0,200}\b(work|worked|working|employ\w*|audit|partner|official|government)\b|\breferred\b.{0,80}\b(government|state owned|public official|public sector)\b|\b(institutional review board|independent ethics committee|ethics committee)\b|\bconflicts? of interest\b/;
+  const APPLIED_BEFORE_Q = /\b(previously|ever|before|already|in the past)\b.{0,30}\b(appl(y|ied)|interview\w*|been (in|through) (a|our|the) (recruitment|hiring|interview) process)\b|\b(recruitment|hiring|interview) process with (us|our)\b/;
+  const CITY_COUNTRY = { london: "united kingdom", manchester: "united kingdom", edinburgh: "united kingdom", glasgow: "united kingdom", belfast: "united kingdom", birmingham: "united kingdom", leeds: "united kingdom", bristol: "united kingdom", cambridge: "united kingdom", oxford: "united kingdom", reading: "united kingdom", dublin: "ireland", cork: "ireland", galway: "ireland", limerick: "ireland", paris: "france", lyon: "france", toulouse: "france", neuilly: "france", berlin: "germany", munich: "germany", munchen: "germany", hamburg: "germany", frankfurt: "germany", cologne: "germany", manching: "germany", stuttgart: "germany", madrid: "spain", barcelona: "spain", amsterdam: "netherlands", rotterdam: "netherlands", eindhoven: "netherlands", brussels: "belgium", bruxelles: "belgium", tubize: "belgium", antwerp: "belgium", bucharest: "romania", warsaw: "poland", krakow: "poland", wroclaw: "poland", lisbon: "portugal", porto: "portugal", milan: "italy", rome: "italy", vienna: "austria", zurich: "switzerland", geneva: "switzerland", stockholm: "sweden", copenhagen: "denmark", oslo: "norway", helsinki: "finland", prague: "czechia", budapest: "hungary", athens: "greece", luxembourg: "luxembourg", "new york": "united states", "san francisco": "united states", seattle: "united states", austin: "united states", boston: "united states", chicago: "united states", "los angeles": "united states", toronto: "canada", vancouver: "canada", montreal: "canada" };
+  // The job's country from a city name ("London - Tower Place West").
+  function placeWithCountry(place) {
+    const p = " " + norm(place) + " ";
+    for (const [city, c] of Object.entries(CITY_COUNTRY)) if (p.includes(" " + city + " ")) return place + " " + c;
+    return place;
+  }
+  function commonAnswer(q, question, t, profile, jobPlace, opts, real) {
+    // Language level ("1 - Overall", "2a - Reading" in a Workday language
+    // entry; "professionally proficient in Spanish?"; "niveau ... anglaise").
+    const langs = profileLangs(profile);
+    const bare = t.replace(/^\d+[a-z]? /, "");
+    if (/^(overall|reading|speaking|writing|listening|comprehension|spoken|written|oral)( (level|proficiency|ability|skills?))?$/.test(bare)) {
+      const sec = sectionText(q);
+      const l = langs.find((x) => langIn(sec, x.name));
+      return l ? levelPick(l.level, real) : null;
+    }
+    const askedLang = Object.keys(LANG_WORDS).find((n) => langIn(t, n));
+    if (askedLang && /\b(proficien\w*|fluen\w*|speak|spoken|written|command|level|niveau|maitrise|knowledge|language skills?|business language)\b/.test(t)) {
+      const l = langs.find((x) => langIn(" " + x.name + " ", askedLang) || x.name === askedLang);
+      if (yesNoList(real)) {
+        if (!l) return NO2(real) || null;
+        return ["native", "fluent", "professional"].includes(l.level) ? YES2(real) || null : NO2(real) || null;
+      }
+      return l ? levelPick(l.level, real) : null;
+    }
+    // Degree of a school entry, or the highest degree.
+    if (DEGREE_Q.test(t)) return degreeAnswer(q, profile, real);
+    // Nationality picked from a list of countries.
+    if (/^(primary |current |your )?(nationality|citizenship|country of (citizenship|nationality)|citizenship country)$/.test(t)) {
+      const c = citizenships(profile)[0];
+      if (!c) return null;
+      return real.find((o) => canon(o) === c) || real.find((o) => norm(o).startsWith(c + " ")) || null;
+    }
+    // Still a student? Only when every school in the profile has ended.
+    if (/\b(are you|currently)\b.{0,40}\b(enrolled|a student|full time student|studying|matriculated)\b|\bdistance (education|learning)\b|\bconvention de stage\b|\b(school|university|universite|ecole)\b.{0,60}\b(provide|fournira)\b/.test(t)) {
+      const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+      const now = new Date().toISOString().slice(0, 7);
+      if (ed.length && ed.every((e) => e.endDate && String(e.endDate).slice(0, 7) < now)) return NO2(real) || null;
+      return null;
+    }
+    // EU / EEA national ("The VIE programme requires EEA nationals").
+    if (/\b(national|citizen)s?\b.{0,60}\b(european economic area|eea|european union|eu)\b|\b(eea|eu|european union) (national|citizen)/.test(t)) {
+      return rights(profile).citizenEU ? YES2(real) || null : NO2(real) || null;
+    }
+    // Where the user lives ("Are you currently based in the UK?").
+    if (/\b(based|located|living|residing|resident|reside|live)\b.{0,6}\bin\b/.test(t) && /\b(are|do) you\b/.test(t)) {
+      const where = placeAsked(question, "").country;
+      const home = canon(personal(profile).country || "");
+      if (where && home) return where === home ? YES2(real) || null : NO2(real) || null;
+      const city = norm(personal(profile).city || "");
+      if (city && t.includes(" " + city)) return YES2(real) || null;
+      return null;
+    }
+    // Applying from another country than the one the user lives in.
+    if (/\b(different|another|other) country\b.{0,60}\b(current|reside|residence|live|living|based)\b/.test(t)) {
+      const where = placeAsked("", placeWithCountry(jobPlace)).country;
+      const home = canon(personal(profile).country || "");
+      if (where && home) return where !== home ? YES2(real) || null : NO2(real) || null;
+      return null;
+    }
+    // US identity / eligibility verification (Form I-9).
+    if (/\bverification\b.{0,80}\b(identity|eligib\w*)\b/.test(t)) return rights(profile).countries.has("united states") ? YES2(real) || null : null;
+    // "Legally allowed to work in the location of your choice?": the place is not known, so it is left.
+    if (WORK_RIGHT.test(t) && /\b(of your choice|you (choose|chose|selected))\b/.test(t)) return null;
+    // Right-to-work lists ("I am a British or Irish citizen", "Settled status").
+    if (WORK_RIGHT.test(t) || /\beligib\w*\b.{0,30}\bwork\b/.test(t)) {
+      if (!yesNoList(real)) {
+        const mine = citizenships(profile);
+        const names = (c) => [c].concat(Object.keys(DEMONYM).filter((d) => DEMONYM[d] === c));
+        const hit = real.find((o) => /\b(citizen|national|passport)\b/.test(norm(o)) && !/\b(not|non|other)\b/.test(norm(o)) && mine.some((c) => names(c).some((n) => (" " + norm(o) + " ").includes(" " + n + " "))));
+        if (hit) return hit;
+      }
+    }
+    // Conflicts of interest, non-compete, government ties, ethics boards.
+    // A legal declaration: only the user's own Standard answer (given above)
+    // settles it. Not set = left for the user, never assumed "No".
+    if (CONFLICT_Q.test(t) || NONCOMPETE_Q.test(t) || GOV_FAMILY_Q.test(t) || (GOV_SELF_Q.test(t) && /\b(you|your)\b/.test(t))) return null;
+    // Worked for / employee of the hiring company, when the question's wording
+    // hid the company name: Yes only if a company of the history is named.
+    if (PREV_EMP.test(t) || CUR_EMP.test(t) || /\b(employee|staff member|working student|intern)\b.{0,40}\b(of|at|in|for)\b/.test(t) || /\b(are you|currently)\b.{0,30}\b(employee|staff member)\b/.test(t)) {
+      const hist = workHistory(profile);
+      if (hist.length) {
+        const named = hist.some((w) => w.name.length > 2 && (" " + t + " ").includes(" " + w.name + " "));
+        return named ? YES2(real) || null : NO2(real) || null;
+      }
+    }
+    // Applied to / interviewed with the company before: LazyApply has no
+    // record of it, the usual answer is No.
+    if (APPLIED_BEFORE_Q.test(t)) return NO2(real) || null;
+    // Accommodations / adjustments for the interview.
+    if (/\b(accommodations?|adjustments?)\b/.test(t) && /\b(need|require|like|request|want)\b/.test(t)) return NO2(real) || null;
+    // Willing to travel; working from the company's office some days.
+    if (/\b(willing(ness)? to travel|able to travel|travel to (customer|client)s?|travel (is|will be) required)\b/.test(t)) return YES2(real) || null;
+    if (/\b(work(ing)?|be) (in|at|from) (our|the) [a-z ]{0,30}office\b|\boffice\b.{0,40}\b(\d|one|two|three|four)\b.{0,8}\b(times?|days?)\b|\banchor days?\b|\b(100|fully) (in office|on ?site|office based)\b/.test(t)) return YES2(real) || null;
+    // Opt-ins about the user's own application and future roles.
+    if (OPTIN_Q.test(t)) return YES2(real) || null;
+    // Available on the dates / for the length the posting gives.
+    if (/\b(disponible|available)\b.{0,40}\b(date|duree|duration|period|dates)\b.{0,40}\b(annonce|posting|advert|listed|indicated|stated)\b/.test(t)) return YES2(real) || null;
+    // Read / understood / consent to checks.
+    if (ACK_Q.test(t) && !SENSITIVE.test(t) && !/\b(years?|experience|degree|certifi(ed|cations?)|licen[cs]e)\b/.test(t)) {
+      const strong = real.find((o) => ACK_STRONG.test(norm(o)) && !NOT_ACK.test(norm(o)));
+      return strong || YES2(real) || null;
+    }
+    return null;
+  }
+
+  function jobPlaceOnPage() {
+    try {
+      const el = document.querySelector('.job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
+      let place = el ? el.textContent : "";
+      if (!place) { const m = /\/job\/([^/]+)\//.exec(location.pathname); if (m) place = decodeURIComponent(m[1]).replace(/-+/g, " "); }
+      return placeWithCountry(place || "");
+    } catch (e) {
+      return "";
+    }
+  }
+
+  /**
+   * Fix the answers of a list of questions in place ({question, options, answer}).
+   * Only questions with options are touched; free-text answers stay as they are.
+   */
+  // Social-network boxes (Facebook, Twitter/X, Instagram, LinkedIn, GitHub):
+  // only that network's own link from the profile, else left empty. A website
+  // or "No" typed there fails the form ("Invalid Facebook URL").
+  const SOCIAL = [["facebook", /facebook\.com|fb\.com/i], ["twitter", /twitter\.com|(^|\/\/|\.)x\.com/i], ["instagram", /instagram\.com/i], ["linkedin", /linkedin\.com/i], ["github", /github\.com/i]];
+  function socialAnswer(q, profile) {
+    const el = q && q.element;
+    const id = el ? [el.id, el.getAttribute && el.getAttribute("name"), el.getAttribute && el.getAttribute("data-automation-id")].filter(Boolean).join(" ") : "";
+    const t = (id + " " + String((q && (q.question || q.label)) || "")).toLowerCase();
+    const net = SOCIAL.find(([n]) => (n === "twitter" ? /twitter|\bx (account|profile|handle)/ : new RegExp(n)).test(t));
+    if (!net) return null;
+    const a = String((q && q.answer) || "").trim();
+    if (net[1].test(a)) return null; // already that network's link
+    const rd = (profile && profile.resume_data) || {};
+    const all = Object.assign({}, rd.personalInformation || {}, rd.miscellaneous || {});
+    let link = "";
+    for (const v of Object.values(all)) for (const u of Array.isArray(v) ? v : [v]) if (!link && typeof u === "string" && /^https?:\/\//i.test(u.trim()) && net[1].test(u)) link = u.trim();
+    return link;
+  }
+  function fix(questions, profile) {
+    if (!Array.isArray(questions)) return questions;
+    const place = jobPlaceOnPage();
+    const dbg = (q, before, why) => {
+      try {
+        if (self.__lazyDbg && before !== q.answer) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(before == null ? null : String(before).slice(0, 80)) + " → " + JSON.stringify(q.answer == null ? null : String(q.answer).slice(0, 80)) + " (" + why + ")", { options: (q.options || []).slice(0, 15) });
+        else if (self.__lazyDbg && (q.answer == null || q.answer === "")) self.__lazyDbg.log("ai", "warn", 'No answer for "' + String(q.question || "").slice(0, 120) + '" (no option matched and the profile does not settle it)', { options: (q.options || []).slice(0, 15) });
+      } catch (e) {}
+    };
+    for (const q of questions) {
+      // Another extension's panel on the page (e.g. "ATS TAILOR": "Queue (9)"
+      // with one "Select all" box) is not a question of the application.
+      try {
+        const el = q && q.element;
+        const foreign = el && el.closest && el.closest('[id^="ua-"], [class*="ats-tailor" i], [id*="ats-tailor" i]');
+        const oneSelectAll = q && Array.isArray(q.options) && q.options.length === 1 && /^select all$/i.test(String(q.options[0] && (q.options[0].label || q.options[0].text || q.options[0])).trim());
+        if (foreign || (oneSelectAll && /^queue \(\d+\)$/i.test(String(q.question || "").trim()))) continue;
+      } catch (e) {}
+      const before = q && q.answer;
+      let why = "AI answer kept";
+      try {
+        if (q && !Array.isArray(q.options) && Array.isArray(q.optionsText)) q.options = q.optionsText;
+        if (q && (!Array.isArray(q.options) || !q.options.length) && q.type !== "resumeFileInput") {
+          const soc = socialAnswer(q, profile);
+          if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
+          // Free text: the user's own salary / notice / start date, the current employer.
+          const own = textAnswer(q.question || q.label, profile);
+          if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
+          continue;
+        }
+        if (!q || !Array.isArray(q.options) || !q.options.length) continue;
+        const ours = answerFor(q, profile, place);
+        const opts = q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o));
+        const nq = norm(q.question);
+        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || embargoAnswer(nq, profile, opts))) {
+          q.answer = ours; // the profile decides these, not the AI
+          why = "from your profile";
+          continue;
+        }
+        if (matches(opts, q.answer)) {
+          q.answer = opts.find((o) => norm(o) === norm(q.answer)) || q.answer;
+          why = "matched to the option's wording";
+          continue;
+        }
+        if (ours) {
+          q.answer = ours;
+          why = "AI answer matched no option; rule from profile / job";
+          continue;
+        }
+        // The AI's "Yes" / "No" / text, put into the option's exact wording.
+        const a = String(q.answer == null ? "" : q.answer);
+        const exact = a ? pick(opts, /^(yes|no)\b/i.test(a.trim()) ? a.trim().split(/\W/)[0] : a) : "";
+        if (exact) { q.answer = exact; why = "matched to the option's wording"; }
+      } catch (e) {
+      } finally {
+        if (q && Array.isArray(q.options) && q.options.length) dbg(q, before, why);
+      }
+    }
+    return questions;
+  }
+
+  /** One question asked on its own: returns the answer to use. */
+  function fixOne(q, answer, profile) {
+    const one = { question: q && q.question, options: q && q.options, answer };
+    fix([one], profile);
+    return one.answer;
+  }
+
+  // Questions where picking the first option when nothing matches could claim
+  // something untrue (work rights, sponsorship, clearance, veteran, disability...).
+  SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
+  const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
+
+  g.__lazyAnswers = { fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
+})(typeof self !== "undefined" ? self : globalThis);
