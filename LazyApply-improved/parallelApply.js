@@ -506,6 +506,11 @@
         try {
           const cur = await chrome.tabs.get(tabId);
           if (cur.url === url && !g.isUrlInAllowedPatterns(cur.url)) {
+            if (g.waitForSignin && (await g.waitForSignin(tabId, url))) {
+              const now = await chrome.tabs.get(tabId).catch(() => null);
+              if (now && String(now.url).split("#")[0] === url.split("#")[0] && run && run.workers[tabId] && run.workers[tabId].idx === idx && g.isUrlInAllowedPatterns(url)) g.processUrl(url, tabId);
+              return;
+            }
             await serial(async () => {
               if (!run || !run.workers[tabId] || run.workers[tabId].idx !== idx) return;
               await finishJob(tabId, {
@@ -629,6 +634,14 @@
   }
 
   g.LazyParallel = {
+    pauseAll: (p) => serial(() => setPaused(p)),
+    // What the dashboard's dialog shows (panelKeeper.js).
+    current: () => {
+      if (!run) return null;
+      const links = run.master.links || [];
+      const left = links.filter((l) => !l.status || l.status === "pending").length;
+      return { paused: !!run.master.isPaused, n: Math.max(1, links.length - left), total: links.length, title: "", company: "" };
+    },
     MIN_JOBS,
     mixed,
     laneOf,

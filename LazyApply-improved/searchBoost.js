@@ -24,7 +24,7 @@
   const CONCURRENCY = 40;
   // Sites with heavy board lists, loaded in their own small pool (see loadAll).
   const SLOW_KINDS = new Set(["lever"]);
-  const SLOW_CONCURRENCY = 6;
+  const SLOW_CONCURRENCY = 12;
   const DETAIL_LIMIT = 4000; // Greenhouse job pages fetched for skill matching
   const KW_TTL_MS = 7 * 24 * 3600 * 1000; // a job's description keywords do not change
   const MAX_RESULTS = 5000;
@@ -515,10 +515,16 @@
 
   const REMOTE_RE = /\b(remote|remotely|anywhere|worldwide|work from home|work from anywhere|wfh|distributed|home based|homebased|telecommute|telework|teleworker|remoteteleworker|virtual|home office|homeoffice|mobile office|mobiles arbeiten|fernarbeit|telearbeit|teletravail|teletrabajo|remoto|da remoto|smart working|thuiswerk|thuiswerken|zdalna|zdalnie)\b/;
 
+  const OTHER_PLACES = ["new york", "new south wales", "new england", "new london", "new britain", "new mexico", "new brunswick", "new hampshire", "new jersey", "east london"];
+  const FOREIGN = [["canada", CANADA_RE], ["canada", /\b(ontario|quebec|british columbia|alberta|nova scotia|manitoba|saskatchewan)\b/i], ["australia", /\b(australia|new south wales|nsw|queensland|tasmania)\b/i], ["new zealand", /\bnew zealand\b/i], ["south africa", /\bsouth africa\b/i], ["india", /\bindia\b/i], ["jamaica", /\bjamaica\b/i]];
+  // Is this one place clearly in a country that was not searched?
+  const elsewhere = (raw, loc) => (!loc.wantsUS && inUSA(raw)) || FOREIGN.some(([c, re]) => !loc.terms.includes(c) && re.test(raw));
   function locationMatches(jobLocations, isRemote, loc) {
     if (!loc) return true;
     const raws = jobLocations.map((x) => String(x || "")).filter((x) => x.trim());
-    const texts = raws.map(norm).filter(Boolean);
+    const asked = (p) => loc.terms.some((t) => (" " + t + " ").includes(" " + p + " "));
+    const mask = (t) => OTHER_PLACES.reduce((s, p) => (s.includes(" " + p + " ") && !asked(p) ? s.split(" " + p + " ").join(" " + p.replace(/ /g, "") + " ") : s), " " + t + " ").trim();
+    const texts = raws.map(norm).filter(Boolean).map(mask);
     const remoteish = !!isRemote || texts.some((t) => REMOTE_RE.test(t));
     // "Remote" chosen as the location: any job the board marks as remote or
     // whose location says so, wherever its company is based.
@@ -534,8 +540,17 @@
     const hit = (term) => padded.some((t) => t.includes(" " + term + " "));
     // "Dublin, CA" / "US-OH-Dublin" is not Dublin, Ireland: when the job is
     // in the US and the US was not searched, a shared city name is not enough.
-    const terms = jobInUS && !loc.wantsUS ? loc.terms.filter((t) => !SHARED_CITY_NAMES.has(t)) : loc.terms;
-    if (terms.some(hit)) return true;
+    // The same for Canada, Australia and others ("London, Ontario"). One text can
+    // name several places ("London; Sydney, Australia"): each on its own.
+    const narrow = loc.terms.filter((t) => !SHARED_CITY_NAMES.has(t));
+    if (jobInUS && !loc.wantsUS) {
+      if (narrow.some(hit)) return true;
+    } else {
+      for (const part of raws.flatMap((r) => r.split(/[;|]/))) {
+        const t = " " + mask(norm(part)) + " ";
+        if ((elsewhere(part, loc) ? narrow : loc.terms).some((x) => t.includes(" " + x + " "))) return true;
+      }
+    }
     // Remote jobs open to the searched country's region, or to everyone
     // ("Anywhere in the U.S." / "Anywhere in Belgium" is not everyone).
     if (remoteish) {
@@ -824,6 +839,7 @@
     if (at > now) await new Promise((r) => setTimeout(r, at - now));
   };
 
+  const gone = new Set(); // links that answered "no such board"
   async function getJson(url) {
     if (paused(url)) return null;
     await ghTurn(url);
@@ -833,6 +849,7 @@
     try {
       const r = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
       noteStatus(url, r.status, r.headers && r.headers.get && r.headers.get("retry-after"));
+      if (r.status === 404 || r.status === 410) gone.add(url);
       if (!r.ok) return null;
       return await r.json();
     } catch (e) {
@@ -961,6 +978,12 @@
     return Number.isFinite(t) ? t : null;
   };
 
+  // Lever's lists are big: only SLOW_CONCURRENCY of them load at once, whoever asks.
+  let leverBusy = 0;
+  const leverWait = [];
+  const leverTurn = () => (leverBusy < SLOW_CONCURRENCY ? (leverBusy++, Promise.resolve()) : new Promise((r) => leverWait.push(r)));
+  const leverDone = () => { const n = leverWait.shift(); if (n) n(); else leverBusy--; };
+  const boardUrl = (kind, t) => ({ greenhouse: `https://boards-api.greenhouse.io/v1/boards/${t}/jobs`, lever: `https://api.eu.lever.co/v0/postings/${t}?mode=json`, ashby: `https://api.ashbyhq.com/posting-api/job-board/${t}`, rippling: `https://ats.rippling.com/api/v2/board/${t}/jobs?page=0&pageSize=100` })[kind];
   const LOADERS = {
     async greenhouse(token) {
       const j = await getJson(`https://boards-api.greenhouse.io/v1/boards/${token}/jobs`);
@@ -986,7 +1009,16 @@
       });
     },
     async lever(token) {
-      const j = await getJson(`https://api.lever.co/v0/postings/${token}?mode=json`);
+      await leverTurn();
+      let j;
+      try {
+        const u = `https://api.lever.co/v0/postings/${token}?mode=json`;
+        j = await getJson(u);
+        // European companies are on Lever's EU servers.
+        if (!j && gone.has(u)) j = await getJson(u.replace("api.lever.co", "api.eu.lever.co"));
+      } finally {
+        leverDone();
+      }
       if (!Array.isArray(j)) return null;
       return j.map((x) => {
         const c = x.categories || {};
@@ -1154,6 +1186,7 @@
           wdNote(r.status);
           if (r.status === 429) continue; // wait for the shared pace, then try again
         } else noteStatus(url, r.status);
+        if (wd && /^(401|404|410|422)$/.test(String(r.status))) gone.add(url);
         if (!r.ok) return null;
         return await r.json();
       } catch (e) {
@@ -1182,12 +1215,17 @@
     if (!loc) return {};
     if (loc.remoteOnly || !loc.terms.length) return undefined; // "Remote": filter by text instead
     const key = `boostwd:facets:${tenant}/${site}`;
+    if (await cacheGet(key + ":gone", 24 * 3600 * 1000)) return null;
     let facets = await cacheGet(key, 24 * 3600 * 1000); // a site's office list rarely changes
     if (!facets) {
       const j = await postJson(`https://${wdHost}/wday/cxs/${tenant}/${site}/jobs`, {
         appliedFacets: {}, limit: 1, offset: 0, searchText: "",
       });
-      if (!j) return undefined;
+      if (!j) {
+        if (!gone.has(`https://${wdHost}/wday/cxs/${tenant}/${site}/jobs`)) return undefined;
+        await cacheSet(key + ":gone", []);
+        return null;
+      }
       facets = workdayFacets(j.facets).map((f) => ({
         p: f.facetParameter,
         d: f.descriptor || "",
@@ -1208,8 +1246,7 @@
     if (offices) {
       const ids = offices.v
         .filter(([, raw]) => {
-          const d = norm(raw);
-          return exact.some((t) => (" " + d + " ").includes(" " + t + " ")) || (loc.stateRes || []).some((re) => re.test(raw));
+          return locationMatches([raw], false, { ...loc, terms: exact, regions: [], remote: false, needRemote: false, euro: false, stateRes: [] }) || (loc.stateRes || []).some((re) => re.test(raw));
         })
         .map(([id]) => id);
       if (ids.length) return { locations: ids.slice(0, 200) };
@@ -1221,7 +1258,7 @@
   // a short date window): up to 1000, stopping at the end of the date window.
   const WORKDAY_RECENT_PAGES = 50;
 
-  async function searchWorkday(tenantSite, keywords, loc, deadline, win) {
+  async function searchWorkday(tenantSite, keywords, loc, deadline, win, onLate) {
     const [tenant, site, wdn] = tenantSite.split("/");
     const wdHost = `${tenant}.${/^wd\d{1,3}$/.test(wdn || "") ? wdn : "wd5"}.myworkdayjobs.com`;
     if (!tenant || !site) return [];
@@ -1304,7 +1341,8 @@
         const stale = await cacheGet(key, STALE_MAX_MS);
         if (stale) {
           list = stale;
-          refreshLater(key, () => fetchList(Date.now() + 60000));
+          const p = refreshLater(key, () => fetchList(Date.now() + 60000));
+          if (onLate) onLate(p);
         } else {
           // One download per company list, shared by every round: a list
           // still loading when this round ends keeps loading, and the next
@@ -1551,19 +1589,29 @@
   const REFRESH_CONCURRENCY = 24;
   const refreshQueue = [];
   let refreshing = 0;
+  // Resolves with what the refresh loaded (null: it failed).
   function refreshLater(key, run) {
-    if (inflight.has(key) || refreshQueue.some((q) => q[0] === key)) return;
-    refreshQueue.push([key, run]);
+    if (inflight.has(key)) return inflight.get(key);
+    const queued = refreshQueue.find((q) => q[0] === key);
+    if (queued) return queued[2];
+    let done;
+    const p = new Promise((r) => (done = r));
+    refreshQueue.push([key, run, p, done]);
     pumpRefresh();
+    return p;
   }
   function pumpRefresh() {
     while (refreshing < REFRESH_CONCURRENCY && refreshQueue.length) {
-      const [key, run] = refreshQueue.shift();
-      if (inflight.has(key)) continue;
+      const [key, run, , done] = refreshQueue.shift();
+      if (inflight.has(key)) {
+        inflight.get(key).then(done, () => done(null));
+        continue;
+      }
       refreshing++;
       const p = run().catch(() => null);
       inflight.set(key, p);
       p.finally(() => {
+        p.then(done);
         inflight.delete(key);
         refreshing--;
         pumpRefresh();
@@ -1575,14 +1623,19 @@
   // freshMs: for minute / hour searches, a saved copy older than this cannot
   // hold the newest jobs, so the board is fetched again now (the old copy is
   // used only if the fetch does not answer within a few seconds).
+  // Fetches a board now and saves it. null: it could not be read.
+  async function fetchBoard(kind, token) {
+    let jobs = await LOADERS[kind](token);
+    if (!jobs && gone.has(boardUrl(kind, token))) jobs = []; // no such board: not asked again for a while
+    if (jobs) await cacheSet(`boost:${kind}:${token}`, jobs);
+    return jobs;
+  }
   async function loadBoard(kind, token, freshMs, deadline) {
     const key = `boost:${kind}:${token}`;
     const cached = await cacheGet(key, freshMs || CACHE_TTL_MS);
     if (cached) return cached;
     const fetchFresh = async () => {
-      const jobs = await LOADERS[kind](token);
-      if (jobs) await cacheSet(key, jobs);
-      return jobs || [];
+      return (await fetchBoard(kind, token)) || [];
     };
     if (freshMs) {
       const old = await cacheGet(key, STALE_MAX_MS);
@@ -1730,7 +1783,7 @@
   const DB_FILE_TTL = 12 * 3600 * 1000;
   const DB_DEFAULT_DAYS = 15; // AIHawk's own default; "any time" searches look this far back
   const DB_MAX_FILES = 40; // about 90 MB at most, read once per build
-  const DB_AT_ONCE = 4;
+  const DB_AT_ONCE = 2; // each file is decoded in one go: more at once holds up the answers
   const DB_COLUMNS = ["url", "title", "company", "location", "country", "posted_at"];
   let dbManifest = null;
   let dbManifestAt = 0;
@@ -2031,252 +2084,310 @@
    * @param {string[]} [q.excludeUrls]  links the dashboard already has
    * @param {number}   [q.limit]
    */
-  async function searchJobs(q) {
+  // One running search. Every job site is read once, side by side; each job
+  // that fits is ready to hand over the moment its site has answered:
+  //  1. saved copies of the job boards (no network), all of them first;
+  //  2. boards with no copy, and newer copies of the saved ones, per site, so
+  //     a slow site never holds up another;
+  //  3. Workday, iCIMS, Workable and the job database, at the same time.
+  // searchJobs() with q.stream takes what is new since the last call.
+  const SEARCH_MS = 240000; // a search reads the sites for at most this long
+  const ABANDON_MS = 30000; // nobody asked for its jobs: it stops
+  const SITE_AT_ONCE = { greenhouse: 40, ashby: 40, lever: SLOW_CONCURRENCY, rippling: 4 };
+  function openSearch(q) {
     const started = Date.now();
-    // q.budgetMs lets the dashboard ask for a quick first answer: boards not
-    // loaded by then keep loading into the cache for the next call.
-    const budget = Number(q.budgetMs) > 0 ? Math.max(3000, Math.min(TOTAL_BUDGET_MS, Number(q.budgetMs))) : TOTAL_BUDGET_MS;
-    const deadline = started + budget;
+    const deadline = started + (Number(q.maxMs) || SEARCH_MS);
     // Every comma / semicolon / "|" / new-line separated keyword is its own
     // search term, with no limit on how many: "Python, SQL, Data".
-    const keywords = [...new Set(
-      (Array.isArray(q.titles) ? q.titles : [q.titles])
-        .flatMap((t) => String(t || "").split(/[,;|\n]+/))
-        .map((t) => t.replace(/\s+/g, " ").trim())
-        .filter(Boolean)
-    )];
-    const titles = keywords.map(compileTitle).filter((m) => m.core.length || m.wantsRole);
-    if (!titles.length) return { jobs: [], matched: 0, scanned: 0, boards: 0, ms: 0 };
+    const titles = splitKeywords(q.titles || []).map((t) => compileTitle(t)).filter((m) => m.core.length || m.wantsRole);
     const loc = compileLocation(q.locations);
     const flt = compileFilters(q.filters);
     const remoteWanted = !!(flt && flt.workType === "remote" && loc);
-    // Minute / hour windows are searched over the past day, then narrowed
-    // back below (widened step by step only if the chosen window is empty).
+    // Minute / hour windows read further back, to widen only if nothing is found.
     const asked = windowMs(q.timeFilter);
     const subDay = !!(asked && asked < DAY);
-    const win = subDay ? WIDEN_STEPS[WIDEN_STEPS.length - 1] : asked; // room to widen; narrowed below
-    // How old a saved board list may be: a third of a minute window (at least
-    // 2 minutes), 10 minutes for hour windows, the usual 30 otherwise.
-    const fresh = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000) : 0;
-    const now = Date.now();
+    const win = subDay ? WIDEN_STEPS[WIDEN_STEPS.length - 1] : asked;
+    const maxAge = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000) : CACHE_TTL_MS;
     const exclude = new Set((q.companiesToExclude || []).map(norm).filter(Boolean));
-    const known = new Set((q.excludeUrls || []).map((u) => String(u).split("?")[0] + "?" + (String(u).split("?")[1] || "")));
+    const known = new Set((q.excludeUrls || []).map(jobKey));
     const limit = Math.max(1, Math.min(MAX_RESULTS, Number(q.limit) || 100));
+    const tix = buildTitleIndex(titles);
+    const st = { read: 0, unread: 0, boards: 0, done: !titles.length, stopped: false, touched: started, firstAt: 0, timing: {} };
+    const ready = []; // found, not handed over
+    const seen = new Set();
+    const perCompany = new Map();
+    let total = 0; // found in the date window searched
+    let handed = 0;
+    let used = asked;
+    const waiters = new Set();
+    const wake = () => { for (const w of [...waiters]) w(); };
+    const over = () => st.stopped || Date.now() > deadline || (Date.now() - st.touched > ABANDON_MS && (st.stopped = true));
 
-    const learnedNow = await getLearned();
-    // Sites unticked under "Job sites to search" are not searched at all.
-    const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
-    // Workday dates are whole days only, so they cannot be placed inside an
-    // hour / minute window: skip it there.
-    const allWorkdaySites = off.has("workday") ? [] : [...new Set([...(BASE_BOARDS.workday || []), ...(learnedNow.workday || [])])];
-    const workdaySites = allWorkdaySites;
-    const workdayJobs = [];
-    const workdayRun = runPool(workdaySites, WORKDAY_CONCURRENCY, deadline, async (ts) => {
-      for (const j of await searchWorkday(ts, titles.map((m) => m.raw), loc, deadline, win)) workdayJobs.push(j);
-    });
-    const srCompanies = SR_ENABLED && !off.has("smartrecruiters")
-      ? [...new Set([...(BASE_BOARDS.smartrecruiters || []), ...(learnedNow.smartrecruiters || [])])]
-      : [];
-    const srJobs = [];
-    const icTenants = off.has("icims") ? [] : [...new Set([...ICIMS_SEED, ...(BASE_BOARDS.icims || []), ...(learnedNow.icims || [])])];
-    const icJobs = [];
-    const icRun = runPool(icTenants, 6, deadline, async (t) => {
-      for (const j of await searchIcims(t, titles.map((m) => m.raw), deadline, win)) icJobs.push(j);
-    });
-    const srRun = runPool(srCompanies, 10, deadline, async (c) => {
-      for (const j of await searchSmartRecruiters(c, loc, deadline, win)) srJobs.push(j);
-    });
-    const wkJobs = [];
-    const wkPlace = workablePlace(q.locations);
-    const wkRun = WORKABLE_ENABLED && !off.has("workable")
-      ? runPool(titles.map((m) => m.raw).slice(0, WORKABLE_KEYWORDS), 6, deadline, async (kw) => {
-          for (const j of await searchWorkable(kw, wkPlace, !!(loc && loc.remoteOnly), deadline, win)) wkJobs.push(j);
-        })
-      : Promise.resolve(true);
-    // Cheap filters first (applied while boards load, so only these are kept).
     const cheap = (j) =>
-        j.url &&
-        j.title &&
-        !known.has(j.url) &&
-        !(exclude.size && exclude.has(norm(j.company))) &&
-        // Day-only dates (Workday): "today" / "yesterday" / "N days ago",
-        // judged by the day count so a cached copy gives the same answer.
-        !(win && (j.dayPrecision && j.ageDays != null ? j.ageDays * DAY > win : !j.posted || now - j.posted > win)) &&
-        (j.locFiltered ||
-          locationMatches(j.pathPlace ? j.locations.concat(j.pathPlace) : j.locations, j.remote, loc) ||
-          (remoteWanted && j.remote && remoteOpenTo(j))) &&
-        filtersAllow(j, flt);
-    // The same checks against another date window (an hour search widened past a day).
-    const cheapFor = (j, w) =>
       j.url &&
       j.title &&
-      !known.has(j.url) &&
+      !known.has(jobKey(j.url)) &&
       !(exclude.size && exclude.has(norm(j.company))) &&
-      !(j.dayPrecision && j.ageDays != null ? j.ageDays * DAY > w : !j.posted || now - j.posted > w) &&
-      (j.locFiltered ||
+      // Day-only dates (Workday): judged by the day count, so a saved copy gives the same answer.
+      !(win && (j.dayPrecision && j.ageDays != null ? j.ageDays * DAY > win : !j.posted || Date.now() - j.posted > win)) &&
+      filtersAllow(j, flt) &&
+      ((j.locFiltered && !(loc && j.locations.length === 1 && elsewhere(j.locations[0], loc))) ||
         locationMatches(j.pathPlace ? j.locations.concat(j.pathPlace) : j.locations, j.remote, loc) ||
-        (remoteWanted && j.remote && remoteOpenTo(j))) &&
-      filtersAllow(j, flt);
-    // AIHawk's job database: matched by title first (cheapest test on millions
-    // of rows), then by the same checks as every other site.
-    const dbTix = buildTitleIndex(titles);
-    const dbTitleOk = (j) => {
-      for (const m of candidateTitles(dbTix, j)) if (matchScore(j, m)) return true;
-      return false;
-    };
-    const dbLive = { jobs: [], files: 0 };
-    let read = 0; // postings read before any filter
-    const dbRun = off.has("aihawkdb")
-      ? Promise.resolve({ jobs: [], files: 0, complete: true })
-      : searchDb(win, deadline, off, (j) => (read++, dbTitleOk(j) && cheap(j)), dbLive).catch(() => ({ jobs: [], files: 0, complete: false }));
-    const timing = { boardsMs: 0, workdayMs: 0 };
-    const tStart = Date.now();
-    const [{ jobs: boardJobs, boards, complete }, wdComplete, srComplete] = await Promise.all([
-      loadAll(deadline, (j) => (read++, cheap(j)), fresh, off).then((r) => ((timing.boardsMs = Date.now() - tStart), r)),
-      workdayRun.then((r) => ((timing.workdayMs = Date.now() - tStart), r)),
-      srRun,
-    ]);
-    // Workable never holds the search up: whatever it has by now is used, the
-    // rest keeps loading into the cache for the next page of results.
-    // Workable gets until the search's own deadline (it used to get 300 ms after
-    // the other sites, so most of its jobs only showed on a later search).
-    await Promise.race([wkRun, new Promise((r) => setTimeout(r, Math.max(300, deadline - Date.now())))]);
-    timing.boardsComplete = complete;
-    timing.workdayComplete = wdComplete;
-    timing.workable = wkJobs.length;
-    // iCIMS gets the rest of the search time, like Workable.
-    await Promise.race([icRun, new Promise((r) => setTimeout(r, Math.max(300, deadline - Date.now())))]);
-    timing.icims = icJobs.length;
-    // The database gets the rest of the search time too; its files keep loading after.
-    const db = await Promise.race([dbRun, new Promise((r) => setTimeout(() => r(null), Math.max(300, deadline - Date.now())))]);
-    const dbJobs = (db ? db.jobs : dbLive.jobs).slice();
-    // Unfinished while any source is: the page asks again and gets the rest.
-    // (The database and iCIMS were left out, so a search could end without them.)
-    const icDone = await Promise.race([icRun, Promise.resolve(false)]);
-    const partial = !(complete && wdComplete && srComplete && icDone && (off.has("aihawkdb") || (db && (db.complete || !db.files))));
-    timing.aihawkDb = db ? dbJobs.length + " from " + db.files + " files" + (db.complete ? "" : " (more loading)") : "still loading";
-    // Live board copies come first, so a posting found both ways keeps its live details.
-    const all = boardJobs.concat(workdayJobs.slice(), srJobs.slice(), wkJobs.slice(), icJobs.slice(), dbJobs);
-    const pool = boardJobs.concat(workdayJobs.slice().filter(cheap), srJobs.slice().filter(cheap), wkJobs.slice().filter(cheap), icJobs.slice().filter(cheap), dbJobs);
-
-    // Greenhouse lists carry no description; fetch the job page for jobs that
-    // could match on skills alone (e.g. "Backend Engineer" for "Python").
-    const tix = buildTitleIndex(titles);
-    const needDetails = pool.filter((j) => {
-      if (j.kw !== null) return false;
-      const cands = candidateTitles(tix, j);
-      for (const m of cands) if (matchScore(j, m)) return false;
-      // A skills-only match needs a technical title; check those few against all titles.
-      if (![...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w))) return false;
-      return titles.some((m) => couldMatchWithDetails(j, m));
-    });
-    needDetails.sort((a, b) => (b.posted || 0) - (a.posted || 0));
-    timing.details = Math.min(needDetails.length, DETAIL_LIMIT) + "/" + needDetails.length;
-    await runPool(needDetails.slice(0, DETAIL_LIMIT), CONCURRENCY, Math.max(Date.now() + 2000, deadline + Math.min(8000, budget / 3)), async (j) => {
-      j.kw = await greenhouseSkills(j);
-    });
-
-    const picked = [];
-    const seen = new Set();
-    for (const j of pool) {
+        (remoteWanted && j.remote && remoteOpenTo(j)));
+    const scoreOf = (j) => {
       let best = 0;
       for (const m of candidateTitles(tix, j)) best = Math.max(best, matchScore(j, m));
-      if (!best) continue;
-      const key = norm(j.company) + "|" + norm(j.title) + "|" + norm(j.locations[0] || "");
-      const id = jobKey(j.url);
-      if (seen.has(key) || seen.has(id)) continue;
-      seen.add(key);
-      seen.add(id);
-      picked.push({ j, best: best + applyBonus(j, now) });
-    }
-
-    if (asked && asked <= DAY) picked.sort((a, b) => (b.j.posted || 0) - (a.j.posted || 0) || b.best - a.best);
-    else picked.sort((a, b) => b.best - a.best || (b.j.posted || 0) - (a.j.posted || 0));
-    // Spread the list across companies: a few roles per company first, the
-    // rest after, so one big employer does not fill the whole target.
-    const perCompany = new Map();
-    const first = [];
-    const later = [];
-    for (const p of picked) {
-      const c = norm(p.j.company);
-      const n = (perCompany.get(c) || 0) + 1;
-      perCompany.set(c, n);
-      (n <= MAX_PER_COMPANY ? first : later).push(p);
-    }
-    picked.length = 0;
-    picked.push(...first, ...later);
-
-    // Minute / hour windows: keep the chosen window when it has jobs;
-    // otherwise widen one step at a time so the newest jobs still show.
-    let used = asked;
-    let final = picked;
-    if (subDay) {
-      // Only jobs posted inside the chosen window. When it holds fewer than
-      // MIN_IN_WINDOW, widen one step at a time (the page says so).
-      const steps = [asked, ...WIDEN_STEPS.filter((s) => s > asked)];
-      // Under an hour, a job dated only by its last edit (Greenhouse without a
-      // first-published time) is not counted as new.
-      const inside = (p, s) => !p.j.dayPrecision && p.j.posted && now - p.j.posted <= s && !(s < HOUR && p.j.editedOnly);
-      used = steps[steps.length - 1];
-      for (const s of steps) {
-        if (picked.filter((p) => inside(p, s)).length >= minInWindow(asked, limit)) {
-          used = s;
-          break;
-        }
-      }
-      // Widened to the whole day: Workday's "posted today" jobs now count.
-      if (used >= DAY && !workdaySites.length && Date.now() < deadline) {
-        const extra = [];
-        await runPool(allWorkdaySites, WORKDAY_CONCURRENCY, deadline, async (ts) => {
-          for (const j of await searchWorkday(ts, titles.map((m) => m.raw), loc, deadline, used)) if (cheapFor(j, used)) extra.push(j);
-        });
-        for (const j of extra) {
-          let best = 0;
-          for (const m of candidateTitles(tix, j)) best = Math.max(best, matchScore(j, m));
-          if (!best) continue;
-          const key = norm(j.company) + "|" + norm(j.title) + "|" + norm(j.locations[0] || "");
-          if (seen.has(key) || seen.has(j.url)) continue;
-          seen.add(key);
-          seen.add(j.url);
-          picked.push({ j, best: best + applyBonus(j, now) });
-        }
-      }
-      // Newest first. "Posted today" jobs (Workday gives only the day) can
-      // only be placed once the window is the whole day.
-      final = picked
-        // Day-only dates (Workday): "today" fits a 1-day window, "yesterday" a 2-day one, and so on.
-        // Under a day, Workday's "posted today" jobs are kept too, after the exactly-timed ones.
-        .filter((p) => inside(p, used) || (p.j.dayPrecision && (p.j.ageDays || 0) <= Math.max(0, Math.floor(used / DAY) - 1)))
-        .sort((a, b) => (a.j.dayPrecision ? 1 : 0) - (b.j.dayPrecision ? 1 : 0) || (b.j.posted || 0) - (a.j.posted || 0));
-    }
-    // Every job site gets its share of the list (one from each in turn, each
-    // site's own order kept), so a target smaller than the matches never cuts
-    // a whole site, such as Workday, out of the results.
-    final = fairByPlatform(final, (p) => p.j.platform);
-    const placeLabel = loc ? String((q.locations || []).find((l) => String(l || "").trim()) || "").trim() : "";
-    const jobs = final.slice(0, limit).map((p, i) =>
-      toDashboardJob(
-        p.j,
-        i + 1,
-        loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "",
-        skillNote(p.j, titles)
-      )
-    );
-    return {
-      jobs,
-      matched: final.length,
-      scanned: all.length,
-      read: read + workdayJobs.length + srJobs.length + wkJobs.length + icJobs.length,
-      boards: boards + workdaySites.length + srCompanies.length,
-      ms: Date.now() - started,
-      partial,
-      timing,
-      window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
+      return best;
     };
+    const keep = (j, best) => {
+      const key = norm(j.company) + "|" + norm(j.title) + "|" + norm(j.locations[0] || j.pathPlace || "");
+      const id = jobKey(j.url);
+      if (seen.has(id) || seen.has(key)) return;
+      seen.add(id);
+      seen.add(key);
+      total++;
+      ready.push({ j, best: best + applyBonus(j, Date.now()) });
+      if (!st.firstAt) st.firstAt = Date.now() - started;
+      wake();
+    };
+    // Greenhouse lists carry no description: a technical job that could match
+    // a searched skill has its page read, a few at a time.
+    const details = [];
+    const detailSeen = new Set();
+    let detailBusy = 0;
+    const open = new Set(); // work still running
+    const track = (p) => {
+      const q2 = Promise.resolve(p).catch(() => {});
+      open.add(q2);
+      q2.finally(() => open.delete(q2));
+      return q2;
+    };
+    const pumpDetails = () => {
+      while (detailBusy < 16 && details.length && !over()) {
+        const j = details.shift();
+        detailBusy++;
+        track(greenhouseSkills(j).then((kw) => {
+          j.kw = kw;
+          const b = scoreOf(j);
+          if (b) keep(j, b);
+        })).finally(() => { detailBusy--; pumpDetails(); });
+      }
+    };
+    const skillTitles = titles.filter((m) => m.core.length === 1 && SKILLS.has(m.core[0]));
+    const accept = async (list) => {
+      let n = 0;
+      for (const j of list || []) {
+        st.read++;
+        if (++n % 3000 === 0) await nap(0); // let answers through
+        // Title first: the quickest test, and it drops the most.
+        const best = scoreOf(j);
+        if (!best && !(skillTitles.length && j.kw === null && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w)) && skillTitles.some((m) => couldMatchWithDetails(j, m)))) continue;
+        if (!cheap(j)) continue;
+        if (best) keep(j, best);
+        else {
+          const id = jobKey(j.url);
+          if (detailSeen.has(id) || detailSeen.size >= DETAIL_LIMIT) continue;
+          detailSeen.add(id);
+          details.push(j);
+        }
+      }
+      pumpDetails();
+    };
+    const each = async (items, size, fn) => {
+      let i = 0;
+      await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+        while (i < items.length && !over()) {
+          const x = items[i++];
+          try { await fn(x); } catch (e) {}
+        }
+      }));
+      return Math.max(0, items.length - i);
+    };
+    // A newer copy of something already answered from a saved copy.
+    const later = (p) => track(Promise.resolve(p).then((list) => (Array.isArray(list) ? accept(list) : null)));
+
+    const work = async () => {
+      const learned = await getLearned();
+      const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
+      const raw = titles.map((m) => m.raw);
+      const mark = (name) => { st.timing[name] = Date.now() - started; };
+
+      // Company boards (Greenhouse, Ashby, Lever, Rippling).
+      const tokensOf = (k) => [...new Set([...(BASE_BOARDS[k] || []), ...(learned[k] || [])])];
+      for (const kind of Object.keys(LOADERS)) {
+        if (off.has(kind)) continue;
+        const tokens = tokensOf(kind);
+        st.boards += tokens.length;
+        track((async () => {
+          const fetchNow = [];
+          await each(tokens, 60, async (t) => {
+            const key = `boost:${kind}:${t}`;
+            const fresh = await cacheGet(key, maxAge);
+            if (fresh) return accept(fresh);
+            const old = await cacheGet(key, STALE_MAX_MS);
+            if (old) await accept(old);
+            fetchNow.push(t);
+          });
+          mark(kind + "Saved");
+          const again = [];
+          const one = (retry) => async (t) => {
+            const key = `boost:${kind}:${t}`;
+            let p = inflight.get(key);
+            if (!p) {
+              p = fetchBoard(kind, t).catch(() => null);
+              inflight.set(key, p);
+              p.finally(() => inflight.delete(key));
+            }
+            const list = await p;
+            // Another search's shared read gives [] when it failed: the saved copy tells.
+            if (list && (list.length || (await cacheGet(key, maxAge)))) return accept(list);
+            if (retry) again.push(t);
+            else st.unread++;
+          };
+          st.unread += await each(fetchNow, SITE_AT_ONCE[kind] || 8, one(true));
+          // Refused or failed: once more, after the pause the site asked for.
+          if (again.length && !over()) {
+            const until = pausedUntil[siteOf(boardUrl(kind, again[0]))] || 0;
+            const pause = until - Date.now();
+            if (pause > 0) await nap(Math.min(pause + 250, Math.max(0, deadline - Date.now()), 60000));
+            st.unread += await each(again, Math.min(12, SITE_AT_ONCE[kind] || 8), one(false));
+          }
+          mark(kind);
+        })());
+      }
+
+      if (!off.has("workday")) {
+        const sites = tokensOf("workday");
+        st.boards += sites.length;
+        track(each(sites, WORKDAY_CONCURRENCY, async (ts) => accept(await searchWorkday(ts, raw, loc, deadline, win, later)))
+          .then((n) => { st.unread += n; mark("workday"); }));
+      }
+      if (!off.has("icims")) {
+        const tenants = [...new Set([...ICIMS_SEED, ...(BASE_BOARDS.icims || []), ...(learned.icims || [])])];
+        st.boards += tenants.length;
+        track(each(tenants, 6, async (t) => accept(await searchIcims(t, raw, deadline, win))).then(() => mark("icims")));
+      }
+      if (WORKABLE_ENABLED && !off.has("workable")) {
+        const place = workablePlace(q.locations);
+        track(each(raw.slice(0, WORKABLE_KEYWORDS), 6, async (kw) => accept(await searchWorkable(kw, place, !!(loc && loc.remoteOnly), deadline, win))).then(() => mark("workable")));
+      }
+      // The job database: big files, read after the first answers are out.
+      if (!off.has("aihawkdb") && root.LazyParquet) {
+        track((async () => {
+          await nap(1500);
+          if (over()) return;
+          await searchDb(win, deadline, off, (j) => {
+            if (over()) return false;
+            st.read++;
+            const b = scoreOf(j);
+            if (b && cheap(j)) keep(j, b);
+            return false;
+          });
+          mark("database");
+        })());
+      }
+      // Until nothing is running (late work can start more).
+      while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
+      while (details.length && !over()) await nap(100);
+      if (Date.now() > deadline) st.unread += open.size;
+    };
+    if (!st.done) work().catch(() => {}).then(() => { st.done = true; st.ms = Date.now() - started; wake(); });
+
+    const inside = (p, w) => !p.j.dayPrecision && p.j.posted && Date.now() - p.j.posted <= w && !(w < HOUR && p.j.editedOnly);
+    const dayInside = (p, w) => p.j.dayPrecision && (p.j.ageDays || 0) <= Math.max(0, Math.floor(w / DAY) - 1);
+    /** Jobs found since the last call; waits up to waitMs for some. */
+    st.take = async (waitMs) => {
+      st.touched = Date.now();
+      const until = Date.now() + (Number(waitMs) || 0);
+      const some = () => (subDay && !st.done ? ready.some((p) => inside(p, asked)) : ready.length > 0);
+      while (!st.done && !some() && Date.now() < until) {
+        await new Promise((r) => {
+          const w = () => { clearTimeout(t); waiters.delete(w); r(); };
+          const t = setTimeout(w, Math.max(5, until - Date.now()));
+          waiters.add(w);
+        });
+      }
+      // The sites answer together: a moment more brings a fuller, fairer first list.
+      if (!st.done && some()) await nap(Math.min(250, Math.max(0, until - Date.now())));
+      st.touched = Date.now();
+      let batch = ready;
+      if (subDay) {
+        // Only the window chosen, until every site has been read: then, if it
+        // holds too few jobs, one step wider at a time (the page says so).
+        if (st.done && st.taken == null) {
+          const have = (w) => handed + ready.filter((p) => inside(p, w)).length;
+          used = [asked, ...WIDEN_STEPS.filter((w) => w > asked)].find((w) => have(w) >= minInWindow(asked, limit)) || WIDEN_STEPS[WIDEN_STEPS.length - 1];
+          st.taken = used;
+        }
+        batch = ready.filter((p) => inside(p, used) || (st.done && dayInside(p, used)));
+      }
+      const picked = new Set(batch);
+      const rest = ready.filter((p) => !picked.has(p));
+      ready.length = 0;
+      ready.push(...rest);
+      if (asked && asked <= DAY) batch = [...picked].sort((a, b) => (a.j.dayPrecision ? 1 : 0) - (b.j.dayPrecision ? 1 : 0) || (b.j.posted || 0) - (a.j.posted || 0) || b.best - a.best);
+      else batch = [...picked].sort((a, b) => b.best - a.best || (b.j.posted || 0) - (a.j.posted || 0));
+      // A few roles per company first, the rest after.
+      const first = [];
+      const more = [];
+      for (const p of batch) {
+        const c = norm(p.j.company);
+        const n = (perCompany.get(c) || 0) + 1;
+        perCompany.set(c, n);
+        (n <= MAX_PER_COMPANY ? first : more).push(p);
+      }
+      // Every job site gets its share of the list.
+      const list = fairByPlatform(first.concat(more), (p) => p.j.platform).slice(0, Math.max(0, limit - handed));
+      const placeLabel = loc ? String((q.locations || []).find((l) => String(l || "").trim()) || "").trim() : "";
+      const jobs = list.map((p, i) =>
+        toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", skillNote(p.j, titles))
+      );
+      handed += jobs.length;
+      return {
+        jobs,
+        matched: total,
+        scanned: st.read,
+        read: st.read,
+        unread: st.done ? st.unread : 0,
+        boards: st.boards,
+        ms: Date.now() - started,
+        partial: !st.done && handed < limit,
+        timing: { ...st.timing, first: st.firstAt },
+        window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
+      };
+    };
+    st.stop = () => { st.stopped = true; };
+    st.end = () => { st.stopped = true; st.done = true; st.ended = true; wake(); };
+    return st;
+  }
+
+  const streams = new Map(); // search id -> running search
+  async function searchJobs(q) {
+    if (q.stream) {
+      let st = streams.get(q.stream);
+      if (!st || (st.stopped && !st.done && !st.ended)) {
+        // A new search replaces the ones nobody is reading any more.
+        for (const [k, x] of streams) if (x.done || Date.now() - x.touched > ABANDON_MS) { x.stop(); streams.delete(k); }
+        st = openSearch(q);
+        streams.set(q.stream, st);
+        if (streams.size > 5) { const k = streams.keys().next().value; streams.get(k).stop(); streams.delete(k); }
+      }
+      return st.take(Math.max(0, Math.min(20000, Number(q.waitMs) || 0)));
+    }
+    // Everything at once (tests): waits for the sites, or the time given.
+    const budget = Math.max(1000, Number(q.budgetMs) || TOTAL_BUDGET_MS);
+    const st = openSearch({ ...q, maxMs: budget });
+    const until = Date.now() + budget + 500;
+    while (!st.done && Date.now() < until) { st.touched = Date.now(); await nap(50); }
+    const r = await st.take(0);
+    st.stop();
+    return r;
   }
 
   const api = {
     searchJobs,
+    endAll: () => { for (const st of streams.values()) st.end(); refreshQueue.splice(0).forEach((x) => x[3](null)); },
+    openSearch,
     filterTitles,
     filterJobs,
     learnFromUrls,

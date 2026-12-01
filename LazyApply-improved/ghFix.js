@@ -59,7 +59,9 @@
   }
   function options(input) {
     const id = input.getAttribute("aria-controls") || (input.id ? "react-select-" + input.id + "-listbox" : "");
-    const list = (id && document.getElementById(id)) || document.querySelector('[id^="react-select-"][id$="-listbox"]');
+    const own = id && document.getElementById(id);
+    // Another question's open list is not this one's.
+    const list = own || (input.id && document.querySelector('[id^="react-select-"][id$="-listbox"]') && Array.from(document.querySelectorAll('[id^="react-select-"][id$="-listbox"]')).every((l) => document.getElementById(l.id.slice(13, -8))) ? null : document.querySelector('[id^="react-select-"][id$="-listbox"]'));
     return list ? Array.from(list.querySelectorAll('[role="option"], [class*="select__option"]')) : [];
   }
   async function waitOptions(input, ms) {
@@ -115,8 +117,17 @@
   async function fixCountry(input, country) {
     if (picked(input) || !country) return true;
     typeInto(input, country);
-    const opts = await waitOptions(input, 3000);
+    let opts = await waitOptions(input, 3000);
     const n = norm(country);
+    if (!opts.length) {
+      // Typing did not open the list (a page not in front): open it, whole.
+      typeInto(input, "");
+      const b = boxOf(input);
+      if (b) b.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, view: window }));
+      opts = await waitOptions(input, 600);
+      if (!opts.length) input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
+      if (!opts.length) opts = await waitOptions(input, 3000);
+    }
     const best = opts.find((o) => norm(o.textContent) === n) || opts.find((o) => norm(o.textContent).startsWith(n + " ")) || opts.find((o) => norm(o.textContent).startsWith(n));
     if (!best) { log("warn", 'no Country option for "' + country + '"'); return false; }
     const text = best.textContent.trim();

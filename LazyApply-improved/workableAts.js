@@ -464,7 +464,7 @@
     for (const el of form.querySelectorAll('[aria-invalid="true"]')) out.push(labelText(el));
     for (const e of form.querySelectorAll('[data-ui="error"], [role="alert"], [class*="error" i]')) {
       const t = clean(e.textContent);
-      if (t && t.length < 160 && visible(e)) {
+      if (t && t.length < 160 && /\p{L}{3}/u.test(t) && visible(e)) {
         const box = e.closest("[data-ui]");
         const l = box && box.querySelector("label, legend");
         out.push(((l && clean(l.textContent)) || "") + (l ? ": " : "") + t);

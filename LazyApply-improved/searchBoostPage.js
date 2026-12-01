@@ -20,19 +20,19 @@
   const rawFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
   // Time budget (ms) of each search round: first jobs in ~10 s, then further
   // rounds while job boards are still loading (a cold start needs several).
-  const BOOST_ROUNDS = [9000, 15000, 20000]; // later rounds: 20 s each, so new jobs arrive often
+  const BOOST_ROUNDS = [3000, 6000]; // longest wait for new jobs; they are handed over as soon as found
   // No time limit: rounds continue while job sites are still loading and
   // still giving new jobs. They end after this many rounds in a row with
   // nothing new (the sites have nothing more), or once the target is reached.
-  const STALE_ROUNDS_TO_STOP = 5;
+  const STALE_ROUNDS_TO_STOP = 60;
   // A round the extension did not answer (it was starting, reloading or busy),
   // or in which no job site could be read, is asked again this many times.
   const LOST_ROUNDS_TO_STOP = 4;
   // LazyApply's own server can take 25-40 s per batch. Once the extension has
   // jobs ready, the batch is answered with those after this grace period and
   // the server's jobs follow in the next batch.
-  const EARLY_GRACE_MS = 1500;
-  const SERVER_WAIT_MS = 4000; // longest wait for LazyApply's server once the extension is done
+  const EARLY_GRACE_MS = 50;
+  const SERVER_WAIT_MS = 2500; // longest wait for LazyApply's server once the extension is done
   const TAG = "lazyapply-search-boost";
   // Debugger (debugHook.js forwards these to the run log).
   const dbg = (lvl, msg, data) => { try { window.postMessage({ __lazyDbg: 1, cat: "search", lvl, msg, data }, location.origin); } catch (e) {} };
@@ -269,9 +269,10 @@
       // Progressive search: a quick first round, then longer rounds while
       // boards are still loading (each round reuses everything cached by the
       // one before, so later rounds add jobs without redoing work).
+      const streamId = TAG + ":" + sid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2, 8);
       const run = (round) => {
         const budget = BOOST_ROUNDS[Math.min(round, BOOST_ROUNDS.length - 1)];
-        s.running = askExtension("search", { ...query, budgetMs: budget }, budget + 20000).then((r) => {
+        s.running = askExtension("search", { ...query, stream: streamId, waitMs: budget }, budget + 20000).then((r) => {
           if (r && r.ok && Array.isArray(r.jobs)) {
             if (r.window || !s.window) s.window = r.window || null;
             if (r.window) {
@@ -299,8 +300,11 @@
             }
             s.staleRounds = fresh ? 0 : (s.staleRounds || 0) + 1;
           } else s.staleRounds = (s.staleRounds || 0) + 1;
-          if (r && r.ok) s.read = Math.max(s.read || 0, Number(r.read) || 0);
-          if (!r || !r.ok || !(Number(r.read) || r.jobs.length)) {
+          if (r && r.ok) {
+            s.read = Math.max(s.read || 0, Number(r.read) || 0);
+            s.unread = Number(r.unread) || 0;
+          }
+          if (!r || !r.ok || !(Number(r.read) || r.jobs.length || r.partial)) {
             s.lost = (s.lost || 0) + 1;
             dbg("warn", "Search round " + (r && r.ok ? "read no job site" : "got no answer from the extension") + " (" + s.lost + "/" + LOST_ROUNDS_TO_STOP + ")", { error: (r && r.error) || "" });
             if (s.lost < LOST_ROUNDS_TO_STOP && !s.stopNext) {
@@ -610,6 +614,12 @@
       }
     }
 
+    if (s0 && !data.jobs.length) {
+      const until = Date.now() + 45000;
+      while (s0.running && !s0.stopNext && !undelivered(s0) && !freshPending(s0) && Date.now() < until) await Promise.race([s0.running, new Promise((r) => setTimeout(r, 1000))]);
+      if (s0.pending.length) data.jobs = s0.pending.splice(0);
+    }
+
     // Every company in the server's results is searched by the extension from
     // now on. The links themselves are sent: a job key ("gh:acme:123") does
     // not name the company's board, so nothing used to be learned.
@@ -795,7 +805,8 @@
       );
       else showNotice(
         `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${when}${where} on the sites LazyApply can apply to ` +
-          `(${sitesSearched()}). The target did not hold any back.`
+          `(${sitesSearched()}). The target did not hold any back.` +
+          (s.unread ? ` ${s.unread} company job boards did not answer in time, so search again in a minute to include them.` : "")
       );
       dbg("info", "Search ended short of the target: " + s.sent + "/" + target, { titles: kws.length, timeFilter: tf, locations: wantLoc });
     }
@@ -877,7 +888,7 @@
 
   // Send the next keyword groups to LazyApply's server at the same time as the
   // dashboard's own request; their jobs join the next batch.
-  const EARLY_POLL_MS = 700;
+  const EARLY_POLL_MS = 200;
   // Server jobs already in hand (from keyword groups sent alongside) that were
   // not handed over yet.
   function freshPending(s) {

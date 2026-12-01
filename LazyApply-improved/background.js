@@ -1430,6 +1430,118 @@ if (chrome.storage.onChanged) {
   });
 }
 
+// The e-mail Workday accounts are opened under: what the dashboard sent, else
+// the sign-in saved here, else the profile's own address. The dashboard often
+// sends none, and every Workday job was then skipped at once.
+const ownEmail = (v) => (typeof v === "string" && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(v.trim()) && !/@lazyapply\./i.test(v) ? v.trim() : "");
+async function ensureWorkdayEmail() {
+  try {
+    const r = await chrome.storage.local.get(["workdayEmail", USER_ATS_CREDS_KEY, "lazyOwnMailProfile"]);
+    if (ownEmail(r.workdayEmail)) return;
+    const p = (r.lazyOwnMailProfile && r.lazyOwnMailProfile.personalInformation) || {};
+    const email = ownEmail((r[USER_ATS_CREDS_KEY] || {}).email) || ownEmail(p.email) || ownEmail(p.emailAddress);
+    if (!email) return;
+    await chrome.storage.local.set({ workdayEmail: email });
+    if (self.LazyDebug) self.LazyDebug.log("run", "info", "Workday e-mail: none sent by the dashboard, using your own");
+  } catch (e) {}
+}
+ensureWorkdayEmail();
+if (chrome.storage.onChanged) chrome.storage.onChanged.addListener((c, area) => {
+  if (area === "local" && (c.workdayEmail || c.lazyOwnMailProfile || c[USER_ATS_CREDS_KEY])) ensureWorkdayEmail();
+});
+
+// No e-mail known at all: the job waits for it (3 minutes, once per run) with
+// a button to the Credentials page, instead of every Workday job being skipped.
+const signinHold = { tabs: new Set(), until: 0, opened: 0 };
+async function waitForSignin(tabId, url) {
+  if (!/^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(String(url || ""))) return false;
+  // Anything else the gate refuses is not a question of the e-mail.
+  if (userAtsCredsSet || workdayEmailSet) return false;
+  await ensureWorkdayEmail();
+  if (signinHold.tabs.has(tabId)) return true; // already waiting
+  if (!signinHold.until) signinHold.until = Date.now() + 180000;
+  signinHold.tabs.add(tabId);
+  try {
+    for (let first = true; ; first = false) {
+      if (isUrlInAllowedPatterns(url)) return true;
+      const t = await chrome.tabs.get(tabId).catch(() => null);
+      if (!t || String(t.url).split("#")[0] !== url.split("#")[0]) return true; // moved on
+      if (Date.now() > signinHold.until) return false;
+      if (first && self.LazyDebug) self.LazyDebug.log("run", "warn", "Workday needs your account e-mail: waiting for the sign-in on the Credentials page");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  } finally { signinHold.tabs.delete(tabId); }
+}
+
+// What the "Automation In Progress" dialog shows (panelKeeper.js).
+const panelSaid = new Map(); // tab -> last message and the job it was about
+async function runOf(tabId) {
+  const all = await chrome.storage.local.get(["applicationState", "automationTabId", "applicationState@w" + tabId]);
+  let many = null;
+  if (self.LazyParallel) {
+    await self.LazyParallel.ready;
+    many = self.LazyParallel.current ? self.LazyParallel.current() : null;
+    if (self.LazyParallel.isWorker(tabId)) return { st: all["applicationState@w" + tabId], worker: true, any: all, many };
+  }
+  return { st: tabId != null && tabId === all.automationTabId ? all.applicationState : null, worker: false, any: all, many };
+}
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || !/^LAZY_(RUN_VIEW|RUN_ACT|PANEL_PLEASE|PANEL_SAY)$/.test(request.type)) return;
+  (async () => {
+    const tabId = sender && sender.tab && sender.tab.id;
+    try {
+      const run = await runOf(tabId);
+      const main = run.any.applicationState;
+      if (request.type === "LAZY_RUN_ACT") {
+        if (request.what === "SIGNIN") {
+          if (Date.now() - signinHold.opened > 2000) {
+            signinHold.opened = Date.now();
+            await chrome.tabs.create({ url: chrome.runtime.getURL("credentials.html"), active: true });
+          }
+          return sendResponse({ ok: true });
+        }
+        const pause = request.what === "PAUSE";
+        if (run.many) await self.LazyParallel.pauseAll(pause);
+        else if (main && main.isAutomationActive) {
+          main.isPaused = pause;
+          await chrome.storage.local.set({ applicationState: main });
+          if (run.any.automationTabId) chrome.tabs.sendMessage(run.any.automationTabId, { type: "AUTOMATION_STATE_CHANGED", isPaused: pause }).catch(() => {});
+        }
+        return sendResponse({ ok: true });
+      }
+      if (request.dash && run.many) return sendResponse({ active: true, ...run.many, message: "", hold: signinHold.tabs.size > 0 });
+      const st = request.dash ? main : run.st;
+      if (!st || !st.isAutomationActive) return sendResponse({ active: false });
+      const i = st.currentIndex || 0;
+      const links = st.links || [];
+      const lk = links[i] || {};
+      const said = panelSaid.get(tabId);
+      const fresh = said && said.idx === i && Date.now() - said.at < 120000;
+      if (request.type === "LAZY_RUN_VIEW") {
+        // A run whose tab is gone (browser closed) is not "in progress".
+        if (request.dash && (run.any.automationTabId == null || !(await chrome.tabs.get(run.any.automationTabId).catch(() => null)))) return sendResponse({ active: false });
+        return sendResponse({
+          active: true, paused: !!st.isPaused, n: Math.min(st.displayIndex || i + 1, links.length || 1), total: links.length,
+          title: String(lk.title || ""), company: String(lk.companyName || ""), progress: Number(lk.current_progress) || 0,
+          message: fresh ? said.text : "", hold: request.dash ? signinHold.tabs.size > 0 : signinHold.tabs.has(tabId),
+        });
+      }
+      if (request.type === "LAZY_PANEL_PLEASE") executeScripts(tabId, [{ file: "jquery.min.js" }, { file: "inject-autofill-template.js" }, { file: "autoFillTemplate.bundle.js" }]);
+      else chrome.tabs.sendMessage(tabId, fresh ? said.msg : { atsForm: true, automationControlMessageMain: "", automationControlMessage: "", automationControlProgressBar: true, automationControlJobDetails: lk }).catch(() => {});
+      sendResponse({ ok: true });
+    } catch (e) { sendResponse(null); }
+  })();
+  return true;
+});
+async function notePanel(tabId, msg) {
+  try {
+    if (tabId == null || !msg) return;
+    const { st } = await runOf(tabId);
+    if (st) panelSaid.set(tabId, { idx: st.currentIndex || 0, at: Date.now(), msg: { ...msg, atsForm: true }, text: [msg.automationControlMessageMain, msg.automationControlMessage].filter((x) => typeof x === "string" && x).join(". ").slice(0, 200) });
+    if (panelSaid.size > 40) panelSaid.delete(panelSaid.keys().next().value);
+  } catch (e) {}
+}
+
 function isUrlInAllowedPatterns(url) {
   if (!userAtsCredsSet && /^https:\/\/[^/]*\.icims\.com\//i.test(String(url || ""))) {
     return false;
@@ -1669,9 +1781,11 @@ async function skipToNextUrl(applicationState, tabId) {
     } else {
       console.log("All links processed");
 
-      if (links[currentIndex] && (!links[currentIndex].status || links[currentIndex].status === "pending")) {
-        links[currentIndex].status = "skipped";
-        (applicationState.skippedLinks = applicationState.skippedLinks || []).push({ url: links[currentIndex].url, timestamp: new Date().toISOString(), reason: "URL pattern not allowed" });
+      const last = links[currentIndex];
+      if (last && (!last.status || last.status === "pending" || (skipReason && last.status === "inProgress"))) {
+        last.status = "skipped";
+        if (skipReason && skipReason !== "URL pattern not allowed") last.error = skipReason;
+        (applicationState.skippedLinks = applicationState.skippedLinks || []).push({ url: last.url, timestamp: new Date().toISOString(), reason: skipReason || "URL pattern not allowed" });
       }
       applicationState.isAutomationActive = false;
       await chrome.storage.local.set({ applicationState });
@@ -1732,6 +1846,14 @@ chrome.tabs.onUpdated.addListener(async function (tabId, changeInfo, tab) {
               skipOnce.key !== key
             ) {
               skipOnce.key = key;
+              if (await waitForSignin(tabId, tab.url)) {
+                skipOnce.key = "";
+                const now = await chrome.tabs.get(tabId).catch(() => null);
+                if (now && String(now.url).split("#")[0] === tab.url.split("#")[0] && isUrlInAllowedPatterns(now.url)) processUrl(now.url, tabId);
+                return;
+              }
+              const still = (await chrome.storage.local.get("applicationState")).applicationState;
+              if (!still || !still.isAutomationActive || still.currentIndex !== idx) return;
               skipToNextUrl(state.applicationState, tabId);
             }
           } catch (err) {
@@ -3642,6 +3764,9 @@ chrome.runtime.onMessageExternal.addListener(function (
     }
   } else if (request.type === "START_AUTOMATION") {
     console.log("helloooo");
+    signinHold.until = 0;
+    // The search has handed over its jobs: the job sites now answer the applications.
+    try { self.LazyApplySearchBoost.endAll(); } catch (e) {}
 
     const links = request.data.map((job) => ({
       companyName: job.companyName,
@@ -4122,6 +4247,7 @@ const legacyOnMessage = (request, sender, sendResponse) => {
   }
 
   if (request.type === "AUTOMATION_CONTROL_TAB") {
+    notePanel(request.tabId, request.message);
     chrome.tabs
       .sendMessage(request.tabId, {
         ...request.message,

@@ -280,6 +280,7 @@
     relocate: "", remote: "", onsite: "", assessments: "", background: "", drugTest: "",
     heardAbout: "", dob: "", birthCountry: "",
     appliedBefore: "", accommodation: "", travel: "", futureRoles: "",
+    sponsorAny: "", otherCitizenship: "",
   };
   try {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
@@ -511,7 +512,8 @@
     //     user's confirmed answer (No).
     if (ADDL_CIT.test(t) && !SPONSOR.test(t)) {
       if (citizenships(profile).length >= 2) return YES(opts) || null;
-      return CONFIRMED.additionalCitizenship === "no" ? NO(opts) || null : null;
+      const own = STD.otherCitizenship || CONFIRMED.additionalCitizenship;
+      return own === "no" ? NO(opts) || null : own === "yes" ? YES(opts) || null : null;
     }
     // 1b. "Citizenship Status" (Citizen / Permanent Resident / Work Visa ...):
     // "Citizen" when the job's country (or the EU, for an EU citizen in an EU
@@ -576,6 +578,8 @@
       const needs =
         own === "yes" ? true
         : own === "no" ? false
+        : STD.sponsorAny === "no" ? false
+        : STD.sponsorAny === "yes" ? true
         : CONFIRMED.sponsorship === "no" ? false
         : CONFIRMED.sponsorship === "yes" ? true
         : v === "need sponsorship" ? true

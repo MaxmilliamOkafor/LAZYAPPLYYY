@@ -279,6 +279,17 @@
     });
   } catch (e) {}
 
+  /** The user's own e-mail for Workday accounts; waits until there is one. */
+  async function workdayEmailReady() {
+    for (;;) {
+      const r = await new Promise((res) => { try { chrome.storage.local.get("workdayEmail", (x) => res((!chrome.runtime.lastError && x) || {})); } catch (e) { res({}); } });
+      const own = String(r.workdayEmail || "").trim();
+      if (own && !/@lazyapply[.]/i.test(own)) return { workdayEmail: own };
+      if (acct.creds) return { workdayEmail: acct.creds.email };
+      await new Promise((res) => setTimeout(res, 500));
+    }
+  }
+
   /** A random password that meets the usual rules (upper, lower, digit, symbol). */
   function randomPassword() {
     const sets = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%*?"];
@@ -880,5 +891,5 @@
     }, true);
   }
 
-  g.__lazyAts = { softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
+  g.__lazyAts = { softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
 })();
