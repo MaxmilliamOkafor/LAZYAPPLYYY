@@ -218,6 +218,11 @@
   // Used by the patched search bar (see above).
   window.__lazySplitTitles = function (arr, i, text) {
     text = String(text == null ? "" : text);
+    // "Clear keywords" (dashKeywords.js).
+    if (text === "\u2063lazy-clear\u2063") {
+      arr.splice(0, arr.length, "");
+      return;
+    }
     if (!/[,;|\n]/.test(text)) {
       arr[i] = text;
       return;
