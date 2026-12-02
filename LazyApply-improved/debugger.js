@@ -317,6 +317,12 @@
     const mk = (x) => (masked ? C.mask(x, words) : x);
     const m = meta(masked);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    if (masked) {
+      try {
+        for (const e of kind === "all" ? await everything() : state.events || []) if (e && e.data) for (const w of C.privateWords(e.data)) if (!words.includes(w)) words.push(w);
+      } catch (e) {}
+      words.sort((a, b) => b.length - a.length);
+    }
     if (kind === "all") {
       const all = await everything();
       return download("lazyapply-debug-all-" + stamp + ".json", JSON.stringify(mk({ meta: m, events: all })), "application/json");

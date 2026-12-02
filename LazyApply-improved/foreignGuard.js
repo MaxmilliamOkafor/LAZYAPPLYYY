@@ -20,7 +20,7 @@
   g.__lazyForeignGuard = true;
 
   // Other extensions' UI. Add a selector here when another one shows up.
-  const FOREIGN = '[id^="ua-"], [id*="ats-tailor" i], [class*="ats-tailor" i], [id*="optimhire" i], [class*="optimhire" i]';
+  const FOREIGN = '[id^="ua-"], [id*="ats-tailor" i], [class*="ats-tailor" i], [id*="optimhire" i], [class*="optimhire" i], #ats-auto-banner, #ats-success-ribbon, [id^="jg-"]';
   const isForeign = (el) => {
     try { return !!(el && el.nodeType === 1 && el.closest(FOREIGN)); } catch (e) { return false; }
   };

@@ -211,10 +211,13 @@
     const el = document.querySelector('.job__location, .location, [class*="job-location"], .posting-categories .location, [class*="_location"]');
     return el ? el.textContent : "";
   }
+  // A number box takes digits only: "60000 EUR" left it empty.
+  const numberOnly = (v) => { const m = /\d[\d,. ]*/.exec(String(v)); return m ? m[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, "") : ""; };
   function setText(el, v) {
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const d = Object.getOwnPropertyDescriptor(proto, "value");
     el.focus();
+    if (el.type === "number") v = numberOnly(v);
     if (d && d.set) d.set.call(el, v); else el.value = v;
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -238,6 +241,8 @@
     return out;
   }
   async function attachCv() {
+    // Job Genie takes the old file off before it puts the tailored one on.
+    if (g.__lazyTailor && g.__lazyTailor.working()) return false;
     const cv = g.__lazyCv;
     const f = cvFields().find((x) => x.need && !x.attached);
     if (!f || !cv || !cv.url) return false;
@@ -346,9 +351,10 @@
       }
     }
     if (A && A.textAnswer) {
-      for (const el of document.querySelectorAll('input[type="text"], input:not([type]), textarea')) {
+      for (const el of document.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) {
         if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
         const q = questionOf(el);
+        if (el.type === "number" && q && !numberOnly(A.textAnswer(q, profile()))) continue;
         if (q && required(el, q) && A.textAnswer(q, profile()) && !out.some((x) => x.el === el)) out.push({ kind: "text", el, q });
       }
     }
@@ -370,7 +376,7 @@
         : it.btns.map((b) => ({ el: b, t: b.textContent.trim() }));
       const ans = A.answerFor({ question: q, options: items.map((x) => x.t) }, profile(), jobPlace());
       const hit = ans && items.find((x) => x.t === ans);
-      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)'); return false; }
+      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + items.map((x) => x.t).slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / ")); return false; }
       hit.el.click();
       log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"');
       return true;
@@ -387,7 +393,7 @@
       const opts = Array.from(it.el.options).filter((o) => o.value && !/^(select|choose|please select|--)/i.test(o.textContent.trim()));
       const ans = A.answerFor({ question: q, options: opts.map((o) => o.textContent.trim()) }, profile(), jobPlace());
       const hit = ans && opts.find((o) => o.textContent.trim() === ans);
-      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)'); return false; }
+      if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + opts.map((o) => o.textContent.trim()).slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / ")); return false; }
       it.el.value = hit.value;
       it.el.dispatchEvent(new Event("change", { bubbles: true }));
       log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"');
@@ -405,7 +411,7 @@
     const hit = ans && opts.find((o) => o.textContent.trim() === ans);
     if (!hit) {
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-      if (texts.length) log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)');
+      if (texts.length) log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + texts.slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / "));
       return false;
     }
     choose(hit);
@@ -588,7 +594,7 @@
   }
   if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(ashbyLocation, 3000);
   // Before LazyApply's Submit: fill what is still empty, once per page, then press it again.
-  let held = "", pressedAt = 0, pressed = null, running = false, again = 0;
+  let waiting = false, held = "", pressedAt = 0, pressed = null, running = false, again = 0;
   const startedAt = Date.now();
   // Is this the tab of a running run? (asked again as the run moves on)
   function readRun() {
@@ -616,6 +622,13 @@
     }
     if (form && mine) { pressedAt = Date.now(); pressed = b; }
     if (mine && running) { try { restoreTyped(); } catch (x) {} }
+    if (form && mine && running && g.__lazyTailor && g.__lazyTailor.pending()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      // The filler presses again by itself meanwhile: one press is enough.
+      if (!waiting) { waiting = true; g.__lazyTailor.wait().then(() => { waiting = false; const x = b.isConnected ? b : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((y) => visible(y) && SUBMIT.test((y.textContent || y.value || "").replace(/\s+/g, " ").trim())); try { if (x) x.click(); } catch (z) {} }, () => { waiting = false; }); }
+      return;
+    }
     if (held === location.href) return;
     if (!todo().length && !cvFields().some((x) => x.need && !x.attached)) return;
     held = location.href;

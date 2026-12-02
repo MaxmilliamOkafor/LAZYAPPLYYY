@@ -49,7 +49,7 @@
     if (s === "expired" || cs === "button_not_found") return { outcome: "closed", reason: "No Apply button on the job page (job closed or expired)." };
     const why = str(sk.reason || link.error || "");
     if (/^Stuck/i.test(why)) return { outcome: "stuck", reason: why.replace(/^Stuck:\s*/i, "") };
-    if (/not allowed|redirect/i.test(why) || cs === "redirected") return { outcome: "redirected", reason: "The link went to a page that is not an application form (" + str(link.lastUrl || "company site, sign-in or job board", 80) + ")." };
+    if (/not allowed|redirect/i.test(why) || (cs === "redirected" && !why && !/myworkday(jobs|site)?\.com/i.test(link.url || ""))) return { outcome: "redirected", reason: "The link went to a page that is not an application form (" + str(link.lastUrl || "company site, sign-in or job board", 80) + ")." };
     if (/not found|closed|gone|removed|expired/i.test(why)) return { outcome: "closed", reason: why };
     if (s === "skipped") return { outcome: "skipped", reason: why || "Skipped by the automation." };
     if (!s || s === "pending") return { outcome: "not_reached", reason: "The run ended before this job." };

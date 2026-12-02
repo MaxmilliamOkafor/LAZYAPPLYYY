@@ -82,12 +82,14 @@
   // Job sites unticked under "Job sites to search" (sent by searchBoostBridge.js,
   // which reads the setting). Their jobs are left out of every result list,
   // LazyApply's server's included. Every site is on until the user unticks it.
+  let textOff = false;
   let atsOff = new Set();
   const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", other: "other sites" };
   window.addEventListener("message", (e) => {
     if (e.source !== window || !e.data || e.data.__lazyBoost !== "ats" || !Array.isArray(e.data.off)) return;
     const was = [...atsOff].sort().join();
-    atsOff = new Set(e.data.off.map(String));
+    atsOff = new Set(e.data.off.map(String).filter((k) => k !== "fulltext")); // not a site
+    textOff = e.data.off.includes("fulltext");
     if (was !== [...atsOff].sort().join()) dbg("info", "Job sites to search: " + (atsOff.size ? "left out " + [...atsOff].map((k) => ATS_NAMES[k] || k).join(", ") : "all"), { off: [...atsOff] });
   });
   window.postMessage({ __lazyBoost: "atsReq" }, window.location.origin);
@@ -680,7 +682,7 @@
       // name what was searched ("Nurse Practitioner" is not "Registered Nurse").
       const kws = (req && req.__allTitles) || splitKeywords((req && req.titles) || []);
       const titles = serverJobs.map((j) => String((j && (j.title || j.jobTitle)) || ""));
-      const r = await askExtension("filter", { titles: kws, jobTitles: titles }, 5000);
+      const r = await askExtension("filter", { titles: kws, jobTitles: titles, texts: serverJobs.map((j) => [j && j.company, j && j.description].filter(Boolean).join(" ").slice(0, 3000)) }, 5000);
       if (r && r.ok && Array.isArray(r.keep) && r.keep.length === serverJobs.length) {
         serverJobs = serverJobs.filter((_, i) => r.keep[i]);
       } else {
@@ -804,7 +806,7 @@
           `, so this is not every job there is. Press F5 on this page and search again. If it happens again, turn LazyApply off and on in chrome://extensions and check your connection.`
       );
       else showNotice(
-        `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${when}${where} on the sites LazyApply can apply to ` +
+        `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${textOff ? "" : " or text"}${when}${where} on the sites LazyApply can apply to ` +
           `(${sitesSearched()}). The target did not hold any back.` +
           (s.unread ? ` ${s.unread} company job boards did not answer in time, so search again in a minute to include them.` : "")
       );

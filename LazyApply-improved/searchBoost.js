@@ -743,7 +743,7 @@
             if (!c) return;
             const k = String(c.key);
             // AIHawk database files: only the build now published is worth keeping.
-            const keep = k.startsWith("boostkw:") ? KW_TTL_MS : k.startsWith("boostdb:") ? (dbManifest && !k.startsWith("boostdb:" + dbManifest.build + ":") ? 0 : 12 * 3600 * 1000) : STALE_MAX_MS;
+            const keep = /^boost(kw|tx):/.test(k) ? KW_TTL_MS : k.startsWith("boostdb:") ? (dbManifest && !k.startsWith("boostdb:" + dbManifest.build + ":") ? 0 : 12 * 3600 * 1000) : STALE_MAX_MS;
             if (!c.value || !(c.value.at > now - keep)) c.delete();
             c.continue();
           };
@@ -838,6 +838,88 @@
     ghNext = at + 1000 / GH_RATE;
     if (at > now) await new Promise((r) => setTimeout(r, at - now));
   };
+
+  // ---------------------------------------------- keyword in the job text --
+  // As a web search for "Technology" does: a job also counts when the keyword
+  // stands, as typed, in its description (or its company / department), even
+  // if its title does not have it. Titles still come first.
+  const TEXT_DAYS = 7; // only jobs posted this recently have their text read
+  const TEXT_LIMIT = 6000; // job pages read per search
+  const TEXT_WD_LIMIT = 1500; // of which Workday (slow, one company at a time)
+  const TEXT_WD_COMPANY = 12;
+  const TEXT_NEW_BOARDS = 800; // companies found in the database, read per search
+  const TEXT_TTL_MS = 7 * 24 * 3600 * 1000;
+  const entity = (s) => String(s || "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
+  const plainText = (s) => norm(entity(entity(s)).replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "));
+  // The searched keywords, by first word: a text is only checked for the few it can hold.
+  function textIndex(raws) {
+    const idx = new Map();
+    for (const raw of raws) {
+      const p = norm(raw);
+      if (p.length < 2) continue;
+      const w = p.split(" ")[0];
+      if (!idx.has(w)) idx.set(w, []);
+      idx.get(w).push([p, raw]);
+    }
+    return idx;
+  }
+  // The first keyword (as typed) the normalised text holds, else "".
+  function textHit(text, idx) {
+    if (!text || !idx.size) return "";
+    const t = " " + text + " ";
+    for (const w of new Set(text.split(" "))) for (const [p, raw] of idx.get(w) || []) if (p === w || t.includes(" " + p + " ")) return raw;
+    return "";
+  }
+  // Lever, Ashby and Workable lists carry every job's full text (far too much
+  // to keep): it is checked against the keywords in use when the list arrives,
+  // and the list is read again once these change.
+  let textNow = { key: "", idx: new Map() };
+  function useText(raws) {
+    const key = [...new Set(raws.map(norm))].sort().join("|");
+    if (key !== textNow.key) textNow = { key, idx: textIndex(raws) };
+    return textNow;
+  }
+  const textMark = (posted, parts) => {
+    if (!textNow.key) return {};
+    const old = !posted || Date.now() - posted > TEXT_DAYS * DAY;
+    return { txv: textNow.key, tx: old ? "" : textHit(plainText(parts.join(" ")), textNow.idx) };
+  };
+  // One job's text from its own page (kept a week, any keyword can be looked for in it).
+  async function jobText(j, deadline) {
+    const key = "boosttx:" + jobKey(j.url);
+    const got = hasIDB ? await idbGet(key) : memGet(key);
+    if (got && Date.now() - got.at < TEXT_TTL_MS) return got.v;
+    let text = null, m;
+    if (j.platform === "greenhouse") {
+      const id = /^\d+$/.test(j.id) ? j.id : ((m = /\/jobs\/(\d+)/.exec(j.url) || /[?&](?:token|gh_jid)=(\d+)/.exec(j.url)) || [])[1];
+      const r = id && (await getJson(`https://boards-api.greenhouse.io/v1/boards/${j.board}/jobs/${id}`));
+      if (r) text = plainText([r.content, (r.departments || []).map((d) => d && d.name).join(" ")].join(" "));
+    } else if (j.platform === "workday") {
+      m = /^https:\/\/([^/]+)\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/]+)(\/job\/[^?#]+)/.exec(j.url);
+      if (!m || !(await wdSlot(deadline))) return null;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const r = await fetch(`https://${m[1]}/wday/cxs/${m[1].split(".")[0]}/${m[2]}${m[3]}`, { signal: ctrl.signal, headers: { Accept: "application/json" } });
+        wdNote(r.status);
+        const d = r.ok ? await r.json() : null;
+        if (d && d.jobPostingInfo) text = plainText(d.jobPostingInfo.jobDescription);
+      } catch (e) {
+      } finally { clearTimeout(timer); }
+    } else if (j.platform === "lever" && (m = /lever\.co\/([^/?#]+)\/([0-9a-f-]{30,})/i.exec(j.url))) {
+      await leverTurn();
+      try {
+        const r = await getJson(`https://api.${/\.eu\./.test(j.url) ? "eu." : ""}lever.co/v0/postings/${m[1]}/${m[2]}?mode=json`);
+        if (r) text = plainText(leverText(r));
+      } finally { leverDone(); }
+    }
+    if (text == null) return null;
+    text = text.slice(0, 9000);
+    if (hasIDB) idbSet(key, { at: Date.now(), v: text });
+    else memPut(key, { at: Date.now(), v: text });
+    return text;
+  }
+  const leverText = (x) => [x.descriptionPlain, x.additionalPlain, (x.lists || []).map((l) => l.text + " " + l.content).join(" ")].join(" ");
 
   const gone = new Set(); // links that answered "no such board"
   async function getJson(url) {
@@ -1035,7 +1117,8 @@
           board: token,
           type: c.commitment || "",
           department: c.team || "",
-          kw: skillSet([x.descriptionPlain, x.additionalPlain, (x.lists || []).map((l) => l.text + " " + l.content).join(" ")].join(" ")),
+          kw: skillSet(leverText(x)),
+          ...textMark(time(x.createdAt), [x.text, pretty(token), c.team, c.department, leverText(x)]),
         };
       });
     },
@@ -1065,6 +1148,7 @@
             type: x.employmentType || "",
             department: x.department || "",
             kw: skillSet(x.descriptionPlain || x.descriptionHtml || ""),
+            ...textMark(time(x.publishedAt), [x.title, pretty(token), x.department, x.descriptionPlain || x.descriptionHtml]),
           };
         });
     },
@@ -1549,6 +1633,7 @@
       type: x.employmentType || "",
       department: x.department || "",
       kw: skillSet(stripHtml([x.description, x.requirementsSection].join(" ")).slice(0, 20000)),
+      ...textMark(time(x.created), [x.title, c.title, x.description, x.requirementsSection]),
     };
   }
   // The place to ask Workable for: the first searched place that is not just "Remote".
@@ -1560,7 +1645,7 @@
     return "";
   }
   async function searchWorkable(keyword, place, remoteOnly, deadline, win) {
-    const key = `boostwk:${norm(keyword)}:${norm(place)}:${remoteOnly ? 1 : 0}`;
+    const key = `boostwk:${norm(keyword)}:${norm(place)}:${remoteOnly ? 1 : 0}${textNow.key ? ":t" : ""}`;
     let list = await cacheGet(key);
     if (!list) {
       list = [];
@@ -1937,12 +2022,13 @@
    * off-topic results from LazyApply's own server search.
    * @returns {boolean[]} one flag per title
    */
-  function filterTitles(keywordList, jobTitles) {
+  function filterTitles(keywordList, jobTitles, texts) {
     const compiled = splitKeywords(keywordList).map(compileTitle).filter((m) => m.core.length || m.wantsRole);
     if (!compiled.length) return (jobTitles || []).map(() => true);
-    return (jobTitles || []).map((t) => {
+    const idx = Array.isArray(texts) ? textIndex(splitKeywords(keywordList)) : null;
+    return (jobTitles || []).map((t, i) => {
       const job = { title: String(t || ""), kw: [] };
-      return compiled.some((m) => matchScore(job, m) > 0);
+      return compiled.some((m) => matchScore(job, m) > 0) || !!(idx && textHit(plainText(t + " " + (texts[i] || "")), idx));
     });
   }
 
@@ -2139,14 +2225,14 @@
       for (const m of candidateTitles(tix, j)) best = Math.max(best, matchScore(j, m));
       return best;
     };
-    const keep = (j, best) => {
+    const keep = (j, best, text) => {
       const key = norm(j.company) + "|" + norm(j.title) + "|" + norm(j.locations[0] || j.pathPlace || "");
       const id = jobKey(j.url);
       if (seen.has(id) || seen.has(key)) return;
       seen.add(id);
       seen.add(key);
       total++;
-      ready.push({ j, best: best + applyBonus(j, Date.now()) });
+      ready.push({ j, best: best + applyBonus(j, Date.now()), text: text || "" });
       if (!st.firstAt) st.firstAt = Date.now() - started;
       wake();
     };
@@ -2174,6 +2260,82 @@
       }
     };
     const skillTitles = titles.filter((m) => m.core.length === 1 && SKILLS.has(m.core[0]));
+    // ---- keyword in the text
+    let textOn = false, tnow = textNow;
+    const textWait = []; // jobs whose page is to be read, newest first
+    const textSeen = new Set();
+    const textHeld = []; // found by their text: handed over after the titles
+    const wdPer = new Map();
+    const newBoards = new Map();
+    let textGo = false, textBusy = 0, textRead = 0, textWd = 0, textSorted = 0, boardBusy = 0;
+    const enough = () => total + textHeld.length >= limit;
+    const recent = (j) => !!(j.posted && Date.now() - j.posted <= Math.min(asked || TEXT_DAYS * DAY, TEXT_DAYS * DAY) + (j.dayPrecision ? DAY : 0));
+    const keepText = (j, hit) => {
+      if (textGo) keep(j, 1, hit);
+      else textHeld.push([j, hit]);
+    };
+    // Not matched by its title: by its text, if that is known or can be read.
+    const byText = (j) => {
+      if (!textOn || !recent(j)) return;
+      const hit = j.tx && j.txv === tnow.key ? j.tx : textHit(norm([j.title, j.company, j.department].join(" ")), tnow.idx);
+      if (hit) return cheap(j) ? keepText(j, hit) : undefined;
+      if (j.txv != null || !/^(greenhouse|workday|lever)$/.test(j.platform) || textSeen.size >= TEXT_LIMIT * 2) return;
+      const id = jobKey(j.url);
+      if (textSeen.has(id) || !cheap(j)) return;
+      if (j.platform === "workday") {
+        const c = wdPer.get(j.board) || 0;
+        if (c >= TEXT_WD_COMPANY || textWd >= TEXT_WD_LIMIT) return;
+        wdPer.set(j.board, c + 1);
+        textWd++;
+      }
+      textSeen.add(id);
+      textWait.push(j);
+    };
+    // A company the database names that is not searched yet: its board is
+    // read too, so its newer jobs are found as well.
+    const newBoard = (j) => {
+      if (!textOn || newBoards.size >= TEXT_NEW_BOARDS || !LOADERS[j.platform]) return;
+      const id = j.platform + ":" + j.board;
+      if (!newBoards.has(id) && !knownBoards.has(id)) newBoards.set(id, [j.platform, j.board]);
+    };
+    const knownBoards = new Set();
+    const boardsDone = new Set();
+    const pumpBoards = () => {
+      if (!textGo) return;
+      for (const [id, [kind, t]] of newBoards) {
+        if (boardBusy >= 12 || over() || enough()) break;
+        if (boardsDone.has(id)) continue;
+        boardsDone.add(id);
+        boardBusy++;
+        track((async () => {
+          const key = `boost:${kind}:${t}`;
+          const had = await cacheGet(key, maxAge);
+          return accept(had && !staleText(kind, had) ? had : (await fetchBoard(kind, t)) || had || []);
+        })()).finally(() => { boardBusy--; pumpBoards(); });
+      }
+    };
+    const staleText = (kind, list) => textOn && (kind === "lever" || kind === "ashby") && list.length > 0 && list[0].txv !== tnow.key;
+    const pumpText = () => {
+      if (!textGo) return;
+      if (textWait.length !== textSorted) textWait.sort((a, b) => a.posted - b.posted);
+      while (textBusy < 24 && textWait.length && textRead < TEXT_LIMIT && !over() && !enough()) {
+        const j = textWait.pop();
+        textBusy++;
+        textRead++;
+        track(jobText(j, deadline).then((text) => {
+          const hit = textHit(text, tnow.idx);
+          if (hit) keep(j, 1, hit);
+        })).finally(() => { textBusy--; pumpText(); });
+      }
+      textSorted = textWait.length;
+    };
+    const startText = () => {
+      if (textGo || !textOn) return;
+      textGo = true;
+      for (const [j, hit] of textHeld.splice(0)) keep(j, 1, hit);
+      pumpBoards();
+      pumpText();
+    };
     const accept = async (list) => {
       let n = 0;
       for (const j of list || []) {
@@ -2181,7 +2343,7 @@
         if (++n % 3000 === 0) await nap(0); // let answers through
         // Title first: the quickest test, and it drops the most.
         const best = scoreOf(j);
-        if (!best && !(skillTitles.length && j.kw === null && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w)) && skillTitles.some((m) => couldMatchWithDetails(j, m)))) continue;
+        if (!best && !(skillTitles.length && j.kw === null && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w)) && skillTitles.some((m) => couldMatchWithDetails(j, m)))) { byText(j); continue; }
         if (!cheap(j)) continue;
         if (best) keep(j, best);
         else {
@@ -2192,6 +2354,7 @@
         }
       }
       pumpDetails();
+      pumpText();
     };
     const each = async (items, size, fn) => {
       let i = 0;
@@ -2210,6 +2373,9 @@
       const learned = await getLearned();
       const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
       const raw = titles.map((m) => m.raw);
+      textOn = !off.has("fulltext");
+      tnow = useText(textOn ? raw : []);
+      const boardWork = [];
       const mark = (name) => { st.timing[name] = Date.now() - started; };
 
       // Company boards (Greenhouse, Ashby, Lever, Rippling).
@@ -2218,13 +2384,14 @@
         if (off.has(kind)) continue;
         const tokens = tokensOf(kind);
         st.boards += tokens.length;
-        track((async () => {
+        for (const t of tokens) knownBoards.add(kind + ":" + t);
+        boardWork.push(track((async () => {
           const fetchNow = [];
           await each(tokens, 60, async (t) => {
             const key = `boost:${kind}:${t}`;
             const fresh = await cacheGet(key, maxAge);
-            if (fresh) return accept(fresh);
-            const old = await cacheGet(key, STALE_MAX_MS);
+            if (fresh && !staleText(kind, fresh)) return accept(fresh);
+            const old = fresh || (await cacheGet(key, STALE_MAX_MS));
             if (old) await accept(old);
             fetchNow.push(t);
           });
@@ -2253,7 +2420,7 @@
             st.unread += await each(again, Math.min(12, SITE_AT_ONCE[kind] || 8), one(false));
           }
           mark(kind);
-        })());
+        })()));
       }
 
       if (!off.has("workday")) {
@@ -2280,15 +2447,31 @@
             if (over()) return false;
             st.read++;
             const b = scoreOf(j);
-            if (b && cheap(j)) keep(j, b);
+            if (b) { if (cheap(j)) { keep(j, b); newBoard(j); } }
+            else if (textOn && recent(j)) {
+              // A new company of the searched place: its whole board is read.
+              if (LOADERS[j.platform] && !knownBoards.has(j.platform + ":" + j.board) && cheap(j)) newBoard(j);
+              if (textSeen.size < TEXT_LIMIT * 2) byText(j);
+            }
+            if (textGo && !(st.read % 500)) { pumpBoards(); pumpText(); }
             return false;
           });
+          pumpBoards();
+          pumpText();
           mark("database");
         })());
+      }
+      // Job texts once the company boards are in (or after a minute): the
+      // boards, and so the title matches, go first.
+      if (textOn) {
+        let t;
+        track(Promise.race([Promise.all(boardWork), new Promise((r) => (t = setTimeout(r, 60000)))]).then(() => { clearTimeout(t); startText(); }));
       }
       // Until nothing is running (late work can start more).
       while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
       while (details.length && !over()) await nap(100);
+      startText();
+      while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
       if (Date.now() > deadline) st.unread += open.size;
     };
     if (!st.done) work().catch(() => {}).then(() => { st.done = true; st.ms = Date.now() - started; wake(); });
@@ -2325,7 +2508,7 @@
       const rest = ready.filter((p) => !picked.has(p));
       ready.length = 0;
       ready.push(...rest);
-      if (asked && asked <= DAY) batch = [...picked].sort((a, b) => (a.j.dayPrecision ? 1 : 0) - (b.j.dayPrecision ? 1 : 0) || (b.j.posted || 0) - (a.j.posted || 0) || b.best - a.best);
+      if (asked && asked <= DAY) batch = [...picked].sort((a, b) => (a.text ? 1 : 0) - (b.text ? 1 : 0) || (a.j.dayPrecision ? 1 : 0) - (b.j.dayPrecision ? 1 : 0) || (b.j.posted || 0) - (a.j.posted || 0) || b.best - a.best);
       else batch = [...picked].sort((a, b) => b.best - a.best || (b.j.posted || 0) - (a.j.posted || 0));
       // A few roles per company first, the rest after.
       const first = [];
@@ -2340,7 +2523,7 @@
       const list = fairByPlatform(first.concat(more), (p) => p.j.platform).slice(0, Math.max(0, limit - handed));
       const placeLabel = loc ? String((q.locations || []).find((l) => String(l || "").trim()) || "").trim() : "";
       const jobs = list.map((p, i) =>
-        toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", skillNote(p.j, titles))
+        toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", p.text ? `Mentions "${p.text}"` : skillNote(p.j, titles))
       );
       handed += jobs.length;
       return {
@@ -2352,7 +2535,7 @@
         boards: st.boards,
         ms: Date.now() - started,
         partial: !st.done && handed < limit,
-        timing: { ...st.timing, first: st.firstAt },
+        timing: { ...st.timing, first: st.firstAt, texts: textRead, newBoards: boardsDone.size },
         window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
       };
     };
@@ -2394,7 +2577,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
+    _internal: { textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
   };
 
   // Background wiring: requests forwarded from the dashboard page.
@@ -2453,7 +2636,10 @@
       if (request.type === "SEARCH_BOOST_FILTER") {
         try {
           if (Array.isArray(request.jobs)) sendResponse({ ok: true, keep: filterJobs(request.jobs, request.filters, request.locations) });
-          else sendResponse({ ok: true, keep: filterTitles(request.titles, request.jobTitles) });
+          else {
+            getAtsOff().then((off) => sendResponse({ ok: true, keep: filterTitles(request.titles, request.jobTitles, off.has("fulltext") ? null : request.texts) })).catch(() => sendResponse({ ok: false }));
+            return true;
+          }
         } catch (e) {
           sendResponse({ ok: false });
         }

@@ -101,14 +101,18 @@
   }
   const hide = () => { if (box && box.isConnected) box.remove(); };
 
+  let marked = false;
+  const mark = (on) => { try { const d = document.documentElement; if (!d) return; if (on) { d.setAttribute("data-lazyapply-run", String(Date.now())); marked = true; } else if (marked) { d.setAttribute("data-lazyapply-run", "0"); marked = false; } } catch (e) {} };
   async function tick() {
     clearTimeout(timer);
-    if (dead) return hide();
+    if (dead) { mark(false); return hide(); }
     const v = await send({ type: "LAZY_RUN_VIEW", dash: DASH });
     clearTimeout(timer);
-    if (dead) return hide();
+    if (dead) { mark(false); return hide(); }
     // The background did not answer (it is waking up): what is shown stays.
     if (!v) { timer = setTimeout(tick, 1000); return; }
+    // Job Genie (tailoring) reads this: LazyApply fills here, it only tailors.
+    if (!DASH) mark(!!v.active);
     if (!v.active || (DASH && !/^\/dashboard/.test(location.pathname))) {
       hide();
       missing = 0;

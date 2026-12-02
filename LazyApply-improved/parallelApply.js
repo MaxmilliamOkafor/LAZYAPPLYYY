@@ -328,6 +328,18 @@
 
   // The worker's job is over (done, failed, skipped or timed out): copy its
   // result into the shared list and give it the next one.
+  // The worker's copy said "completed" for its job at some point.
+  try {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== "local" || !run) return;
+      for (const k of Object.keys(ch)) {
+        const m = /^applicationState@w(\d+)$/.exec(k);
+        const w = m && run.workers[m[1]];
+        const l = w && w.idx != null && ch[k].newValue && ch[k].newValue.links && ch[k].newValue.links[w.idx];
+        if (l && l.status === "completed") w.doneIdx = w.idx;
+      }
+    });
+  } catch (e) {}
   async function finishJob(tabId, forced) {
     if (!run || !run.workers[tabId]) return;
     const w = run.workers[tabId];
@@ -339,11 +351,14 @@
     const got = ws && ws.links && ws.links[idx];
     if (got) Object.assign(link, got);
     if (forced) link.status = forced.status;
+    if (forced && forced.status === "completed") link.currentState = "completed";
+    const sent = w.doneIdx === idx && (!forced || forced.status === "skipped") && link.status !== "failed";
+    if (sent && link.status !== "completed") { link.status = "completed"; link.currentState = "completed"; if (self.LazyDebug) self.LazyDebug.log("job", "info", "Job " + (idx + 1) + ": the site confirmed it, so it stays applied (not skipped)"); }
     if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
     for (const k of ["failedLinks", "skippedLinks", "timedOutLinks"]) {
-      if (ws && Array.isArray(ws[k])) run.master[k].push(...ws[k]);
+      if (ws && Array.isArray(ws[k])) run.master[k].push(...ws[k].filter((e) => !(sent && e && e.url === link.url)));
     }
-    if (forced && forced.list) run.master[forced.list].push(forced.entry);
+    if (forced && forced.list && !sent) run.master[forced.list].push(forced.entry);
     // Referral emails: each tab counts down its own copy of the credits left;
     // keep the shared count in step so tabs stop emailing when they run out.
     const used = ws && ws.emailApplyDetails && w.creditsAtClaim != null ? w.creditsAtClaim - Number(ws.emailApplyDetails.creditsRemaining) : 0;
@@ -499,6 +514,7 @@
       g.executeScripts(tabId, [{ file: "jquery.min.js" }, { file: "inject-autofill-template.js" }, { file: "autoFillTemplate.bundle.js" }]);
     }
     if (/^about:/i.test(tab.url)) return true;
+    if (g.noteWorkdayApply) g.noteWorkdayApply(tabId, tab.url, run.workers[tabId].idx);
     if (!g.isUrlInAllowedPatterns(tab.url)) {
       const url = tab.url;
       const idx = run.workers[tabId].idx;
@@ -511,12 +527,28 @@
               if (now && String(now.url).split("#")[0] === url.split("#")[0] && run && run.workers[tabId] && run.workers[tabId].idx === idx && g.isUrlInAllowedPatterns(url)) g.processUrl(url, tabId);
               return;
             }
+            const now = async () => {
+              const k = wkey("applicationState", tabId);
+              const ws = ((await store.get(k)) || {})[k];
+              return (ws && ws.links && ws.links[idx]) || (run && run.master.links[idx]) || null;
+            };
+            if (!run || !run.workers[tabId] || run.workers[tabId].idx !== idx) return;
+            if (g.backToApplication && (await g.backToApplication(tabId, url, await now(), idx))) return;
             await serial(async () => {
               if (!run || !run.workers[tabId] || run.workers[tabId].idx !== idx) return;
+              const link = run.master.links[idx];
+              // Workday's "completed applications" page, a company's thank-you
+              // page: the application was sent. (Only the single-tab run knew;
+              // with several tabs these were counted as skipped.)
+              if (g.jobWasSent && (await g.jobWasSent(tabId, url, await now(), idx))) {
+                await finishJob(tabId, { status: "completed" });
+                return;
+              }
+              link.lastUrl = String(url).slice(0, 200);
               await finishJob(tabId, {
                 status: "skipped",
                 list: "skippedLinks",
-                entry: { url: run.master.links[idx].url, timestamp: new Date().toISOString(), reason: "URL pattern not allowed" },
+                entry: { url: link.url, timestamp: new Date().toISOString(), reason: (g.strayReason && g.strayReason(url)) || "URL pattern not allowed" },
               });
             });
           }

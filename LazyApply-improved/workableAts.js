@@ -609,8 +609,10 @@
       const submit = [...document.querySelectorAll("button")].find((x) => visible(x) && (x.getAttribute("data-ui") === "application-form-submit" || /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")));
       if (!submit) return leave("failed", "No Submit button on the Workable form", "submit");
       await say("Submitting...", "");
+      const T = globalThis.__lazyTailor;
+      if (T && T.pending()) { await say("Waiting for Job Genie", "Your tailored CV is being made"); await T.wait(); }
       const beforeText = text();
-      submit.click();
+      (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit).click();
       {
         const s = await getState();
         if (s && s.links && s.links[s.currentIndex]) {
