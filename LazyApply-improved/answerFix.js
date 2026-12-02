@@ -959,6 +959,20 @@
         if (q && (!Array.isArray(q.options) || !q.options.length) && q.type !== "resumeFileInput") {
           const soc = socialAnswer(q, profile);
           if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
+          if (q.type === "date" && isStartQuestion(q.question || q.label)) {
+            const w = startDate();
+            const a = String(q.answer || "").trim();
+            let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(a), when = null, out = "";
+            const p2 = (n) => String(n).padStart(2, "0");
+            if (m) { when = new Date(+m[3], +m[1] - 1, +m[2]); out = p2(w.getMonth() + 1) + "/" + p2(w.getDate()) + "/" + w.getFullYear(); }
+            else if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a))) { when = new Date(+m[1], +m[2] - 1, +m[3]); out = w.getFullYear() + "-" + p2(w.getMonth() + 1) + "-" + p2(w.getDate()); }
+            else if (!a) out = p2(w.getMonth() + 1) + "/" + p2(w.getDate()) + "/" + w.getFullYear();
+            if (out && (!when || isNaN(when) || when < new Date(w.getFullYear(), w.getMonth(), w.getDate()))) {
+              q.answer = out;
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(a) + " → " + out + " (start date one month from today)"); } catch (e) {}
+            }
+            continue;
+          }
           // Free text: the user's own salary / notice / start date, the current employer.
           const own = textAnswer(q.question || q.label, profile);
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");

@@ -1185,6 +1185,60 @@ async function checkJobTimeout() {
 
 // Leaves job `jobIndex` (marked with opts.status, recorded in opts.list) and
 // opens the next one, or ends the run after the last.
+// ----------------------------------------- record applied jobs once --
+const LAZY_RECORDED = new Set();
+async function lazyRecorded() {
+  try {
+    const r = await chrome.storage.session.get("lazyRecorded");
+    for (const u of (r && r.lazyRecorded) || []) LAZY_RECORDED.add(u);
+  } catch (e) {}
+  return LAZY_RECORDED;
+}
+async function lazyMarkRecorded(url) {
+  if (!url) return;
+  LAZY_RECORDED.add(url);
+  try { await chrome.storage.session.set({ lazyRecorded: Array.from(LAZY_RECORDED).slice(-3000) }); } catch (e) {}
+}
+function lazyRecordApplied(link, emailApply) {
+  if (!link || !link.url || link.analyticCall) return;
+  const snap = { url: link.url, jobBoard: link.jobBoard, jobId: link.jobId, title: link.title, companyName: link.companyName };
+  setTimeout(async () => {
+    try {
+      const done = await lazyRecorded();
+      if (done.has(snap.url)) return;
+      const st = await chrome.storage.local.get(["token", "applicationSessionId", "v2Id", "user", "resumeMeta", "routeHeaders"]);
+      const v2Id = st.v2Id || (st.user && st.user.v2Id);
+      if (!st.token || !v2Id || !st.applicationSessionId) return;
+      const meta = st.resumeMeta || {};
+      const apiUrl = "https://backend.lazyapply.com/lazyapplyV2/job-applications/" + v2Id;
+      const headers = { "Content-Type": "application/json", Authorization: "Bearer " + st.token };
+      for (const [route, map] of Object.entries(st.routeHeaders || {})) {
+        if (route.endsWith("*") ? apiUrl.startsWith(route.slice(0, -1)) : apiUrl === route) { Object.assign(headers, map); break; }
+      }
+      await lazyMarkRecorded(snap.url);
+      const r = await fetch(apiUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          sessionId: st.applicationSessionId,
+          resumeName: meta.resumeName || meta.name || "",
+          resumeId: meta.resumeId || "",
+          atsName: snap.jobBoard || "",
+          jobLink: snap.url,
+          jobId: snap.jobId || "no_jobid",
+          jobTitle: snap.title || "",
+          companyName: snap.companyName || "",
+          applicationStatus: "completed",
+          emailApply: false,
+          emailStatus: null,
+        }),
+      });
+      if (self.LazyDebug) self.LazyDebug.log("job", r.ok ? "info" : "warn", (r.ok ? "Recorded on your dashboard: " : "Could not record on your dashboard (" + r.status + "): ") + (snap.companyName || "") + " " + (snap.title || "").slice(0, 60));
+    } catch (e) {}
+  }, 20000);
+}
+self.lazyRecordApplied = lazyRecordApplied;
+
 async function moveOnFromJob(jobIndex, opts) {
   {
     const tabState = await chrome.storage.local.get("automationTabId");
@@ -1221,6 +1275,7 @@ async function moveOnFromJob(jobIndex, opts) {
     if (!applicationState.links || !applicationState.links[jobIndex]) return false;
 
     applicationState.links[jobIndex].status = opts.status;
+    if (opts.status === "completed") lazyRecordApplied(applicationState.links[jobIndex]);
 
     // Track timeouts / skips for analytics
     if (!applicationState[opts.list]) {
@@ -4416,6 +4471,11 @@ const legacyOnMessage = (request, sender, sendResponse) => {
           }
         }
 
+        const jobLink = request.analyticsData && request.analyticsData.jobLink;
+        if (jobLink && (await lazyRecorded()).has(jobLink)) {
+          sendResponse({ success: true, skipped: true });
+          return;
+        }
         const apiUrl = `https://backend.lazyapply.com/lazyapplyV2/job-applications/${request.v2Id}`;
         const response = await fetch(apiUrl, {
           method: "POST",
@@ -4429,6 +4489,7 @@ const legacyOnMessage = (request, sender, sendResponse) => {
 
         if (response.ok) {
           console.log("Analytics call successful from background script");
+          if (jobLink) await lazyMarkRecorded(jobLink);
           sendResponse({ success: true });
 
           // Update state to mark analytics as complete (double-check to prevent race conditions)

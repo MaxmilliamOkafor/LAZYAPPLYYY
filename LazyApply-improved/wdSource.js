@@ -53,7 +53,8 @@
   const chosen = (f) => !!f.querySelector('[data-automation-id="selectedItem"]');
   function errorShown() {
     const t = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).map((e) => e.textContent || "").join(" ");
-    return /how did you hear|how did you find|source/i.test(t) && /required/i.test(t);
+    if (/how did you hear|how did you find|source/i.test(t) && /required/i.test(t)) return true;
+    return Array.from(requiredErrors()).some((n) => QUESTION.test(n));
   }
   function options() {
     return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]')).filter(visible);
@@ -386,20 +387,27 @@
     const y = wrap.querySelector('[data-automation-id="dateSectionYear-input"]');
     return { m, y, mv: parseInt(inputVal(m), 10) || 0, yv: parseInt(inputVal(y), 10) || 0 };
   }
-  async function typeDate(wrap, d) {
+  async function typeDate(wrap, d, force) {
     const b = boxDate(wrap);
     if (!b || !b.y || !d) return false;
     const parts = [];
     if (b.m && d.m) parts.push([b.m, String(d.m).padStart(2, "0")]);
     parts.push([b.y, String(d.y)]);
-    if (g.__lazyAts && g.__lazyAts.setDateParts) { await g.__lazyAts.setDateParts(parts); return true; }
+    if (g.__lazyAts && g.__lazyAts.setDateParts) { await g.__lazyAts.setDateParts(parts, force); return true; }
     const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
     for (const [el, v] of parts) { el.focus(); pd.set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); el.dispatchEvent(new Event("blur", { bubbles: true })); await sleep(150); }
     return true;
   }
   let lastTyping = 0;
+  // Workday's error under a date ("From is required", "Invalid Date: /2023").
+  const dateFlagged = (wrap) => {
+    const f = wrap && (wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement);
+    return !!f && /is required and must have a value|invalid date/i.test(f.textContent || "");
+  };
   async function workDates() {
-    if (busy || !left("work", 3) || Date.now() - lastTyping < 6000) return;
+    if (busy || Date.now() - lastTyping < 6000) return;
+    const early = left("work", 3), late = left("workflag", 4);
+    if (!early && !late) return;
     const P = profileJobs();
     if (!P.length) return;
     const entries = workEntries();
@@ -417,16 +425,25 @@
       const wrongStart = !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
       const endShown = !!(en && en.y && e.ed.offsetParent !== null);
       const wrongEnd = !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
-      if (wrongStart || wrongEnd) fixes.push({ e, p, wrongStart, wrongEnd });
+      const cur = !p.end && p.start ? (document.querySelector('input[type="checkbox"][id^="' + e.pre + '--currentlyWorkHere"]') || Array.from(document.querySelectorAll('input[type="checkbox"][id^="' + e.pre + '--"]')).find((c) => /currently work/i.test((c.closest("[data-automation-id^='formField'], label, div") || c).textContent || ""))) : null;
+      const tick = !!(cur && !cur.checked);
+      // Shown as in the profile but flagged by Workday: typed again so it is taken.
+      const flagStart = !wrongStart && !!(p.start && s && dateFlagged(e.sd));
+      const flagEnd = !wrongEnd && !!(endShown && p.end && dateFlagged(e.ed));
+      const flagged = dateFlagged(e.sd) || (endShown && dateFlagged(e.ed));
+      if ((wrongStart || wrongEnd || tick) && (early || flagged)) fixes.push({ e, p, wrongStart, wrongEnd, tick, cur, flagStart, flagEnd, flagged });
+      else if ((flagStart || flagEnd) && late) fixes.push({ e, p, flagStart, flagEnd, flagged: true });
     }
     if (!fixes.length) return;
-    busy = true; count("work");
+    busy = true;
+    if (fixes.some((f) => f.flagged)) count("workflag"); else count("work");
     const fmt = (d) => (d ? (d.m ? d.m + "/" : "") + d.y : "current");
     try {
       for (const f of fixes) {
-        if (f.wrongStart) await typeDate(f.e.sd, f.p.start);
-        if (f.wrongEnd) await typeDate(f.e.ed, f.p.end);
-        log("info", "Work history dates corrected from your profile for " + (f.e.company || f.e.title) + ": " + fmt(f.p.start) + " - " + fmt(f.p.end));
+        if (f.tick) { f.cur.click(); await sleep(500); log("info", '"I currently work here" ticked for ' + (f.e.company || f.e.title) + " (current job in your profile)"); }
+        if (f.wrongStart || f.flagStart) await typeDate(f.e.sd, f.p.start, f.flagStart);
+        if (f.wrongEnd || f.flagEnd) await typeDate(f.e.ed, f.p.end, f.flagEnd);
+        log("info", "Work history dates " + (f.wrongStart || f.wrongEnd || f.tick ? "corrected" : "typed again (shown but not taken by Workday)") + " from your profile for " + (f.e.company || f.e.title) + ": " + fmt(f.p.start) + " - " + fmt(f.p.end));
         await sleep(300);
       }
     } catch (e) {} finally { busy = false; }
@@ -443,21 +460,58 @@
   // and Continue pressed again; at most twice a step, never on Submit.
   const REQUIRED_ERR = /The field (.+?) is required and must have a value/gi;
   function requiredErrors() {
-    const t = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" | ");
+    const t = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" | ") + " | " + String((document.body && document.body.innerText) || "");
     const out = new Set();
     let m;
     REQUIRED_ERR.lastIndex = 0;
-    while ((m = REQUIRED_ERR.exec(t))) out.add(m[1].trim());
+    while ((m = REQUIRED_ERR.exec(t))) out.add(m[1].replace(/\s+/g, " ").trim());
     return out;
+  }
+  // The question's label, as the error message names it.
+  const labKey = (s) => norm(String(s || "").replace(/\*\s*$/, ""));
+  function labelsFor(name) {
+    const k = labKey(name);
+    if (!k) return [];
+    const all = Array.from(document.querySelectorAll('label, legend, [data-automation-id="formLabel"]')).filter(visible);
+    const same = all.filter((l) => labKey(l.textContent) === k);
+    return same.length || k.length < 10 ? same : all.filter((l) => labKey(l.textContent).startsWith(k));
+  }
+  function formFieldFor(lab) {
+    const box = lab.htmlFor ? document.getElementById(lab.htmlFor) : null;
+    return lab.closest('[data-automation-id^="formField"]') || (box && box.closest('[data-automation-id^="formField"]')) || null;
+  }
+  // The text and date boxes of the questions an error names.
+  function namedBoxes(name) {
+    const out = [];
+    for (const lab of labelsFor(name)) {
+      const own = lab.htmlFor ? document.getElementById(lab.htmlFor) : null;
+      const f = formFieldFor(lab);
+      const els = own && own.matches("textarea, input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file])") && !own.matches('[data-automation-id="searchBox"]') ? [own] : f ? Array.from(f.querySelectorAll('textarea, input[data-automation-id^="dateSection"], input[type="text"]:not([data-automation-id="searchBox"]), input:not([type]):not([data-automation-id="searchBox"])')) : [];
+      for (const el of els) if (visible(el) && !out.includes(el)) out.push(el);
+    }
+    const flagged = out.filter((el) => el.getAttribute("aria-invalid") === "true");
+    return flagged.length ? flagged : out;
   }
   const DATE_PART = /dateSection(Month|Day|Year)-input/;
   // The flagged fields: [box, value] for each one holding a value, and whether any is still empty.
-  function flaggedFields() {
+  function flaggedFields(errs) {
     const filled = [];
     let empty = 0;
+    const hold = (el) => {
+      if (filled.some((x) => x[0] === el)) return;
+      const v = String(el.value || "").trim();
+      if (v) filled.push([el, v]);
+      else empty++;
+    };
+    for (const name of errs || []) {
+      const els = namedBoxes(name);
+      if (!els.length) { empty++; continue; } // a list or a box not found: left to the other fixes
+      els.forEach(hold);
+    }
     for (const el of document.querySelectorAll('[aria-invalid="true"]')) {
       if (!visible(el)) continue;
       if (el.matches("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea")) {
+        if (filled.some((x) => x[0] === el)) continue;
         const v = String(el.value || "").trim();
         if (v) filled.push([el, v]);
         else empty++;
@@ -491,8 +545,8 @@
     if (busy || Date.now() - lastTyping < 5000) return;
     const errs = requiredErrors();
     if (!errs.size) return;
-    const { filled, empty } = flaggedFields();
-    if (empty || !filled.length) return; // something is still missing: left to the other fixes
+    const { filled, empty } = flaggedFields(errs);
+    if (!filled.length) return; // nothing typed yet: left to the other fixes
     const btn = nextButton();
     if (!btn || /submit/i.test(btn.textContent || "")) return;
     const key = location.pathname + "|" + stepName();
@@ -538,10 +592,12 @@
         await sleep(120);
       }
       await sleep(900);
-      const again = nextButton();
+      const again = empty ? null : nextButton();
       if (again && !/submit/i.test(again.textContent || "")) {
         log("info", "errors shown for fields that now hold values (" + [...errs].slice(0, 4).join(", ") + "): committed them again and pressed " + (again.textContent || "Save and Continue").trim().slice(0, 30));
         again.click();
+      } else {
+        log("info", "errors shown for fields that hold values (" + [...errs].slice(0, 4).join(", ") + "): typed them again" + (empty ? "; " + empty + " flagged question(s) still have no answer" : ""));
       }
     } catch (e) {
     } finally { busy = false; }
@@ -619,7 +675,47 @@
     for (const el of document.querySelectorAll('input[data-automation-id="beecatcher"], input[name="website"]')) if (isTrap(el)) clearTrap(el);
   }
 
-  g.__lazyWdSource = { resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  // ---------------------------------------------- citizenship lists --
+  // "Citizenship Status" search lists (Thermo Fisher, 3 jobs on 2 Dec) stayed
+  // at "0 items selected": the list only shows options once something is
+  // typed. The citizenship in the profile is searched and picked when an
+  // option names that country (or its people); otherwise nothing is chosen.
+  const CIT_LABEL = /^(citizenship( status)?|country of citizenship|citizenship country|nationality|nationalities|citizenships?)$/;
+  const PEOPLE = { ireland: "irish", "united kingdom": "british", "united states": "american", france: "french", germany: "german", spain: "spanish", italy: "italian", poland: "polish", portugal: "portuguese", netherlands: "dutch", india: "indian", nigeria: "nigerian", canada: "canadian" };
+  async function citizenship() {
+    if (busy || !left("cit", 3) || Date.now() - lastTyping < 2500) return;
+    const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+    const own = String(pi.citizenship || pi.nationality || "").split(/[,;/]| and /i)[0].trim();
+    if (!own) return;
+    for (const name of requiredErrors()) {
+      if (!CIT_LABEL.test(labKey(name))) continue;
+      const lab = labelsFor(name)[0];
+      const f = lab && formFieldFor(lab);
+      if (!f || chosen(f)) continue;
+      const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector('input[type="text"], input:not([type])');
+      if (!box) continue;
+      busy = true; count("cit");
+      try {
+        const want = [norm(own), PEOPLE[norm(own)], Object.keys(PEOPLE).find((k) => PEOPLE[k] === norm(own))].filter(Boolean);
+        const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        const before = new Set(options());
+        box.focus();
+        press(box);
+        d.set.call(box, own);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+        const opts = await freshOptions(before, 5000);
+        const txt = (o) => norm(o.getAttribute("data-automation-label") || o.textContent);
+        const hit = opts.find((o) => want.includes(txt(o))) || opts.find((o) => want.some((w) => txt(o).startsWith(w + " ") || txt(o).endsWith(" " + w)));
+        if (hit) { press(hit); await sleep(700); }
+        try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+        if (hit && chosen(f)) log("info", '"' + name.slice(0, 60) + '" set to "' + (hit.textContent || "").trim().slice(0, 60) + '" (citizenship in your profile)');
+        else log("warn", '"' + name.slice(0, 60) + '": no option names your citizenship (' + own + "): left for you");
+      } catch (e) {} finally { busy = false; }
+    }
+  }
+
+  g.__lazyWdSource = { citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
@@ -635,6 +731,7 @@
   document.addEventListener("input", (e) => { if (isTrap(e.target)) clearTrap(e.target); }, true);
   setInterval(traps, 1500);
   setInterval(staleErrors, 4000);
+  setInterval(citizenship, 4000);
   setInterval(resumeFile, 3500);
   setInterval(phoneExtension, 2000);
   setInterval(workDates, 4000);

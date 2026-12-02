@@ -152,16 +152,27 @@
   };
 
   /** Set a Workday date part (month/day/year spin box) so React keeps it. */
-  async function setSpin(seg, value) {
+  async function setSpin(seg, value, force) {
     if (!seg) return false;
     const v = String(value == null ? "" : value).trim();
     if (!v) return false;
     const clean = () => String(seg.value || seg.getAttribute("aria-valuenow") || "").replace(/^0+/, "");
     const want = v.replace(/^0+/, "");
-    if (clean() === want) return true;
+    if (clean() === want && !force) return true;
     try {
       seg.focus();
       seg.dispatchEvent(new FocusEvent("focus", { bubbles: true }));
+      // Typed the way a keyboard does: the page hears that for certain
+      // (a value only set in the box was shown but never taken).
+      try {
+        if (seg.select) seg.select();
+        if (document.execCommand("insertText", false, v) && clean() === want) {
+          seg.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+          seg.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+          await sleep(60);
+          return true;
+        }
+      } catch (e) {}
       // Digits as key presses first: Workday's boxes listen for them.
       for (const ch of v) {
         seg.dispatchEvent(new KeyboardEvent("keydown", { key: ch, code: "Digit" + ch, bubbles: true, cancelable: true }));
@@ -205,8 +216,8 @@
   }
 
   /** [[box, value], ...] one after another (month, day, year). */
-  async function setDateParts(parts) {
-    for (const [el, v] of parts || []) if (el) await setSpin(el, v);
+  async function setDateParts(parts, force) {
+    for (const [el, v] of parts || []) if (el) await setSpin(el, v, force);
     await sleep(300);
   }
 
@@ -815,7 +826,32 @@
     if (errs.length) return "Submit did not go through: " + errs.slice(0, 3).join(" | ").slice(0, 180);
     return "No confirmation after Submit (no error shown on the page; the application may or may not have been sent)";
   }
+  // The site's own "application received" page or message, with no form left.
+  function confirmedPage(doc) {
+    doc = doc || document;
+    try {
+      if (submittedPage()) return true;
+      const body = ((doc.body && doc.body.innerText) || "").replace(/\s+/g, " ");
+      if (/we couldn'?t submit|could not be submitted|couldn'?t be submitted|flagged as (possible )?spam|something went wrong/i.test(body)) return false;
+      if (hasForm(doc)) return false;
+      return /application success|application (was |has been )?(successfully )?(submitted|received|sent)|thank you( so much)? for (applying|your application|submitting)|thanks for applying|we('ve| have) received your application|successfully applied|you('ve| have) (successfully )?applied/i.test(body);
+    } catch (e) {
+      return false;
+    }
+  }
   function noConfirm(fallback) {
+    if (confirmedPage(document)) {
+      try { if (self.__lazyDbg) { self.__lazyDbg.log("job", "info", "The site confirmed the application after Submit: recorded as applied"); self.__lazyDbg.flush(); } } catch (e) {}
+      return new Promise((done) => {
+        const old = () => { try { Promise.resolve(fallback && fallback()).then(done, done); } catch (e) { done(); } };
+        try {
+          chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", kind: "applied", reason: "Submitted: the site showed its confirmation", site: location.hostname, url: location.href.slice(0, 300) }, (r) => {
+            void chrome.runtime.lastError;
+            if (r && r.skipped) done(); else old();
+          });
+        } catch (e) { old(); }
+      });
+    }
     const reason = noConfirmReason(document);
     try { if (self.__lazyDbg) { self.__lazyDbg.log("job", "warn", reason); self.__lazyDbg.snapshot("No confirmation: " + reason); self.__lazyDbg.flush(); } } catch (e) {}
     return new Promise((done) => {

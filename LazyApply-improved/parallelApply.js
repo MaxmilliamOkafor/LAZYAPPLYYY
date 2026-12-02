@@ -354,6 +354,7 @@
     if (forced && forced.status === "completed") link.currentState = "completed";
     const sent = w.doneIdx === idx && (!forced || forced.status === "skipped") && link.status !== "failed";
     if (sent && link.status !== "completed") { link.status = "completed"; link.currentState = "completed"; if (self.LazyDebug) self.LazyDebug.log("job", "info", "Job " + (idx + 1) + ": the site confirmed it, so it stays applied (not skipped)"); }
+    if (link.status === "completed" && g.lazyRecordApplied) g.lazyRecordApplied(link);
     if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
     for (const k of ["failedLinks", "skippedLinks", "timedOutLinks"]) {
       if (ws && Array.isArray(ws[k])) run.master[k].push(...ws[k].filter((e) => !(sent && e && e.url === link.url)));
