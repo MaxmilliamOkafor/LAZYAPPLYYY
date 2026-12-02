@@ -441,7 +441,16 @@
   function textAnswer(question, profile) {
     const t = norm(question).replace(/\s*\*$/, "");
     if (!t) return "";
-    if (SALARY_Q.test(t)) return STD.salary || ownSalary(profile);
+    if (SALARY_Q.test(t)) {
+      const own = STD.salary || ownSalary(profile);
+      // Asked by the month: the yearly figure divided by 12.
+      if (/\b(monthly|per month|a month)\b/.test(t) && !/\b(annual|annually|yearly|per year)\b/.test(t) && !/month/i.test(own)) {
+        const n = Number((/\d[\d,. ]*/.exec(own) || [""])[0].replace(/[,. ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, ""));
+        return n >= 12000 ? (Math.round(n / 12) + " " + own.replace(/[\d,. ]+/, " ").trim()).trim() : "";
+      }
+      // By the hour or the day: not worked out from a yearly salary.
+      return /\b(hourly|per hour|daily|per day|day rate|hour rate)\b/.test(t) && !/hour|day/i.test(own) ? "" : own;
+    }
     if (HEARD_Q.test(t) && STD.heardAbout) return STD.heardAbout;
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
@@ -465,6 +474,10 @@
   }
 
   /** Answer for one question, or null to leave it as it is. */
+  const freeToWork = (profile, where) => {
+    const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
+    return !!where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
+  };
   const STATUS_LIST = (t, real) => /\b(status|basis|eligib\w*|right to work|authori[sz]\w*)\b/.test(t) && real.some((o) => /\bcitizen\b/.test(norm(o))) && real.some((o) => /\b(visa|permit|sponsor\w*)\b/.test(norm(o)));
   function answerFor(q, profile, jobPlace) {
     const question = String((q && (q.question || q.label)) || "");
@@ -538,7 +551,28 @@
       const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
       const ok = where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
       const cit = real.filter((o) => /\bcitizen\b/.test(norm(o)) && !/\b(not|non|neither)\b/.test(norm(o)));
+      // "Citizen or Resident of Country" is that country's own, not the EU's.
+      const euCit = cit.filter((o) => /\b(eu|eea|european)\b/.test(norm(o)));
+      if (ok && !mine.includes(where)) { if (euCit.length === 1 && eu.includes(where)) return euCit[0]; return cit.length === 1 && !/\b(of|in) (the |this |that )?country\b/.test(norm(cit[0])) ? cit[0] : null; }
       return ok && cit.length === 1 ? cit[0] : null;
+    }
+    // 1d. A right to work with an end date: never, for a citizen of a country
+    // whose passport gives it. Anyone else answers it themselves.
+    if (/\b(time limited|limited (in time|period|duration)|expir\w*|end date|temporary)\b/.test(t) && /\b(right to work|work permit|visa|permission|authori[sz]\w*|leave to remain)\b/.test(t) && yesNoList(real)) {
+      return freeToWork(profile, placeAsked(question, jobPlace).country) ? NO(opts) || null : null;
+    }
+    // 1e. "Are you legally eligible to work here and, if so, do you require
+    // sponsorship?": answers written out in full. Only the one that says both.
+    if (SPONSOR.test(t) && (WORK_RIGHT.test(t) || /\b(eligible|authori[sz]ed|entitled)\b.{0,40}\bwork\b/.test(t)) && !/\bwithout\b.{0,60}\bsponsor/.test(t)) {
+      if (real.some((o) => norm(o).split(" ").length > 4)) {
+        const where = placeAsked(question, jobPlace).country, rr = rights(profile);
+        const may = freeToWork(profile, where) || (where && (rr.countries.has(where) || (rr.euWide && EU.concat(EEA_EXTRA).includes(where))));
+        const v = norm(STD["sponsor" + (regionAsked(question, jobPlace) || "")] || STD.sponsorAny || CONFIRMED.sponsorship);
+        if (!may || v !== "no") return null;
+        const good = real.filter((o) => { const x = norm(o); return /\b(do not|don t|will not|won t|without|not) (now or in the future )?(currently )?(need|require|requiring|needing|any|visa|sponsor\w*)/.test(x) && !/\bnot (currently |yet )?(legally )?(eligible|authori[sz]ed|entitled|able)\b|^no\b.*\bnot\b.*\b(right|eligible|authori[sz]ed)\b|\b(but|however)\b.{0,40}\b(will|may|do) (need|require)\b/.test(x); });
+        return good.length === 1 ? good[0] : null;
+      }
+      if (/\b(and|if so)\b/.test(t) && /\b(require|need)\b/.test(t) && /^(are|do) you\b.{0,120}\b(and|if so)\b/.test(t)) return null; // two questions, one Yes / No
     }
     // 2. Work permit / passport / authorised to work: only from the profile.
     if (WORK_RIGHT.test(t) && !SPONSOR.test(t)) {
@@ -683,17 +717,35 @@
     const name = (e) => norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
     const dn = (e) => norm(e.degree && typeof e.degree === "object" ? e.degree.degreeName || e.degree.degreeType : e.degree);
     let entry = sec && ed.find((e) => name(e) && sec.includes(name(e)));
-    const rank = (s) => (/\b(doctor|phd|ph d|doctorate)\b/.test(s) ? 3 : /\b(master|msc|m sc|mba|ma|meng|postgraduate|post graduate)\b/.test(s) ? 2 : /\b(bachelor|bsc|b sc|ba|beng|undergraduate|licence)\b/.test(s) ? 1 : 0);
+    const lvl = (s) => { const m = /\bbac ?\+ ?(\d)\b/.exec(s) || /\b(?:niveau|level|isced|eqf|nfq|rqf)( level)? ?(\d)\b/.exec(s); if (!m) return 0; const n = Number(m[m.length - 1]); return /bac/.test(m[0]) ? (n >= 8 ? 3 : n >= 5 ? 2 : n >= 3 ? 1 : 0) : (n >= 8 ? 3 : n === 7 || (n === 9 && /nfq/.test(m[0])) ? 2 : n === 6 || (n === 8 && /nfq/.test(m[0])) ? 1 : 0); };
+    const rank = (s) => (/\b(doctors?|phd|ph d|doctorate|doctoral|doctorat)\b/.test(s) ? 3 : /\b(masters?|msc|m sc|mba|ma|ms|m s|m a|meng|m eng|postgraduate|post graduate|master 2|m2)\b/.test(s) ? 2 : /\b(bachelors?|bsc|b sc|ba|bs|b s|b a|beng|b eng|undergraduate|licence)\b/.test(s) ? 1 : 0) || lvl(s);
     if (!entry) entry = ed.slice().sort((a, b) => rank(dn(b)) - rank(dn(a)))[0];
     const want = entry ? dn(entry) : norm(misc(profile).highestEducationLevel);
     const r = rank(want) || rank(norm(misc(profile).highestEducationLevel));
     if (!r) return null;
     const exact = opts.find((o) => norm(o) === want);
     if (exact) return exact;
-    const same = opts.filter((o) => rank(norm(o)) === r && !/\b(student|studying|in progress|ongoing|current|pursuing|incomplete)\b/.test(norm(o)));
-    if (!same.length) return null;
-    const field = /\bscience\b/.test(want) ? /\bscience|msc|bsc|m sc|b sc\b/ : /\barts\b/.test(want) ? /\barts|\bma\b|\bba\b/ : /\bengineering\b/.test(want) ? /\bengineering|meng|beng\b/ : null;
-    return (field && same.find((o) => field.test(norm(o)))) || same.find((o) => /\b(degree|master s|bachelor s)\b/.test(norm(o))) || same[0];
+    // Only a degree the profile holds: a list's "MBA", "Master of Arts" or
+    // "Post Graduate Diploma" is another qualification than an MSc.
+    const KINDS = [
+      ["business", /\bmba\b|\bbba\b|business|administration|management|commerce|\bmcom\b|\bbcom\b/], ["law", /\bllm\b|\bllb\b|\blaws?\b|\bjuris|\bgiur\b/], ["arts", /\barts\b|^ma\b|^ba\b|\bm a\b|\bb a\b|\((ma|ba)\)/],
+      ["engineering", /\bengineering\b|\bm ?eng\b|\bb ?eng\b|\bm ?tech\b|\bb ?tech\b|technology/], ["computer applications", /computer applications?|\bmca\b|\bbca\b/],
+      ["craft", /\bcrafts?\b|\btrade\b|meister/], ["economics", /\becon\w*/], ["education", /\beducation\b|\bm ?ed\b|\bpgce\b/], ["fine arts", /\bfine art|\bmfa\b|\bbfa\b/], ["research", /\bm ?phil\b|\bmres\b|philosophy/],
+      ["medicine", /medicine|surgery|\bmbbs\b|nursing|pharm|dental|veterin/], ["architecture", /architect/], ["social", /social work|\bmsw\b|public (health|policy)|\bmph\b|\bmpa\b|theolog|divinity|music|design/],
+      ["science", /\bsciences?\b|\bm ?sc\b|\bb ?sc\b|^ms\b|^m s\b|^bs\b|^b s\b|\bms$|\bm s$|\bbs$|\bb s$/],
+    ];
+    const kinds = (x) => KINDS.filter(([, re]) => re.test(x)).map(([k]) => k);
+    const tidy = (o) => norm(String(o).replace(/[‘’]/g, "'"));
+    // The profile's own title only ("MSc in Law and Management" is an MSc).
+    const mine = kinds(want.replace(/\b(in|of) .*$/, (x) => (/^of (science|arts|engineering|laws?|business administration|philosophy|education|fine arts|research|technology|commerce)\b/.test(x) ? x.replace(/ in .*$/, "") : "")));
+    const PARTIAL = /\b(student|studying|in progress|ongoing|current|currently|pursuing|incomplete|some|partial|not completed|less than|below|certificate|certification|diploma|candidate|to)\b/;
+    const levels = (x) => [/\b(doctors?|phd|doctorate|doctoral)\b/, /\b(masters?|msc|post ?graduate)\b/, /\b(bachelors?|bsc|undergraduate)\b/].filter((re) => re.test(x)).length;
+    const same = opts.filter((o) => rank(tidy(o)) === r && levels(tidy(o)) < 2 && !PARTIAL.test(tidy(o)));
+    const only = same.filter((o) => { const k = kinds(tidy(o)); return k.length === 1 && mine.includes(k[0]); });
+    const listed = same.filter((o) => { const k = kinds(tidy(o)); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|,/i.test(o); });
+    const general = same.filter((o) => !kinds(tidy(o)).length);
+    const plain = (l) => l.find((o) => /^(master|bachelor|doctor(ate)?)s?( s)?( degree)?$/.test(tidy(o))) || l.find((o) => /\b(degree|master s|bachelor s)\b/.test(tidy(o))) || l[0];
+    return only[0] || plain(general) || listed[0] || opts.find((o) => /^other( master s?)?( degree)?$/.test(tidy(o))) || null;
   }
   const ACK_Q = /\b(have you (read|reviewed|examined|understood|seen)|are you aware (that|this|we|the)|do you (understand|acknowledge|accept|agree)|background (check|screening|investigation)|reference (check|or background)|acknowledg(e|ment)|consent to|i have read)\b/;
   const OPTIN_Q = /\b(future (roles|opportunit\w*|positions|vacancies|jobs)|talent (pool|community|network|database)|keep (you|your (details|profile|cv|resume|information|data)) (in mind|on file|for)|refer you to other|send (you )?(updates|messages|notifications)|via (text|sms)|by (text|sms)|text messages?|sms (updates|messages|notifications))\b/;
@@ -909,7 +961,9 @@
           if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
           // Free text: the user's own salary / notice / start date, the current employer.
           const own = textAnswer(q.question || q.label, profile);
-          if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
+          const isNumber = q.type === "number" || (q.element && q.element.type === "number");
+          if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
+          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }

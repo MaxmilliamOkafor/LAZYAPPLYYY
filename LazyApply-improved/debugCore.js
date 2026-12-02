@@ -142,12 +142,29 @@
     for (const w of extra || []) if (w && w.length >= 3) s = s.split(w).join("[me]");
     return s;
   }
+  // Personal details by the name they are stored under.
+  const PRIVATE_KEY = /^(address(line)?\d?|street\w*|zip(code)?|postal\w*|phone(number)?|mobile\w*|dateofbirth|dob|birth\w*|currentsalary|expectedsalary(amount)?|race|ethnicity|gender|disability|veteranstatus|citizenship|coverletter|additionalcontext)$/i;
+  const WORD_KEY = /^(address(line)?\d?|street\w*|zip(code)?|postal\w*|phone(number)?|mobile\w*)$/i;
+  // The same details wherever else they are written ("Filled "Phone" = ...").
+  function privateWords(v, out, deep) {
+    out = out || new Set();
+    if (!v || typeof v !== "object" || (deep || 0) > 12) return out;
+    for (const k of Object.keys(v)) {
+      const x = v[k];
+      if ((typeof x === "string" || typeof x === "number") && WORD_KEY.test(k)) {
+        const s = String(x).trim();
+        const strong = s.length >= 5 && /\d/.test(s) && s[0] !== "[";
+        if (strong) { out.add(s); if (/ /.test(s)) out.add(s.replace(/\s+/g, "")); }
+      } else if (x && typeof x === "object") privateWords(x, out, (deep || 0) + 1);
+    }
+    return out;
+  }
   function mask(v, extra) {
     if (typeof v === "string") return maskString(v, extra);
     if (Array.isArray(v)) return v.map((x) => mask(x, extra));
     if (v && typeof v === "object") {
       const o = {};
-      for (const k of Object.keys(v)) o[k] = mask(v[k], extra);
+      for (const k of Object.keys(v)) o[k] = PRIVATE_KEY.test(k) && (typeof v[k] === "number" || (typeof v[k] === "string" && v[k])) ? "[private]" : mask(v[k], extra);
       return o;
     }
     return v;
@@ -182,6 +199,6 @@
     try { return new URL(u).hostname.replace(/^www\./, "") || "Other"; } catch (e) { return b || "Other"; }
   }
 
-  g.__lazyDbgCore = { safe, clip, describe, labelOf, fieldValue, scrubString, mask, maskString, atsOf, SECRET_KEY };
+  g.__lazyDbgCore = { safe, clip, describe, labelOf, fieldValue, scrubString, privateWords, mask, maskString, atsOf, SECRET_KEY };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyDbgCore;
 })(typeof self !== "undefined" ? self : globalThis);

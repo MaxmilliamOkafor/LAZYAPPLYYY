@@ -274,7 +274,7 @@
       snapshotAll(request.why || "Snapshot asked for in the Debugger").then((n) => sendResponse({ tabs: n }));
       return true;
     }
-    if (QUIET.test(name)) return;
+    if (QUIET.test(name) || /^LAZY_(RUN_VIEW|IS_RUN_TAB)$/.test(name)) return; // asked every second: half of the log
     const tabId = sender && sender.tab ? sender.tab.id : null;
     log("msg", "debug", "Message " + name + (sender && sender.tab ? " from tab " + tabId : sender && sender.url ? " from " + C.clip(sender.url.replace(/^chrome-extension:\/\/[^/]+\//, ""), 60) : ""), request, Object.assign({ tab: tabId, url: C.clip(C.scrubString((sender && sender.url) || ""), 300) }, ctx.run ? jobFor(tabId) : {}));
   });

@@ -199,6 +199,7 @@
         }
       }
       seg.dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+      seg.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); // the one React listens to
     } catch (e) {}
     return clean() === want;
   }
@@ -361,7 +362,19 @@
     if (server && typeof server === "object" && !server.found) return server;
     return { found: false, email: null, password: null };
   }
-  const saveWorkdayAccount = async (company, email, password) => rememberAccount("workday", company, email, password);
+  // A new account is being made with this password: what was refused before
+  // was another one. Without this the Sign In page that follows found no usable
+  // password, pressed Create Account again, and so on until the job was left.
+  const saveWorkdayAccount = async (company, email, password) => {
+    const done = rememberAccount("workday", company, email, password);
+    const tenant = String(company || "").toLowerCase();
+    const it = acct.issues[tenant];
+    if (done && it && Array.isArray(it.failed) && it.failed.includes("saved")) {
+      acct.issues = Object.assign({}, acct.issues, { [tenant]: Object.assign({}, it, { failed: it.failed.filter((k) => k !== "saved") }) });
+      try { chrome.storage.local.set({ [WD_ISSUES]: acct.issues }); } catch (e) {}
+    }
+    return done;
+  };
 
   /** iCIMS with no saved sign-in anywhere: the user's own email + local password, never a shared login. */
   function icimsFallback(company) {
@@ -891,5 +904,90 @@
     }, true);
   }
 
-  g.__lazyAts = { softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
+  // ------------------------------------------- Workday: Apply Manually --
+  // A Workday application starts with "Apply Manually". "Autofill with Resume"
+  // is used only where a company offers nothing else: there Workday reads the
+  // jobs and schools out of the file itself, often wrongly, and the mistakes
+  // then have to be undone. The resume is still uploaded, on My Experience.
+  const POPUP = '[data-uxi-widget-type="popup"], [role="dialog"]';
+  const seen = (el) => !!(el && el.getClientRects().length);
+  const wdLog = (lvl, m) => { try { if (self.__lazyDbg) self.__lazyDbg.log("job", lvl, m); } catch (e) {} };
+  const wdKey = () => {
+    let p = location.pathname;
+    try { p = decodeURIComponent(p); } catch (e) {}
+    return "lazyWdStart:" + location.host + p.replace(/\/apply(\/.*)?$/i, "");
+  };
+  function wdOption(scopes, id, text) {
+    for (const box of document.querySelectorAll(scopes)) {
+      const all = Array.from(box.querySelectorAll('a, button, [role="button"], [role="menuitem"]')).filter(seen);
+      const el = all.find((x) => x.getAttribute("data-automation-id") === id) || all.find((x) => text.test(String(x.textContent || "").trim()));
+      if (el) return el;
+    }
+    return null;
+  }
+  const wdManual = (s) => wdOption(s, "applyManually", /^apply manually$/i);
+  const wdAuto = (s) => wdOption(s, "autofillWithResume", /^autofill with resume$/i);
+  async function wdChoose(scopes, ms) {
+    for (let t = 0, auto = 0; t <= ms; t += 200) {
+      const m = wdManual(scopes);
+      if (m) return m;
+      // Only the other one so far: the list may still be drawing.
+      if (wdAuto(scopes) && ++auto > 10) {
+        try { sessionStorage.setItem(wdKey(), "auto"); } catch (e) {}
+        wdLog("info", 'Workday: this company offers no "Apply Manually", using "Autofill with Resume"');
+        return wdAuto(scopes);
+      }
+      await sleep(200);
+    }
+    return null;
+  }
+  async function wdStart() {
+    // Already inside the "Autofill with Resume" version (a saved link, or the
+    // other button was pressed): changed over, once per job, before anything
+    // is filled.
+    const step = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+    if (step && /\/apply\/autofillWithResume\/?$/i.test(location.pathname) && /autofill with resume/i.test(step.textContent || "")) {
+      let done = "1";
+      try { done = sessionStorage.getItem(wdKey()); sessionStorage.setItem(wdKey(), done || "moved"); } catch (e) { done = "1"; }
+      if (!done) {
+        wdLog("info", 'Workday: changing from "Autofill with Resume" to "Apply Manually"');
+        location.replace(location.pathname.replace(/autofillWithResume\/?$/i, "applyManually") + location.search);
+        await sleep(30000);
+        return null;
+      }
+    }
+    if (step && !document.querySelector('div[data-automation-id="applyAdventurePage"]')) {
+      await sleep(2000); // the page settles between steps
+      return null;
+    }
+    return wdChoose('div[data-automation-id="applyAdventurePage"], ' + POPUP, 5000);
+  }
+  async function wdPopup(btn) {
+    btn.click();
+    await sleep(600);
+    const x = await wdChoose(POPUP, 5000);
+    if (x) x.click();
+    return true;
+  }
+
+  // Sign In / Create Account used to be pressed three times in a row, which
+  // sent the form three times (failed sign-ins count towards a locked account,
+  // and Workday answered some with its maintenance page). Now: once, and again
+  // only when nothing at all happened.
+  let pressWorked = false;
+  async function pressTook(b) {
+    pressWorked = false;
+    const here = location.href;
+    const said = () => Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"], [data-automation-id*="inputAlert"]')).filter(seen).map((x) => x.textContent).join("|");
+    const before = said();
+    const busyNow = () => Array.from(document.querySelectorAll('[aria-busy="true"], [data-automation-id*="loading" i], [data-automation-id*="spinner" i], [role="progressbar"]')).some(seen);
+    for (let t = 0; t < 4000; t += 200) {
+      await sleep(200);
+      if (!b.isConnected || !seen(b) || location.href !== here || said() !== before || busyNow()) { pressWorked = true; return true; }
+    }
+    return false;
+  }
+  const pressed = () => pressWorked;
+
+  g.__lazyAts = { pressTook, pressed, wdStart, wdPopup, softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
 })();

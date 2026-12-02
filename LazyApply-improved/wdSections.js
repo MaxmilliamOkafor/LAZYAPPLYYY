@@ -50,7 +50,13 @@
 
   function jobs(profile) {
     const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
-    return list.filter((w) => w && (str(w.jobTitle) || nameOf(w.company)));
+    // Jobs that fill every required box first: a job without a company or
+    // dates cannot get past the page, and nothing is made up for it.
+    const all = list.filter((w) => w && (str(w.jobTitle) || nameOf(w.company)));
+    return all.filter(complete).concat(all.filter((w) => !complete(w)));
+  }
+  function complete(w) {
+    return !!(str(w.jobTitle) && nameOf(w.company) && workValue(w, "start") && (isCurrent(w) || workValue(w, "end")));
   }
   // Languages in the profile, each once: [{language, level}].
   function languages(profile) {
@@ -358,6 +364,71 @@
     return keep;
   }
 
-  g.__lazyWdSections = { fix, isCurrentGroup, parseDate, links, languages, fieldOfStudy, entryOf, fieldOf, mmYYYY };
+  // ------------------------------------------------- adding the entries --
+  // With "Apply Manually" the sections start empty: one entry is added for each
+  // job and school of the profile. Languages and skills are not added (they
+  // are optional, and what they ask for is not always in the profile).
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const shown = (el) => !!(el && el.getClientRects().length && !el.disabled);
+  const HEAD = { work: /^(work|professional|employment) (experience|history)|^experience$/i, edu: /^education/i };
+  const addIn = (box) => {
+    const b = Array.from(box.querySelectorAll("button")).filter(shown);
+    return b.find((x) => x.getAttribute("data-automation-id") === "add-button" && /^add( another)?$/i.test(str(x.textContent))) ||
+      b.find((x) => /^add( another)?$/i.test(str(x.textContent))) || null;
+  };
+  function sectionOf(kind) {
+    for (const x of document.querySelectorAll('[role="group"][aria-labelledby$="-section"]')) if (kindOf(x.getAttribute("aria-labelledby")) === kind) return x;
+    const heads = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,[role="heading"]'));
+    const h = heads.find((x) => HEAD[kind].test(str(x.textContent)));
+    // The smallest part of the page with this heading and an Add button, never
+    // one that takes in another section as well.
+    for (let box = h && h.parentElement, k = 0; box && box !== document.body && k < 6; box = box.parentElement, k++) {
+      if (heads.some((x) => x !== h && box.contains(x) && !/\d\s*$/.test(str(x.textContent)) && !h.contains(x))) return null;
+      if (addIn(box)) return box;
+    }
+    return null;
+  }
+  function countIn(box, kind) {
+    const n = groupsIn(box, kind).length;
+    if (n) return n;
+    const id = kind === "work" ? /jobtitle/i : /schoolname|--school/i;
+    return Array.from(box.querySelectorAll("input")).filter((x) => id.test(x.id + " " + (x.name || "") + " " + (x.getAttribute("data-automation-id") || ""))).length;
+  }
+  async function addEntries(profile) {
+    const W = jobs(profile);
+    const want = { work: W.filter(complete).length, edu: schools(profile).length };
+    const said = [];
+    for (const kind of ["work", "edu"]) {
+      try {
+        let added = 0;
+        for (let i = 0; i < 15; i++) {
+          const box = sectionOf(kind);
+          if (!box) break;
+          const n = countIn(box, kind);
+          if (n >= want[kind]) break;
+          const b = addIn(box);
+          if (!b) break;
+          b.click();
+          let grew = false;
+          for (let t = 0; t < 5000 && !grew; t += 150) {
+            await sleep(150);
+            const now = sectionOf(kind);
+            grew = !!now && countIn(now, kind) > n;
+          }
+          if (!grew) break; // never more clicks than entries seen
+          added++;
+          await sleep(200);
+        }
+        if (added) said.push(added + (kind === "work" ? " jobs" : " schools"));
+      } catch (e) {}
+    }
+    try {
+      const left = W.length - want.work;
+      if (self.__lazyDbg && (said.length || left)) self.__lazyDbg.log("field", left ? "warn" : "info", "Workday My Experience: " + (said.length ? "added " + said.join(" and ") : "nothing added") + (left ? "; " + left + " job(s) without a title, company, month or year in your profile not added" : ""));
+    } catch (e) {}
+    return true;
+  }
+
+  g.__lazyWdSections = { addEntries, fix, isCurrentGroup, parseDate, links, languages, fieldOfStudy, entryOf, fieldOf, mmYYYY };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyWdSections;
 })(typeof self !== "undefined" ? self : globalThis);

@@ -1004,7 +1004,9 @@ const allUrls = [
   "https://*.myworkdayjobs.com/en-US/*/job/*",
   "https://*.myworkdayjobs.com/en-US/*/login*",
   "https://*.myworkdayjobs.com/en-US/*/job/*/apply/autofillWithResume",
+  "https://*.myworkdayjobs.com/en-US/*/job/*/apply/applyManually",
   "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/autofillWithResume",
+  "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/applyManually",
   // "https://recruitcrm.io/apply/*/*",
   // "*://www.linkedin.com/jobs/view/*",
   // // "*://in.indeed.com/viewjob*",
@@ -1285,6 +1287,46 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
       sendResponse({ ok: !!(mine && st && st.isAutomationActive && !st.isPaused) });
     } catch (e) { sendResponse({ ok: false }); }
   })();
+  return true;
+});
+// Is Job Genie tailoring or attaching in this tab? (tailorSync.js, frames)
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_TAILOR_STATE") return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null) return;
+  chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => document.documentElement.getAttribute("data-jobgenie-tailor") || "" }, (r) => {
+    void chrome.runtime.lastError;
+    const m = /^working\|(\d+)$/.exec((r && r[0] && r[0].result) || "");
+    sendResponse({ working: !!m && Date.now() - Number(m[1]) < 100000 });
+  });
+  return true;
+});
+// Job Genie (the user's own extension, and no other) fills with the same
+// answers when LazyApply is installed: these settings, inside this browser
+// only. No sign-in, token, date of birth or resume file is handed over.
+const JOB_GENIE_ID = "dadahlhennmkflfekdlbmnomnkphkmhg";
+const SHARED_CONFIRMED = { sponsorship: "", };
+function sharedAnswers(std, profile) {
+  std = std || {};
+  const rd = (profile && profile.resume_data) || {};
+  const p = rd.personalInformation || {}, m = rd.miscellaneous || {};
+  const word = (x) => String((x && typeof x === "object" ? x.label || x.value || x.name : x) || "").trim();
+  const amount = String(m.expectedSalaryAmount || m.expectedSalary || "").trim();
+  const out = {
+    expected_salary: std.salary || (amount ? (amount + " " + word(m.expectedSalaryCurrency)).trim() : ""),
+    notice_period: std.notice || word(m.noticePeriod),
+    willing_to_relocate: std.relocate || word(m.willingToRelocation).toLowerCase(),
+    willing_to_travel: std.travel || "", drivers_license: std.driving || "", needs_accommodation: std.accommodation || "", how_heard: std.heardAbout || "",
+    sponsorship_required: std.sponsorAny || SHARED_CONFIRMED.sponsorship,
+    gender: word(p.gender), city: word(p.city), state: word(p.state || p.county), country: word(p.country), citizenship: word(p.citizenship || m.citizenship),
+    work_authorized_countries: (Array.isArray(m.authorisedToWork) ? m.authorisedToWork : String(m.authorisedToWork || "").split(/[,;/]+/)).map(word).filter(Boolean),
+  };
+  for (const k of Object.keys(out)) if (!out[k] || !out[k].length) delete out[k];
+  return out;
+}
+chrome.runtime.onMessageExternal.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_SHARED_ANSWERS" || !sender || sender.id !== JOB_GENIE_ID) return;
+  chrome.storage.local.get(["lazyStdAnswers", "lazyAnswerProfile"], (r) => { void chrome.runtime.lastError; sendResponse({ ok: true, answers: sharedAnswers(r && r.lazyStdAnswers, r && r.lazyAnswerProfile) }); });
   return true;
 });
 // May this Workday page be opened again? Only in the tab of a running run,
@@ -1579,7 +1621,9 @@ function isUrlInAllowedPatterns(url) {
     "https://*.myworkdayjobs.com/en-US/*/job/*",
     "https://*.myworkdayjobs.com/en-US/*/login*",
     "https://*.myworkdayjobs.com/en-US/*/job/*/apply/autofillWithResume",
+    "https://*.myworkdayjobs.com/en-US/*/job/*/apply/applyManually",
     "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/autofillWithResume",
+    "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/applyManually",
     "https://*.indeed.com/*",
     "https://*.simplyhired.com/*",
     "https://*.linkedin.com/jobs/*",
@@ -1680,7 +1724,7 @@ const skipOnce = { key: "" };
 const wdApplyOpen = {};
 function noteWorkdayApply(tabId, url, idx) {
   if (/myworkday(jobs|site)?\.com\/.*\/(apply|job\/[^?#]*\/apply)/i.test(url) && !/jobTasks\/completed/i.test(url)) {
-    wdApplyOpen[tabId] = { idx, at: Date.now() };
+    wdApplyOpen[tabId] = { idx, at: Date.now(), url: String(url).split("#")[0] };
     chrome.storage.session && chrome.storage.session.set({ ["wdApply_" + tabId]: wdApplyOpen[tabId] }).catch(() => {});
   }
 }
@@ -1691,6 +1735,50 @@ async function filledByUs(tabId, idx) {
   }
   return !!(v && v.idx === idx);
 }
+// Workday's "completed applications" page, or the careers home with the new
+// application's ID: Workday goes to one of these only after Submit.
+const WD_DONE = /myworkday(jobs|site)?\.com\/.*\/jobTasks\/completed\/application/i;
+const WD_DONE_ID = /myworkday(jobs|site)?\.com\/[^#]*[?&]Job_Application_ID=[0-9a-f]{16,}/i;
+async function jobWasSent(tabId, url, link, idx) {
+  const u = String(url || "");
+  const pressed = !!link && (link.status === "submit_clicked" || link.currentState === "submit_clicked");
+  if (WD_DONE.test(u) || WD_DONE_ID.test(u)) return pressed || (await filledByUs(tabId, idx));
+  return pressed && (/[?&](LeverAppId|Job_Application_ID)=/i.test(u) || /(thank[-_ ]?you|thanks|application[-_](received|submitted|complete)|\/confirmation|\/success|applied[-_]successfully)/i.test(u));
+}
+// Workday sometimes opens the account page or its maintenance page in the
+// middle of signing in. The application itself is still there: it is opened
+// again (twice per job at most) instead of leaving the job.
+const WD_STRAY = /^https:\/\/([^/]+\.myworkday(jobs|site)\.com\/(.*\/)?userHome(?![^/?#])|community\.workday\.com\/maintenance-page)/i;
+const strayBack = {};
+async function backToApplication(tabId, url, link, idx) {
+  if (!WD_STRAY.test(String(url || "")) || !link || link.status === "submit_clicked" || link.currentState === "submit_clicked" || link.status === "completed") return false;
+  let v = wdApplyOpen[tabId];
+  if (!v && chrome.storage.session) {
+    try { v = (await chrome.storage.session.get("wdApply_" + tabId))["wdApply_" + tabId]; } catch (e) {}
+  }
+  // Only to the address this very job's application had.
+  if (!v || v.idx !== idx || !/^https:\/\/[^/]+\.myworkday(jobs|site)\.com\/.*\/apply/i.test(String(v.url || ""))) return false;
+  const key = "wdBack_" + tabId + "_" + idx + "_" + v.url.slice(-80);
+  let n = strayBack[key];
+  if (n == null && chrome.storage.session) {
+    try { n = (await chrome.storage.session.get(key))[key]; } catch (e) {}
+  }
+  n = n || 0;
+  if (n >= 2) return false;
+  strayBack[key] = n + 1;
+  if (chrome.storage.session) chrome.storage.session.set({ [key]: n + 1 }).catch(() => {});
+  if (self.LazyDebug) self.LazyDebug.log("job", "info", "Workday opened " + (/maintenance/i.test(url) ? "its maintenance page" : "the account page") + " in the middle of the application: opening the application again (" + (n + 1) + " of 2)", null, { tab: tabId });
+  await new Promise((r) => setTimeout(r, /maintenance/i.test(url) ? 3000 : 500));
+  const now = await chrome.tabs.get(tabId).catch(() => null);
+  if (!now || now.url !== url) return true; // moved on by itself
+  await chrome.tabs.update(tabId, { url: v.url });
+  return true;
+}
+globalThis.noteWorkdayApply = noteWorkdayApply;
+globalThis.jobWasSent = jobWasSent;
+globalThis.backToApplication = backToApplication;
+globalThis.strayReason = (url) => strayReason(url);
+const strayReason = (url) => /maintenance-page/i.test(url) ? "Stuck: Workday opened its maintenance page" : WD_STRAY.test(url) ? "Stuck: Workday opened the account page instead of the application (sign-in did not finish)" : "";
 async function skipToNextUrl(applicationState, tabId) {
   console.log("Skipping current job");
 
@@ -1729,6 +1817,7 @@ async function skipToNextUrl(applicationState, tabId) {
         workdayDone = true;
         skipReason = "Submitted: the company opened its own confirmation page";
       }
+      if (strayReason(u)) skipReason = strayReason(u);
       if (/^https:\/\/jobs\.workable\.com\/login/i.test(u)) skipReason = "Workable asked for a Workable account sign-in for this job (it cannot be applied to without one)";
       if (!userAtsCredsSet && /^https:\/\/[^/]*\.icims\.com\//i.test(u)) skipReason = "iCIMS needs your own sign-in: save it on the extension's Credentials page (iCIMS jobs are skipped until then)";
       else if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(u)) skipReason = "Workday needs an email for its account: save your sign-in on the Credentials page";
@@ -1854,6 +1943,7 @@ chrome.tabs.onUpdated.addListener(async function (tabId, changeInfo, tab) {
               }
               const still = (await chrome.storage.local.get("applicationState")).applicationState;
               if (!still || !still.isAutomationActive || still.currentIndex !== idx) return;
+              if (await backToApplication(tabId, tab.url, (still.links || [])[idx], idx)) { skipOnce.key = ""; return; }
               skipToNextUrl(state.applicationState, tabId);
             }
           } catch (err) {
