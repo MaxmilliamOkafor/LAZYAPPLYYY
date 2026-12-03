@@ -109,6 +109,9 @@
   const lastVal = new WeakMap();
   function noteValue(el, prop, v) {
     if (!el || el.nodeType !== 1) return;
+    // Elements not on the page are scripts' own test elements (jQuery's
+    // feature check sets value "t" on a detached input at every load): not fills.
+    if (!el.isConnected) return;
     const key = prop + ":" + String(v).slice(0, 200);
     if (lastVal.get(el) === key) return;
     lastVal.set(el, key);

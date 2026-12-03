@@ -1023,8 +1023,16 @@
     return !!where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
   };
   const STATUS_LIST = (t, real) => /\b(status|basis|eligib\w*|right to work|authori[sz]\w*)\b/.test(t) && real.some((o) => /\bcitizen\b/.test(norm(o))) && real.some((o) => /\b(visa|permit|sponsor\w*)\b/.test(norm(o)));
+  // "...authorised to work in the country you currently reside in?": that
+  // country is the one in the profile, so the question is read with its name.
+  const HOME_Q = /\b(the )?country (that |where |in which )?you (currently )?(reside|live|are (currently )?(based|located|living|residing|resident))( in)?\b|\byour (current )?country of residence\b|\bthe country of your (current )?residence\b|\byour (current )?(home )?country\b/;
+  function withHome(question, profile) {
+    const home = String(personal(profile).country || "").trim();
+    const n = norm(question);
+    return home && HOME_Q.test(n) ? n.replace(HOME_Q, " " + norm(home) + " ") : question;
+  }
   function answerFor(q, profile, jobPlace) {
-    const question = String((q && (q.question || q.label)) || "");
+    const question = withHome(String((q && (q.question || q.label)) || ""), profile);
     const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
     const t = norm(question);
     if (!t || !opts.length) return null;

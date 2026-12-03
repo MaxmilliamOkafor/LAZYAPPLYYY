@@ -1640,7 +1640,9 @@ async function notePanel(tabId, msg) {
 }
 
 function isUrlInAllowedPatterns(url) {
-  if (!userAtsCredsSet && /^https:\/\/[^/]*\.icims\.com\//i.test(String(url || ""))) {
+  // iCIMS: with no saved sign-in, the account is opened under the user's own e-mail
+  // (atsControls icimsFallback); only with no e-mail known at all is it skipped.
+  if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.icims\.com\//i.test(String(url || ""))) {
     return false;
   }
   if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(String(url || ""))) {
@@ -1714,6 +1716,71 @@ function isUrlInAllowedPatterns(url) {
     "https://*.ziprecruiter.com/jobs-search*",
     "https://*.ziprecruiter.com/jobs*",
     "https://www.dice.com/*",
+    // Sites atsMulti.js applies on.
+    "https://*.teamtailor.com/*",
+    "https://jobs.smartrecruiters.com/*",
+    "https://jobs.jobvite.com/*",
+    "https://apply.jobvite.com/*",
+    "https://apply.app.jobvite.com/*",
+    "https://apply.talemetry.com/*",
+    "https://join.com/*",
+    "https://www.join.com/*",
+    "https://*.pinpointhq.com/*",
+    "https://*.jobs.personio.de/*",
+    "https://*.jobs.personio.com/*",
+    "https://*.softgarden.io/*",
+    "https://*.recruitee.com/*",
+    "https://*.breezy.hr/*",
+    "https://*.bamboohr.com/*",
+    "https://*.careers.hibob.com/*",
+    "https://emp.jobylon.com/*",
+    "https://www.comeet.com/*",
+    "https://comeet.com/*",
+    "https://www.comeet.co/*",
+    "https://comeet.co/*",
+    "https://*.zohorecruit.com/*",
+    "https://*.zohorecruit.eu/*",
+    "https://*.zohorecruit.in/*",
+    "https://*.zohorecruit.com.au/*",
+    "https://*.zohorecruit.ca/*",
+    "https://*.paylocity.com/*",
+    "https://*.oraclecloud.com/hcmUI/CandidateExperience/*",
+    "https://*.oraclecloud.eu/hcmUI/CandidateExperience/*",
+    "https://careers.oracle.com/*",
+    "https://jobs.dayforcehcm.com/*",
+    "https://*.hire.trakstar.com/*",
+    "https://*.freshteam.com/*",
+    "https://careers.jobscore.com/*",
+    "https://*.hiringthing.com/*",
+    "https://jobs.gusto.com/*",
+    "https://*.catsone.com/*",
+    "https://*.ripplehire.com/*",
+    "https://careers.kula.ai/*",
+    "https://*.applytojob.com/*",
+    "https://jobs.gohire.io/*",
+    "https://app.gohire.io/*",
+    "https://jobs.polymer.co/*",
+    "https://*.careers-page.com/*",
+    "https://careers-page.com/*",
+    "https://*.teamdash.com/*",
+    "https://*.traffit.com/*",
+    "https://*.heyrecruit.de/*",
+    "https://candidate.hr-manager.net/*",
+    "https://*.isolvedhire.com/*",
+    "https://jobs.gem.com/*",
+    "https://*.revolutpeople.com/*",
+    "https://*.people-jobs.com/*",
+    "https://myjobs.adp.com/*",
+    "https://workforcenow.adp.com/*",
+    "https://*.avature.net/*",
+    "https://*.successfactors.com/*",
+    "https://*.successfactors.eu/*",
+    "https://*.sapsf.com/*",
+    "https://*.sapsf.eu/*",
+    "https://*.taleo.net/*",
+    "https://*.brassring.com/*",
+    "https://*.clearcompany.com/*",
+    "https://*.hrmdirect.com/*",
   ];
 
   return patterns.some((pattern) => {
@@ -1874,7 +1941,7 @@ async function skipToNextUrl(applicationState, tabId) {
       }
       if (strayReason(u)) skipReason = strayReason(u);
       if (/^https:\/\/jobs\.workable\.com\/login/i.test(u)) skipReason = "Workable asked for a Workable account sign-in for this job (it cannot be applied to without one)";
-      if (!userAtsCredsSet && /^https:\/\/[^/]*\.icims\.com\//i.test(u)) skipReason = "iCIMS needs your own sign-in: save it on the extension's Credentials page (iCIMS jobs are skipped until then)";
+      if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.icims\.com\//i.test(u)) skipReason = "iCIMS needs an e-mail for its account: add one to your LazyApply profile or save your sign-in on the Credentials page";
       else if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(u)) skipReason = "Workday needs an email for its account: save your sign-in on the Credentials page";
     } catch (e) {}
     if (self.LazyDebug) await self.LazyDebug.snapshot(tabId, "Before skipping: " + (skipReason === "URL pattern not allowed" ? "the page is not an application form" : skipReason));
