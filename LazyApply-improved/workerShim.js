@@ -59,7 +59,9 @@
           chrome.runtime.sendMessage({ type: "PARALLEL_WHOAMI" }, (r) => {
             if (chrome.runtime.lastError || !r) {
               // The background may be waking up: ask again a few times.
-              if (tries < 5) return setTimeout(ask, 400 * tries);
+              // Giving up makes the tab think it is not part of the run, and it
+              // then sits idle: keep asking for up to ~30 s.
+              if (tries < 12) return setTimeout(ask, Math.min(400 * tries, 4000));
               return resolve(null);
             }
             resolve(r.worker ? { sfx: "@w" + r.worker, main: !!r.main, info: r } : null);

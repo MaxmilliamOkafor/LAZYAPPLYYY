@@ -1,0 +1,143 @@
+/*
+ * Awake timers: keeps the application script moving in a tab that is not in
+ * view (several tabs applying at once, a covered or minimised window).
+ *
+ * Chrome slows the timers of a hidden page to once a second, and after five
+ * minutes to once a MINUTE for chains of timers. The application script is
+ * made of such chains (click, wait, type, wait ...), so a tab that was not in
+ * front looked frozen. While the page is hidden, this file asks the
+ * extension's background to time the waits instead (its timers are not
+ * slowed) and runs the step when the answer comes back.
+ *
+ * Only the extension's own script world is touched, never the page's timers.
+ * While the page is in view, the browser's own timers are used, unchanged.
+ */
+(function () {
+  "use strict";
+  if (window.__lazyAwakeTimers) return;
+  // Only in the extension's own script world (never the page's).
+  try { if (!(chrome && chrome.runtime && chrome.runtime.id && chrome.runtime.connect)) return; } catch (e) { return; }
+  window.__lazyAwakeTimers = true;
+
+  const native = {
+    setTimeout: window.setTimeout.bind(window),
+    clearTimeout: window.clearTimeout.bind(window),
+    setInterval: window.setInterval.bind(window),
+    clearInterval: window.clearInterval.bind(window),
+  };
+  const ID0 = 2000000000; // our ids never collide with the browser's
+  let seq = ID0;
+  const jobs = new Map(); // id -> { fn, args, ms, due, every, nativeId }
+  let port = null;
+
+  const hidden = () => document.visibilityState === "hidden";
+
+  function connect() {
+    if (port) return port;
+    try {
+      port = chrome.runtime.connect({ name: "lazy-awake-timers" });
+    } catch (e) {
+      port = null;
+      return null;
+    }
+    port.onMessage.addListener((m) => {
+      const j = m && jobs.get(m.id);
+      if (j && !j.nativeId) fire(m.id, j);
+    });
+    port.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      port = null;
+      // The background restarted: ask again for every wait still running.
+      const now = Date.now();
+      for (const [id, j] of jobs) if (!j.nativeId) send(id, Math.max(0, j.due - now));
+    });
+    return port;
+  }
+
+  function send(id, ms) {
+    const j = jobs.get(id);
+    if (!j) return;
+    const p = connect();
+    try {
+      if (!p) throw new Error("no port");
+      p.postMessage({ id, ms });
+    } catch (e) {
+      // Extension reloaded or unreachable: fall back to the browser's timer.
+      port = null;
+      j.nativeId = native.setTimeout(() => fire(id, j), ms);
+    }
+  }
+
+  function run(j) {
+    if (typeof j.fn === "function") j.fn.apply(window, j.args);
+    else (0, eval)(String(j.fn)); // string form, as setTimeout allows
+  }
+
+  function fire(id, j) {
+    if (j.every == null) jobs.delete(id);
+    else {
+      j.due = Date.now() + j.every;
+      j.nativeId = 0;
+      schedule(id, j);
+    }
+    try {
+      run(j);
+    } catch (e) {
+      native.setTimeout(() => { throw e; }, 0); // report, never break the loop
+    }
+  }
+
+  function schedule(id, j) {
+    const ms = Math.max(0, j.due - Date.now());
+    if (hidden()) send(id, ms);
+    else j.nativeId = native.setTimeout(() => fire(id, j), ms);
+  }
+
+  function add(fn, ms, args, repeat) {
+    ms = Math.max(0, Number(ms) || 0);
+    const id = ++seq;
+    const j = { fn, args, ms, due: Date.now() + ms, every: repeat ? Math.max(4, ms) : null, nativeId: 0 };
+    jobs.set(id, j);
+    schedule(id, j);
+    return id;
+  }
+
+  function clear(id) {
+    if (typeof id === "number" && id > ID0) {
+      const j = jobs.get(id);
+      if (j) {
+        jobs.delete(id);
+        if (j.nativeId) native.clearTimeout(j.nativeId);
+      }
+      return;
+    }
+    native.clearTimeout(id);
+    native.clearInterval(id);
+  }
+
+  window.setTimeout = function (fn, ms) {
+    // Zero-delay ticks are not slowed in the same way: leave them native.
+    if (!hidden() || !(Number(ms) > 0)) return native.setTimeout.apply(null, arguments);
+    return add(fn, ms, Array.prototype.slice.call(arguments, 2), false);
+  };
+  window.setInterval = function (fn, ms) {
+    if (!hidden()) return native.setInterval.apply(null, arguments);
+    return add(fn, ms, Array.prototype.slice.call(arguments, 2), true);
+  };
+  window.clearTimeout = clear;
+  window.clearInterval = clear;
+
+  // Back in view: hand the waits still running back to the browser.
+  // Going out of view: take over the browser's own timers set while in view
+  // is not possible, but every new wait from now on is kept awake.
+  document.addEventListener("visibilitychange", () => {
+    if (hidden()) return;
+    const now = Date.now();
+    for (const [id, j] of jobs) {
+      if (j.nativeId) continue;
+      j.nativeId = native.setTimeout(() => fire(id, j), Math.max(0, j.due - now));
+    }
+  });
+
+  window.__lazyAwake = { native, pending: () => jobs.size };
+})();

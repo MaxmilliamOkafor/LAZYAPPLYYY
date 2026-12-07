@@ -38,6 +38,11 @@
   const MIN_JOBS = 400; // shorter lists keep the normal single tab
   const WATCH_ALARM = "lazyapply-parallel-watch";
   const HARD_TIMEOUT_MS = 15 * 60 * 1000; // a job still open after this is moved on from
+  const QUIET_MS = 5 * 60 * 1000; // a tab where nothing at all happened for this long is moved on from
+  // Last sign of life of each worker tab: its page loading or changing, or its
+  // application script writing its progress.
+  const lastSeen = new Map();
+  const touch = (tabId) => lastSeen.set(Number(tabId), Date.now());
   const PENDING = new Set(["pending", undefined, null, ""]);
 
   const store = chrome.storage.local;
@@ -45,9 +50,14 @@
   let run = null; // the active run (mirrored in storage under RUN_KEY)
   let lock = Promise.resolve();
   // Runs fn after every earlier call has finished (one change at a time).
+  // A step that never ends (a browser call that hangs on a stuck tab) is let
+  // go after STEP_MAX_MS, so it cannot freeze every tab and the watchdog.
+  const STEP_MAX_MS = 90 * 1000;
   const serial = (fn) => {
     const p = lock.then(fn, fn);
-    lock = p.catch(() => {});
+    let t;
+    const capped = Promise.race([p, new Promise((res) => { t = setTimeout(() => { try { if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Parallel tabs: a step took over 90 s; the other tabs carry on"); } catch (e) {} res(); }, STEP_MAX_MS); })]);
+    lock = capped.catch(() => {}).finally(() => clearTimeout(t));
     return p;
   };
   const save = () => (run ? store.set({ [RUN_KEY]: run }) : store.remove(RUN_KEY));
@@ -205,6 +215,8 @@
         const tab = win && win.tabs && win.tabs[0];
         if (!tab) continue;
         run.windows.push(win.id);
+        // Chrome's Memory Saver must never unload a tab that is applying.
+        try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
         // Slot 1 takes the Workday jobs, the other slots the rest.
         run.workers[tab.id] = { slot, windowId: win.id, idx: null, site: "", claimedAt: 0, waiting: false, lane: lanes ? (slot === 1 ? "workday" : "other") : null };
         firstTabs.push(tab.id);
@@ -280,6 +292,7 @@
     w.idx = pick;
     w.site = siteKey(links[pick].url);
     w.claimedAt = Date.now();
+    touch(tabId);
     w.creditsAtClaim = run.master.emailApplyDetails && typeof run.master.emailApplyDetails.creditsRemaining === "number" ? run.master.emailApplyDetails.creditsRemaining : null;
     links[pick].status = "pending";
     const doneNow = links.filter((l, i) => !PENDING.has(l.status) && i !== pick).length;
@@ -333,6 +346,8 @@
     chrome.storage.onChanged.addListener((ch, area) => {
       if (area !== "local" || !run) return;
       for (const k of Object.keys(ch)) {
+        const any = /@w(\d+)$/.exec(k);
+        if (any && run.workers[any[1]]) touch(any[1]);
         const m = /^applicationState@w(\d+)$/.exec(k);
         const w = m && run.workers[m[1]];
         const l = w && w.idx != null && ch[k].newValue && ch[k].newValue.links && ch[k].newValue.links[w.idx];
@@ -443,6 +458,7 @@
       chrome.tabs.sendMessage(id, { type: "AUTOMATION_STATE_CHANGED", isPaused: paused }).catch(() => {});
     }
     await save();
+    if (!paused) for (const id of workerIds()) touch(id); // time spent paused is not "nothing happened"
     if (!paused) for (const id of workerIds()) if (run && run.workers[id] && run.workers[id].waiting) await claimNext(id);
     broadcast();
   }
@@ -509,6 +525,7 @@
   async function onTabUpdated(tabId, changeInfo, tab) {
     await ready;
     if (!isWorker(tabId)) return false;
+    touch(tabId);
     if (!tab || !tab.url || run.workers[tabId].idx == null) return true;
     if (!(changeInfo.url || changeInfo.status === "complete")) return true;
     if (changeInfo.status === "complete" && /^https?:/i.test(tab.url)) {
@@ -600,9 +617,21 @@
         if (run.master.isPaused) continue;
         const key = wkey("jobTimeoutSet", id);
         const jt = ((await store.get(key)) || {})[key];
-        const late = (jt && jt.time && Date.now() - jt.time > jt.timeoutMs) || Date.now() - w.claimedAt > HARD_TIMEOUT_MS;
+        // The background just restarted (nothing remembered yet): start counting now.
+        if (!lastSeen.has(id)) touch(id);
+        const seen = Math.max(lastSeen.get(id) || 0, w.claimedAt || 0);
+        const quiet = Date.now() - seen > QUIET_MS;
+        const late = (jt && jt.time && Date.now() - jt.time > jt.timeoutMs) || Date.now() - w.claimedAt > HARD_TIMEOUT_MS || quiet;
         if (!late) continue;
         const link = run.master.links[w.idx];
+        if (quiet) {
+          try { if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Tab " + w.slot + ": nothing happened on the page for 5 minutes, moving on"); } catch (e) {}
+          chrome.tabs
+            .sendMessage(id, { type: "AUTOMATION_CONTROL_MESSAGE", message: { automationControlMessageMain: "This page stopped responding", automationControlMessage: "Moving to the next job...", automationControlProgressBar: false } })
+            .catch(() => {});
+          await finishJob(id, { status: "skipped", list: "skippedLinks", entry: { url: link.url, timestamp: new Date().toISOString(), reason: "Stuck: nothing happened on the page for 5 minutes" } });
+          continue;
+        }
         chrome.tabs
           .sendMessage(id, {
             type: "AUTOMATION_CONTROL_MESSAGE",
@@ -688,6 +717,6 @@
     workerTabs: () => workerIds(),
     keysFor,
     siteKey,
-    _internal: { get run() { return run; }, claimNext, finishJob, watch, onTabRemoved, serial },
+    _internal: { get run() { return run; }, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
   };
 })();

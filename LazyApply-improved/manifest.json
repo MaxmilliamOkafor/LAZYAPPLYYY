@@ -331,6 +331,7 @@
         "https://mail.google.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "gmailSend.js"
       ],
       "run_at": "document_idle"
@@ -443,6 +444,7 @@
         "https://www.dice.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "speedBoost.js",
         "atsCredentials.js",
         "visibleFill.js"
@@ -520,6 +522,7 @@
         "https://wellfound.com/jobs/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./pickFix.js",
         "./foreignGuard.js",
         "./resumeFetch.js",
@@ -543,6 +546,7 @@
         "https://*.indeed.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./indeed.bundle.js",
         "./debug.bundle.js"
@@ -553,6 +557,7 @@
         "https://*.indeed.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -564,6 +569,7 @@
         "https://*.simplyhired.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./simplyHired.bundle.js",
         "./debug.bundle.js"
@@ -576,6 +582,7 @@
         "https://*.careerbuilder.co.uk/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./careerBuilder.bundle.js",
         "./debug.bundle.js"
@@ -588,6 +595,7 @@
         "https://*.monster.co.uk/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./monster.bundle.js",
         "./debug.bundle.js"
@@ -606,6 +614,7 @@
         "https://*.monster.com.vn/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./foundit.bundle.js",
         "./debug.bundle.js"
@@ -617,6 +626,7 @@
         "https://*.seek.co.nz/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./seek.bundle.js",
         "./debug.bundle.js"
@@ -627,6 +637,7 @@
         "https://*.indeed.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./eventblock.bundle.js"
       ],
       "run_at": "document_start"
@@ -636,6 +647,7 @@
         "https://*.linkedin.com/jobs/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./answerFix.js",
         "./liFix.js",
@@ -682,6 +694,7 @@
         "https://*.simplyhired.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./foreignGuard.js",
         "./resumeFetch.js",
         "./jquery.min.js",
@@ -694,6 +707,7 @@
         "https://*.ziprecruiter.com/jobs*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./ziprecruiter.bundle.js",
         "./debug.bundle.js"
@@ -704,6 +718,7 @@
         "https://www.dice.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./dice.bundle.js"
       ]
@@ -722,6 +737,7 @@
         "https://www.glassdoor.de/Job/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -742,6 +758,7 @@
         "https://www.glassdoor.de/job-listing/*"
       ],
       "js": [
+        "awakeTimers.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -754,6 +771,7 @@
         "https://*.myworkday.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "workdayStuck.js",
         "wdSource.js",
         "restrictSkip.js"
@@ -771,6 +789,7 @@
         "https://*.smartrecruiters.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "pickFix.js",
         "answerFix.js",
         "workdayStuck.js",
@@ -787,6 +806,7 @@
         "https://apply.workable.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "foreignGuard.js",
         "resumeFetch.js",
         "workerShim.js",
@@ -812,6 +832,7 @@
         "https://www.qwant.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "serpHarvest.js"
       ],
       "run_at": "document_idle"
@@ -887,6 +908,7 @@
         "https://careers.aqemia.com/*"
       ],
       "js": [
+        "awakeTimers.js",
         "foreignGuard.js",
         "resumeFetch.js",
         "workerShim.js",

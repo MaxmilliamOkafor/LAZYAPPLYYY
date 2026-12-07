@@ -71,6 +71,12 @@ try {
 } catch (error) {
   console.error("Workday email check failed to load", error);
 }
+// Waits of hidden application tabs, timed here so they do not freeze (see awakeTimers.js).
+try {
+  importScripts("awakeTimersBg.js");
+} catch (error) {
+  console.error("Awake timers failed to load", error);
+}
 try {
   importScripts("parallelApply.js");
 } catch (error) {
@@ -838,6 +844,10 @@ function executeScriptsNow(
     !injectDetailsArray.some((d) => d && d.file === "foreignGuard.js")
   ) {
     injectDetailsArray = [{ file: "foreignGuard.js" }].concat(injectDetailsArray);
+  }
+  // awakeTimers.js: keeps the scripts moving when the tab is not in view.
+  if (Array.isArray(injectDetailsArray) && injectDetailsArray.length && !injectDetailsArray.some((d) => d && d.file === "awakeTimers.js")) {
+    injectDetailsArray = [{ file: "awakeTimers.js" }].concat(injectDetailsArray);
   }
   // Debugger page recorder first, so it sees everything the scripts do.
   if (Array.isArray(injectDetailsArray) && injectDetailsArray.length && !injectDetailsArray.some((d) => d && d.file === "debugHook.js")) {
