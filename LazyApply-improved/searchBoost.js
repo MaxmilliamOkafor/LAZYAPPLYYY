@@ -942,7 +942,9 @@
     } else if (status >= 200 && status < 300 && strikes[k] && now - (pausedUntil[k] || 0) > 60000) strikes[k] = 0;
   };
   // Greenhouse refuses bursts: at most this many requests a second.
-  const GH_RATE = 45;
+  // About 1,000 a minute from one address: faster, and Greenhouse refuses
+  // every request for a while, which used to leave most of its companies unread.
+  const GH_RATE = 14;
   let ghNext = 0;
   const ghTurn = async (url) => {
     if (!/greenhouse\.io\//.test(url)) return;
@@ -2513,10 +2515,12 @@
       groups.get(k).push(x);
     }
     if (groups.size < 2) return list;
-    // Workable's site-wide search is looser than the company boards: it gets
-    // one place every third round, after the other sites.
+    // Greenhouse comes first (your first choice of job site), then the
+    // other sites share the rest. Workable's site-wide search is looser than
+    // the company boards: it gets one place every third round, after the others.
+    const out = groups.get("greenhouse") ? groups.get("greenhouse").slice() : [];
+    groups.delete("greenhouse");
     const qs = [...groups.entries()].sort((a, b) => (a[0] === "workable") - (b[0] === "workable"));
-    const out = [];
     const used = qs.map(() => 0);
     for (let round = 0; out.length < list.length; round++) {
       let took = false;
@@ -2561,7 +2565,10 @@
     const asked = windowMs(q.timeFilter);
     const subDay = !!(asked && asked < DAY);
     const win = subDay ? WIDEN_STEPS[WIDEN_STEPS.length - 1] : asked;
-    const maxAge = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000) : CACHE_TTL_MS;
+    // A week or month search does not need a copy from the last half hour:
+    // re-reading every board each time used Greenhouse's whole allowance.
+    const maxAge = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000)
+      : asked && asked <= DAY ? CACHE_TTL_MS : asked && asked <= 7 * DAY ? 2 * 3600000 : 4 * 3600000;
     const exclude = new Set((q.companiesToExclude || []).map(norm).filter(Boolean));
     const known = new Set((q.excludeUrls || []).map(jobKey));
     const limit = Math.max(1, Math.min(MAX_RESULTS, Number(q.limit) || 100));
@@ -2755,14 +2762,16 @@
         for (const t of tokens) knownBoards.add(kind + ":" + t);
         boardWork.push(track((async () => {
           const fetchNow = [];
+          const refreshAfter = []; // already answered from an older copy: read again last
           await each(tokens, 60, async (t) => {
             const key = `boost:${kind}:${t}`;
             const fresh = await cacheGet(key, maxAge);
             if (fresh && !staleText(kind, fresh)) return accept(fresh);
             const old = fresh || (await cacheGet(key, STALE_MAX_MS));
             if (old) await accept(old);
-            fetchNow.push(t);
+            (old ? refreshAfter : fetchNow).push(t);
           });
+          fetchNow.push(...refreshAfter);
           mark(kind + "Saved");
           const again = [];
           const one = (retry) => async (t) => {

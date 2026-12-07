@@ -560,10 +560,12 @@
     }
     // Every site gets an equal share, round by round (Workable used to get
     // only one place in three, so few Workable jobs reached the list).
-    const qs = [...groups.entries()];
-    const out = [];
-    const used = qs.map(() => 0);
+    // Greenhouse first (the job site you want most), then the others in turn.
     const max = Math.min(n, list.length);
+    const out = (groups.get("greenhouse") || []).slice(0, max);
+    groups.delete("greenhouse");
+    const qs = [...groups.entries()];
+    const used = qs.map(() => 0);
     for (let round = 0; out.length < max; round++) {
       let took = false;
       qs.forEach(([k, g], gi) => {
