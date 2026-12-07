@@ -1025,5 +1025,74 @@
   }
   const pressed = () => pressWorked;
 
+
+  // ------------------------------------------------ Workday, fast waits --
+  // Max, 7 Dec 2026: "the speed of the autofill for Workday is too slow,
+  // needs to be lightning fast". The application script pauses a fixed
+  // 1-4 s after most steps. On Workday these pauses now end as soon as the
+  // page has reacted and gone quiet, never later than before:
+  //  - the page changed, then stayed still 250 ms (no spinner): done;
+  //  - the page has not changed yet: wait on, up to 1.5 s (Workday's server
+  //    answering a click), or the full pause when that is shorter;
+  //  - pauses under 400 ms (typing pace) are kept as they are.
+  const WD_HOST = /(^|\.)myworkdayjobs\.com$|(^|\.)myworkdaysite\.com$|(^|\.)workday\.com$/i;
+  const wdBusy = () => {
+    try {
+      return [...document.querySelectorAll('[data-automation-id="loadingSpinner"], [data-automation-id*="spinner" i], [role="progressbar"]')].some((e) => e.offsetParent !== null || e.getClientRects().length);
+    } catch (e) {
+      return false;
+    }
+  };
+  function wdWait(ms) {
+    ms = Number(ms) || 0;
+    let host = "";
+    try { host = location.hostname; } catch (e) {}
+    if (ms < 400 || !WD_HOST.test(host) || !document.body) return new Promise((r) => setTimeout(r, ms));
+    const QUIET = 250, NO_CHANGE = Math.min(ms, 1500), FLOOR = 150;
+    return new Promise((resolve) => {
+      const start = Date.now();
+      let changed = false, last = start;
+      const obs = new MutationObserver(() => { changed = true; last = Date.now(); });
+      try { obs.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true }); } catch (e) {}
+      const tick = () => {
+        const now = Date.now(), spent = now - start;
+        const quietNow = changed && now - last >= QUIET && !wdBusy();
+        if (spent >= ms || (spent >= FLOOR && quietNow) || (!changed && spent >= NO_CHANGE && !wdBusy())) {
+          obs.disconnect();
+          resolve();
+          return;
+        }
+        setTimeout(tick, 50);
+      };
+      setTimeout(tick, Math.min(FLOOR, ms));
+    });
+  }
+  g.__lazyWdWait = wdWait;
+
+  // A picture upload (profile photo, headshot) never gets the CV or the
+  // cover letter: photo boxes take images, often up to 1-2 MB, and the site
+  // answers with a "file too big" or wrong-format alert (Max, 7 Dec 2026).
+  // The application script already skipped boxes that take only images;
+  // this also skips the ones labelled for a photo.
+  function pictureBox(el) {
+    try {
+      const acc = String(el.getAttribute("accept") || "").toLowerCase();
+      if (acc && /image\/|\.(png|jpe?g|gif|webp|heic|bmp)\b/.test(acc) && !/pdf|doc|rtf|odt|txt|application\/|\*\/\*/.test(acc)) return true;
+      const parts = [el.getAttribute("aria-label") || "", el.name || "", el.id || ""];
+      if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) parts.push(l.textContent || ""); }
+      const wrap = el.closest("label"); if (wrap) parts.push(wrap.textContent || "");
+      let p = el.parentElement;
+      for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
+        if (p.querySelectorAll('input[type="file"]').length > 1) break;
+        parts.push((p.textContent || "").slice(0, 200));
+      }
+      const t = parts.join(" ").toLowerCase();
+      return /(^|[^a-z])(photo|photograph|picture|headshot|avatar|portrait|selfie)([^a-z]|$)/.test(t) && !/resume|résumé|(^|[^a-z])cv([^a-z]|$)|curriculum|cover/.test(t);
+    } catch (e) {
+      return false;
+    }
+  }
+  g.__lazyPictureBox = pictureBox;
+
   g.__lazyAts = { pressTook, pressed, wdStart, wdPopup, softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
 })();
