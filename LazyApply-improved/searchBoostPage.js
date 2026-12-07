@@ -545,7 +545,7 @@
     if (/smartrecruiters/.test(s)) return "smartrecruiters";
     if (/workable/.test(s)) return "workable";
     // Sites AI Apply's jobs come from: their own group, still switched by "other".
-    if (/^(teamtailor|bamboohr|jazzhr|successfactors|recruitee|oracle|breezy|paylocity|dayforce|adp|ukg|careerplug|manatal|jobvite|personio|taleo|amazon|meta)$/.test(p)) return p;
+    if (/^(teamtailor|bamboohr|jazzhr|successfactors|recruitee|oracle|breezy|paylocity|dayforce|adp|ukg|careerplug|manatal|jobvite|personio|taleo|amazon|meta|comeet)$/.test(p)) return p;
     return "other";
   }
 

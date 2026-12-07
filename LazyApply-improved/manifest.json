@@ -286,7 +286,10 @@
         "https://*.taleo.net/*",
         "https://*.brassring.com/*",
         "https://*.clearcompany.com/*",
-        "https://*.hrmdirect.com/*"
+        "https://*.hrmdirect.com/*",
+        "https://careers.hostaway.com/*",
+        "https://jobs.synera.ai/*",
+        "https://careers.aqemia.com/*"
       ],
       "js": [
         "debugCore.js",
@@ -878,7 +881,10 @@
         "https://*.taleo.net/*",
         "https://*.brassring.com/*",
         "https://*.clearcompany.com/*",
-        "https://*.hrmdirect.com/*"
+        "https://*.hrmdirect.com/*",
+        "https://careers.hostaway.com/*",
+        "https://jobs.synera.ai/*",
+        "https://careers.aqemia.com/*"
       ],
       "js": [
         "foreignGuard.js",
@@ -991,7 +997,14 @@
     "https://jobs.workable.com/*",
     "https://apply.workable.com/*",
     "https://huggingface.co/*",
-    "https://*.hf.co/*"
+    "https://*.hf.co/*",
+    "https://*.recruitee.com/*",
+    "https://*.teamtailor.com/*",
+    "https://www.comeet.com/*",
+    "https://*.bamboohr.com/*",
+    "https://careers.hostaway.com/*",
+    "https://jobs.synera.ai/*",
+    "https://careers.aqemia.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

@@ -36,7 +36,7 @@
   // open: what opens the form (in the page, or a link to the form's page).
   // form: the application form once open. stop: a wall the run cannot pass.
   const SITES = [
-    { id: "teamtailor", host: /(^|\.)teamtailor\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
+    { id: "teamtailor", host: /(^|\.)teamtailor\.com$|^careers\.aqemia\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
     { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "form", "spl-form"] },
     { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'] },
     { id: "talemetry", host: /^apply\.(app\.jobvite|talemetry)\.com$/i, open: [], form: ["form"] },
@@ -44,7 +44,7 @@
     { id: "pinpoint", host: /(^|\.)pinpointhq\.com$/i, open: ['a.external-button[href$="/applications/new"]', 'a[href$="/applications/new"]'], form: ["form#application-form"] },
     { id: "personio", host: /(^|\.)jobs\.personio\.(de|com)$/i, open: ['a.action-form-toggle[href*="/apply"]', 'a.action-btn-wrapper[href*="/apply"]', 'a[href$="/apply"]'], form: ['form[class*="DynamicForm_formContainer"]', 'form:has(input[name="first_name"])'] },
     { id: "softgarden", host: /(^|\.)softgarden\.(io|de)$/i, open: ['a[href*="applyonline/click?jp="]', "a#applynow", "a.bewerben-btn"], form: ['form:has(button.btn-submit)', "form"] },
-    { id: "recruitee", host: /(^|\.)recruitee\.com$/i, open: ['button[data-testid="header-tab-apply-button"]', 'button[data-cy="apply-button"]'], form: ["form#offer-application-form"] },
+    { id: "recruitee", host: /(^|\.)recruitee\.com$|^careers\.hostaway\.com$|^jobs\.synera\.ai$/i, open: ['button[data-testid="header-tab-apply-button"]', 'button[data-cy="apply-button"]'], form: ["form#offer-application-form"] },
     { id: "breezy", host: /(^|\.)breezy\.hr$/i, open: ['a.button.apply[href$="/apply"]', 'a.button[href$="/apply"]'], form: ['form:has(input[name="cName"])', 'form:has(input[name="cEmail"])'] },
     { id: "bamboohr", host: /(^|\.)bamboohr\.com$/i, open: ['[data-bi-id="careers-site-apply-button"]'], form: ["form#job-application-form"] },
     { id: "hibob", host: /(^|\.)careers\.hibob\.com$/i, open: ["a.mat-mdc-tab-link.application", 'button.primary[type="button"]:not([id])'], form: ["form.form-root"], multiForm: true },
