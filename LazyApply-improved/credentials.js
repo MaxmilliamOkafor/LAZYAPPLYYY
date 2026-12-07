@@ -151,7 +151,7 @@
     $("omCvName").textContent = cv && cv.name ? "Saved: " + cv.name + " (" + Math.round((cv.size || 0) / 1024) + " KB)" : "No CV saved. Emails will go without an attachment.";
     $("omCvRemove").style.display = cv && cv.name ? "" : "none";
     if (after) return after(v, cv);
-    if (v.on !== true) omStatus("Off. LazyApply's own referral step is used (it needs email credits).", false);
+    if (v.on !== true) omStatus("Off after Direct Application. Runs started with \u201cApplication with Referral\u201d still send from your Gmail.", false);
     else if (!(lo.on === true && lo.key)) omStatus("On, but the LeadOcean finder below is off or has no key, so nobody can be found yet.", false);
     else omStatus("On. " + (v.linked ? "Sending directly through your Gmail connection." : "Sending through a Gmail tab.") + (cv && cv.name ? "" : " No CV saved."), true);
   });

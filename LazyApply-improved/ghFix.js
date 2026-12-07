@@ -5,7 +5,7 @@
  *  - "Location (City)": the script types the profile's city, but Greenhouse
  *    only accepts a city picked from its suggestions. When the box holds typed
  *    text and nothing is picked, search again (the city's first part, e.g.
- *    "Town" for "Town, County") and pick the suggestion that matches
+ *    "Lucan" for "Lucan, County Dublin") and pick the suggestion that matches
  *    the city, preferring one in the profile's country.
  *  - "Country" (next to the phone number): when it is empty while the phone is
  *    filled, pick the profile's country.

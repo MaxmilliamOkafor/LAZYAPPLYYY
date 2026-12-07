@@ -58,6 +58,9 @@
       .trim();
 
   const words = (s) => norm(s).split(" ").filter(Boolean);
+  // "Machine Learning Engineer" and "ML Engineer" are the same job: titles
+  // (searched and found) read "machine learning" as "ML".
+  const titleText = (t) => String(t || "").replace(/\bmachine[\s-]+learning\b/gi, "ML");
 
   const SENIORITY = new Set(["senior","sr","junior","jr","lead","staff","principal","mid","level","entry","graduate","grad","intern","internship","associate","head","i","ii","iii","iv","1","2","3"]);
   const FILLER = new Set(["a","an","the","of","and","or","for","in","at","to","with","remote","hybrid","onsite","job","jobs","role"]);
@@ -67,8 +70,8 @@
   const TECHNICAL_TITLE = new Set(["developer","engineer","engineering","programmer","swe","sde","architect","scientist","software","backend","frontend","fullstack","platform","infrastructure","sre","devops","data","ml","ai","security","mobile","ios","android","sdet","qa","firmware","embedded","cloud"]);
   const SYNONYMS = {
     software: ["software","swe","sde","backend","frontend","fullstack"],
-    ml: ["ml","machine","learning","ai"],
-    ai: ["ai","ml","machine","llm","genai"],
+    ml: ["ml","ai"],
+    ai: ["ai","ml","llm","genai"],
     devops: ["devops","devsecops","sre","reliability"],
     sre: ["sre","reliability","devops"],
     js: ["javascript","js","typescript","node","react"],
@@ -116,12 +119,12 @@
   };
   const PEOPLE_MANAGER = ["manager","managers","director","head","vp","president","chief"];
   function compileTitle(title) {
-    const ws = words(title).filter((w) => !FILLER.has(w));
+    const ws = words(titleText(title)).filter((w) => !FILLER.has(w));
     const core = ws.filter((w) => !SENIORITY.has(w) && !ROLE.has(w));
     const wantsRole = ws.some((w) => ROLE.has(w));
     const levels = [...new Set(ws.filter((w) => LEVELS[w]))].map((w) => LEVELS[w]);
     const managerial = ws.some((w) => PEOPLE_MANAGER.includes(w));
-    return { raw: title, nraw: norm(title), core, wantsRole, levels, managerial };
+    return { raw: title, nraw: norm(titleText(title)), core, wantsRole, levels, managerial };
   }
 
   const hasAny = (set, list) => list.some((a) => set.has(a));
@@ -143,7 +146,7 @@
   // 0 = no match. Title matches score higher than description matches.
   // A job's title words, worked out once (jobs are cached between searches).
   const titleWords = (job) =>
-    job._tw && job._twFor === job.title ? job._tw : ((job._twFor = job.title), (job._nt = norm(job.title)), (job._tw = new Set(job._nt.split(" ").filter(Boolean))));
+    job._tw && job._twFor === job.title ? job._tw : ((job._twFor = job.title), (job._nt = norm(titleText(job.title))), (job._tw = new Set(job._nt.split(" ").filter(Boolean))));
 
   // Searched titles grouped by a word the job title must contain, so each job
   // is only checked against the few titles it could match (156 titles x 50,000
@@ -182,6 +185,8 @@
     // "Software Engineer" / "Python Developer" searched: people-manager roles
     // ("Senior Manager, Software Engineering") only when a manager was searched.
     if (m.wantsRole && !m.managerial && hasAny(tw, PEOPLE_MANAGER)) return 0;
+    // "Data Engineer" searched: not "Data Center Engineer, Sales" (unless sales was searched).
+    if (m.wantsRole && ["sales","account","marketing","recruiter"].some((w) => tw.has(w) && !m.core.includes(w))) return 0;
     const kw = new Set(job.kw || []);
     const skillOnly = (!m.wantsRole && m.core.length === 1) || (m.wantsRole && softwareTitle(tw));
     let score = 20;
@@ -197,8 +202,14 @@
     // "Legal Engineering Manager, Product Specialist"). "Analyst, Data" and
     // "Manager of Product" also count.
     if (m.core.length >= 2 && !phraseIn(job.title, m.core)) return 0;
+    // "Data Engineer" searched: "Lead Sales Engineer - Data Center" and
+    // "Software Engineering Leader - Data Ingestion" are not Data Engineers.
+    // The last searched word must be followed by a role word in the same part
+    // of the title, at most two words later ("Data Platform Engineer"), or the
+    // title reads "Engineer, Data".
+    if (m.wantsRole && m.core.length && m.core.every((c) => hasAny(tw, SYNONYMS[c] || [c])) && !roleNear(job.title, m.core)) return 0;
     titleWords(job);
-    if (job._nt.includes(m.nraw != null ? m.nraw : norm(m.raw))) score += 10;
+    if (job._nt.includes(m.nraw != null ? m.nraw : norm(titleText(m.raw)))) score += 10;
     score -= Math.min(5, Math.max(0, tw.size - 5));
     return score;
   }
@@ -207,8 +218,77 @@
   // named only in the description: "Backend Engineer" asking for Python.
   const SOFTWARE_WORDS = ["software","backend","frontend","fullstack","developer","programmer","swe","sde","web","mobile","ios","android"];
   const MANAGER_WORDS = ["manager","director","head","vp","president","chief","recruiter","sales","account","marketing"];
+  // A job found only by its text must still be the kind of job searched: for
+  // "Data Engineer", an engineer/developer title, never a sales, account,
+  // marketing or manager role ("Lead Sales Engineer", "Data Scientist").
+  // Its other title words must be generic ("Senior Software Engineer") or
+  // the searched field: "Staff Salesforce Engineer" or "Data Privacy Security
+  // Engineer" whose text names data engineering are not Data Engineers.
+  const GENERIC_TITLE = new Set(["software","swe","sde","backend","back","end","platform","infrastructure","cloud","fullstack","full","stack","technical","technology","member","team","product","application","applications","systems","system","solutions","services","general","development","it","core","founding","founder","new","x","m","f","d","w","mwd","mfd","fmd","wmd","h","all","genders","hybrid","contract","permanent","fte","emea","europe","eu","global","international","based","office","onsite","site","on","time","full-time","years","year","experience"]);
+  const FIELD_NEAR = {
+    data: ["analytics","analytic","pipeline","pipelines","etl","elt","warehouse","warehousing","ingestion","streaming","big","bi","lake","lakehouse","integration","integrations","dataops","database","databases","modeling","modelling","quality","governance"],
+    ml: ["ai","mlops","llm","llms","genai","applied","research","deep","models","model","nlp","vision","inference","training","generative"],
+    devops: ["sre","reliability","site","build","release","automation","ci","cd","operations","ops"],
+    sre: ["devops","reliability","site","operations","ops","production"],
+  };
+  FIELD_NEAR.ai = FIELD_NEAR.ml;
+  FIELD_NEAR.analytics = FIELD_NEAR.data;
+  // Skills that name a different field, not a language or tool of this one.
+  const APP_SKILLS = new Set(["salesforce","sap","servicenow","workday","hubspot","shopify","wordpress","figma","ios","android","flutter","reactnative","xamarin","unity","unreal","react","angular","vue","svelte","nextjs","swift","objective"]);
+  const BETWEEN_OK = new Set(["web","native","js","api","apis","ui","tools","tooling","engineering","frontend","front","mobile"]);
+  let placeWordSet = null;
+  const placeWord = (w) => {
+    if (!placeWordSet) {
+      placeWordSet = new Set();
+      for (const k of Object.keys(COUNTRY_ALIASES)) for (const a of [k].concat(COUNTRY_ALIASES[k])) for (const x of a.split(" ")) if (x.length > 1) placeWordSet.add(x);
+      for (const x of US_STATE_NAMES.concat(US_CITIES)) for (const y of x.split(" ")) placeWordSet.add(y);
+    }
+    return placeWordSet.has(w);
+  };
+  function fieldFits(tw, m) {
+    const ok = new Set();
+    for (const c of m.core) {
+      for (const a of SYNONYMS[c] || [c]) ok.add(a);
+      for (const a of FIELD_NEAR[c] || []) ok.add(a);
+    }
+    for (const w of tw) {
+      if (ROLE.has(w) || SENIORITY.has(w) || FILLER.has(w) || GENERIC_TITLE.has(w) || /^\d+$/.test(w) || ok.has(w)) continue;
+      if (SKILLS.has(w) && !APP_SKILLS.has(w) && !m.core.some((c) => APP_SKILLS.has(c))) continue;
+      if (w === "architect" || w === "scientist") return false;
+      if (placeWord(w)) continue;
+      return false;
+    }
+    return true;
+  }
+  function textFits(job, titles) {
+    const tw = titleWords(job);
+    return titles.some((m) => !m.wantsRole || ([...tw].some((w) => ROLE.has(w)) && !hasAny(tw, MANAGER_WORDS) && (m.managerial || !hasAny(tw, PEOPLE_MANAGER)) && fieldFits(tw, m)));
+  }
   function softwareTitle(tw) {
     return hasAny(tw, SOFTWARE_WORDS) && !hasAny(tw, MANAGER_WORDS);
+  }
+
+  function roleNear(title, core) {
+    const last = SYNONYMS[core[core.length - 1]] || [core[core.length - 1]];
+    const first = SYNONYMS[core[0]] || [core[0]];
+    const parts = titleText(title).split(/,|\s[-–|/]\s|\(|\)|\bfor\b|\bof\b|:/i).map((x) => words(x).filter((w) => !FILLER.has(w)));
+    for (let a = 0; a < parts.length; a++) {
+      const ws = parts[a];
+      for (let i = 0; i < ws.length; i++) {
+        if (!last.includes(ws[i])) continue;
+        // Words in between belong to the same field ("Data Platform Engineer"),
+        // not another one ("Data Privacy Security Engineer").
+        const c = core[core.length - 1];
+        const between = (w) => BETWEEN_OK.has(w) || SENIORITY.has(w) || GENERIC_TITLE.has(w) || last.includes(w) || (FIELD_NEAR[c] || []).includes(w) || (SKILLS.has(w) && !APP_SKILLS.has(w));
+        for (let k = i + 1; k <= Math.min(ws.length - 1, i + 3); k++) {
+          if (ROLE.has(ws[k])) return true;
+          if (!between(ws[k])) break;
+        }
+      }
+      // "Engineer, Data" / "Engineer - Data Platform": a part of role words, then the searched words.
+      if (ws.length && ws.every((w) => ROLE.has(w) || SENIORITY.has(w)) && ws.some((w) => ROLE.has(w)) && parts[a + 1] && first.includes(parts[a + 1][0])) return true;
+    }
+    return false;
   }
 
   // Is the phrase (words in order, side by side) in the title? Synonyms count
@@ -233,7 +313,7 @@
       return ws.filter((w, i) => keep(w, i, ws));
     };
     // French gender forms: "Consultant(e) Fonctionnel(le)", "Chargé·e".
-    const clean = String(title || "").replace(/\((?:e|le|ne|se|re|ère|euse|rice|trice|in|nnes?)\)|[·.](?:e|le|ne)\b/gi, "");
+    const clean = titleText(title).replace(/\((?:e|le|ne|se|re|ère|euse|rice|trice|in|nnes?)\)|[·.](?:e|le|ne)\b/gi, "");
     const parts = clean.split(/,|\s[-–|/]\s|\(|\)|\bof\b|\bfor\b|:/i);
     const raw = parts
       .map((x) => ({ ws: kept(x), head: kept(x.split(/\s(?:&|and)\s/i)[0]) }))
@@ -434,7 +514,8 @@
     if (/ (us|usa|united states|united states of america|u s a) /.test(t)) return true;
     return (
       US_STATE_NAMES.some((n) => n !== "washington" && n !== "new york" && n !== "georgia" && t.includes(" " + n + " ")) ||
-      US_CITIES.some((c) => t.includes(" " + c + " "))
+      US_CITIES.some((c) => t.includes(" " + c + " ")) ||
+      / new york (new york|ny|usa?|united states)\b/.test(t) || /^ new york $/.test(t)
     );
   }
 
@@ -446,10 +527,12 @@
     const terms = new Set();
     const regions = new Set();
     const states = new Set();
+    // Countries a searched city stands for: a job placed only as "Ireland" counts for "Dublin".
+    const countries = new Set();
     let wantsUS = false;
     const addPlace = (p) => {
       if (!p || p === "remote") return;
-      if (US_TERMS.has(p)) wantsUS = true;
+      if (US_TERMS.has(p) || inUSA(p)) wantsUS = true; // also a US city ("New York", "Austin")
       // A US state ("Texas", or "TX" with the US named): its code counts too.
       const code = STATE_CODE[p] || (US_CODE_ONLY_RE.test(p) ? p.toUpperCase() : "");
       if (code && p !== "new york") {
@@ -478,8 +561,21 @@
       // Dublin, Ohio). A single part ("Canada", "Germany") is the place itself.
       const i = 0;
       addPlace(parts[i]);
+      // "Dublin" alone: the city of one country (Ireland), so "Remote, Europe" counts as for "Dublin, Ireland".
+      if (parts.length === 1 && !COUNTRY_ALIASES[parts[0]] && !REGIONS[parts[0]]) {
+        const homes = Object.keys(COUNTRY_ALIASES).filter((c) => !US_TERMS.has(c) && c !== "united states" && COUNTRY_ALIASES[c].includes(parts[0]));
+        const regs = new Set(homes.flatMap((c) => COUNTRY_ALIASES[c].filter((a) => REGION_WORDS.has(a))));
+        const names = new Set(homes.map((c) => COUNTRY_ALIASES[c][0]));
+        if (names.size === 1) {
+          regs.forEach((r) => regions.add(r));
+          names.forEach((n) => countries.add(n));
+        }
+      }
       for (const ctx of parts.slice(i + 1)) {
         if (US_TERMS.has(ctx) || US_CODE_ONLY_RE.test(ctx) || US_STATE_NAMES.includes(ctx)) wantsUS = true;
+        // "Dublin, Ireland": remote jobs open to Ireland's region ("Remote, Europe") count too.
+        for (const a of COUNTRY_ALIASES[ctx] || []) if (REGION_WORDS.has(a)) regions.add(a);
+        if (COUNTRY_ALIASES[ctx] && !US_TERMS.has(ctx)) countries.add(COUNTRY_ALIASES[ctx][0]);
       }
       if (i > 0 && parts.slice(0, i).some((x) => US_CODE_ONLY_RE.test(x))) wantsUS = true;
     }
@@ -502,6 +598,7 @@
       wantsUS,
       states: stateList,
       stateRes: stateList.map(stateRe),
+      countries: [...countries],
     };
   }
 
@@ -515,7 +612,7 @@
 
   const REMOTE_RE = /\b(remote|remotely|anywhere|worldwide|work from home|work from anywhere|wfh|distributed|home based|homebased|telecommute|telework|teleworker|remoteteleworker|virtual|home office|homeoffice|mobile office|mobiles arbeiten|fernarbeit|telearbeit|teletravail|teletrabajo|remoto|da remoto|smart working|thuiswerk|thuiswerken|zdalna|zdalnie)\b/;
 
-  const OTHER_PLACES = ["new york", "new south wales", "new england", "new london", "new britain", "new mexico", "new brunswick", "new hampshire", "new jersey", "east london"];
+  const OTHER_PLACES = ["northern ireland", "new york", "new south wales", "new england", "new london", "new britain", "new mexico", "new brunswick", "new hampshire", "new jersey", "east london"];
   const FOREIGN = [["canada", CANADA_RE], ["canada", /\b(ontario|quebec|british columbia|alberta|nova scotia|manitoba|saskatchewan)\b/i], ["australia", /\b(australia|new south wales|nsw|queensland|tasmania)\b/i], ["new zealand", /\bnew zealand\b/i], ["south africa", /\bsouth africa\b/i], ["india", /\bindia\b/i], ["jamaica", /\bjamaica\b/i]];
   // Is this one place clearly in a country that was not searched?
   const elsewhere = (raw, loc) => (!loc.wantsUS && inUSA(raw)) || FOREIGN.some(([c, re]) => !loc.terms.includes(c) && re.test(raw));
@@ -523,7 +620,8 @@
     if (!loc) return true;
     const raws = jobLocations.map((x) => String(x || "")).filter((x) => x.trim());
     const asked = (p) => loc.terms.some((t) => (" " + t + " ").includes(" " + p + " "));
-    const mask = (t) => OTHER_PLACES.reduce((s, p) => (s.includes(" " + p + " ") && !asked(p) ? s.split(" " + p + " ").join(" " + p.replace(/ /g, "") + " ") : s), " " + t + " ").trim();
+    // Every time it appears: "New York, New York" must not leave a "York".
+    const mask = (t) => OTHER_PLACES.reduce((s, p) => (s.includes(" " + p + " ") && !asked(p) ? s.replace(new RegExp("(^| )" + p + "(?= |$)", "g"), "$1" + p.replace(/ /g, "")) : s), " " + t + " ").trim();
     const texts = raws.map(norm).filter(Boolean).map(mask);
     const remoteish = !!isRemote || texts.some((t) => REMOTE_RE.test(t));
     // "Remote" chosen as the location: any job the board marks as remote or
@@ -538,15 +636,24 @@
     if (loc.stateRes && loc.stateRes.length && raws.some((r) => !CANADA_RE.test(r) && loc.stateRes.some((re) => re.test(r)))) return true;
     const padded = texts.map((t) => " " + t + " ");
     const hit = (term) => padded.some((t) => t.includes(" " + term + " "));
+    // A job placed only by its country ("Ireland", "Ireland (Hybrid)") when a city of it was searched.
+    if (loc.countries && loc.countries.length) {
+      for (const part of raws.flatMap((r) => r.split(/[;|]|\s\/\s/))) {
+        const t = norm(part).replace(/\b(remote|hybrid|on ?site|onsite|office|based|fully|only|republic of)\b/g, " ").replace(/\s+/g, " ").trim();
+        const c = t && (COUNTRY_ALIASES[t] || [])[0];
+        if (c && loc.countries.includes(c)) return true;
+      }
+    }
     // "Dublin, CA" / "US-OH-Dublin" is not Dublin, Ireland: when the job is
     // in the US and the US was not searched, a shared city name is not enough.
     // The same for Canada, Australia and others ("London, Ontario"). One text can
     // name several places ("London; Sydney, Australia"): each on its own.
     const narrow = loc.terms.filter((t) => !SHARED_CITY_NAMES.has(t));
-    if (jobInUS && !loc.wantsUS) {
-      if (narrow.some(hit)) return true;
-    } else {
-      for (const part of raws.flatMap((r) => r.split(/[;|]/))) {
+    {
+      // Each place on its own ("London; Austin, TX"): a US place ("Chelmsford
+      // MA", "Dublin, CA") never counts for a European search.
+      for (const part of raws.flatMap((r) => r.split(/[;|]|\s\/\s/))) {
+        if (!loc.wantsUS && inUSA(part)) continue;
         const t = " " + mask(norm(part)) + " ";
         if ((elsewhere(part, loc) ? narrow : loc.terms).some((x) => t.includes(" " + x + " "))) return true;
       }
@@ -554,8 +661,14 @@
     // Remote jobs open to the searched country's region, or to everyone
     // ("Anywhere in the U.S." / "Anywhere in Belgium" is not everyone).
     if (remoteish) {
-      const open = padded.map((t) => t.replace(/ (anywhere|remote) (in|within|across) (the )?[a-z ]+/g, " "));
-      if (loc.regions.some(hit) || OPEN_REMOTE.some((o) => open.some((t) => t.includes(" " + o + " ")))) return true;
+      // "Bentonville Global Tech Home Office" is an office's name (Walmart), not "remote, global".
+      const open = padded.map((t) => t.replace(/ (anywhere|remote) (in|within|across) (the )?[a-z ]+/g, " ")
+        // "Ukraine Anywhere" / "Canada Anywhere": anywhere in that country only.
+        .replace(/ ([a-z]{3,}) anywhere\b/g, (m, w) => (/^(remote|from|work|working|located|based|hire|hiring|live|living|fully|or|and|apply)$/.test(w) ? m : " " + w + " "))
+        .replace(/ (global|international) (tech|technology|technologies|services|operations|headquarters|hq|campus|office|center|centre|park|business|solutions|shared|hub|delivery|capability)\b/g, " "));
+      // "Remote / Anywhere, USA": anywhere in the US only, unless it says worldwide.
+      const openWords = jobInUS && !loc.wantsUS ? OPEN_REMOTE.filter((o) => o !== "anywhere") : OPEN_REMOTE;
+      if (loc.regions.some(hit) || openWords.some((o) => open.some((t) => t.includes(" " + o + " ")))) return true;
       // "Remote, CET +/- 2 hours" when a European place was searched.
       if (loc.euro && raws.some((r) => EURO_TZ_RE.test(r.toLowerCase()))) return true;
       // Remote + a place asked for: a job that says only "Remote" may be open there.
@@ -1045,14 +1158,18 @@
     paypal: "PayPal", blackrock: "BlackRock", transunion: "TransUnion", troweprice: "T. Rowe Price",
     homedepot: "The Home Depot", redhat: "Red Hat", crowdstrike: "CrowdStrike", motorolasolutions: "Motorola Solutions",
     thermofisher: "Thermo Fisher", gevernova: "GE Vernova", warnerbros: "Warner Bros. Discovery", nvidia: "NVIDIA",
+    rockwellautomation: "Rockwell Automation", brooksauto: "Brooks Automation", bjakcareer: "BJAK", bjak: "BJAK", gea: "GEA",
+    planet: "Planet", "8thlightrebuild": "8th Light", "8thlight": "8th Light", ncratleos: "NCR Atleos", rollsroyce: "Rolls-Royce", rrpowersystems: "Rolls-Royce Power Systems", bpinternational: "bp", geniussports: "Genius Sports", tmhcc: "Tokio Marine HCC", wisdomtree: "WisdomTree", mongodb: "MongoDB", gitlab: "GitLab", github: "GitHub", hubspot: "HubSpot", doordash: "DoorDash", linkedin: "LinkedIn", openai: "OpenAI", deepmind: "DeepMind", servicenow: "ServiceNow", docusign: "DocuSign", tiktok: "TikTok", bytedance: "ByteDance", smartsheet: "Smartsheet", zoominfo: "ZoomInfo", workhuman: "Workhuman", fenergo: "Fenergo", intercom: "Intercom", toast: "Toast", capitalone: "Capital One", jpmc: "JPMorgan Chase", jpmorganchase: "JPMorgan Chase", gs: "Goldman Sachs",
 
     // Workday career sites
     "2020companies": "2020 Companies", "abb": "ABB", "academy": "Academy Sports + Outdoors", "advanceauto": "Advance Auto Parts", "ag": "Airbus", "airliquidehr": "Air Liquide", "albanymed": "Albany Med", "amat": "Applied Materials", "amcor": "Amcor", "aptiv": "Aptiv", "arrow": "Arrow Electronics", "asda": "Asda", "asmglobal": "ASM Global", "asml": "ASML", "aspendental": "Aspen Dental", "att": "AT&T", "autonation": "AutoNation", "avisbudget": "Avis Budget Group", "bah": "Booz Allen Hamilton", "bakerhughes": "Baker Hughes", "bannerhealth": "Banner Health", "barclays": "Barclays", "basspro": "Bass Pro Shops", "baxter": "Baxter", "bbva": "BBVA", "bdx": "BD", "bilh": "Beth Israel Lahey Health", "bjswholesaleclub": "BJ's Wholesale Club", "blueorigin": "Blue Origin", "bmc": "Boston Medical Center", "boeing": "Boeing", "boydgroup": "Boyd Group", "bristolmyerssquibb": "Bristol Myers Squibb", "brownhealth": "Brown University Health", "bupa": "Bupa", "caci": "CACI", "cadence": "Cadence", "capitalhealth": "Capital Health", "capitalone": "Capital One", "cardinalhealth": "Cardinal Health", "carmax": "CarMax", "carters": "Carter's", "cat": "Caterpillar", "cc": "Chanel", "ccf": "Cleveland Clinic", "cecentertainment": "CEC Entertainment", "chenmed": "ChenMed", "cincinnatichildrens": "Cincinnati Children's", "circlek": "Circle K", "conehealth": "Cone Health", "cox": "Cox Enterprises", "coxhealth": "CoxHealth", "cvshealth": "CVS Health", "danaher": "Danaher", "daveandbusters": "Dave & Buster's", "davita": "DaVita", "db": "Deutsche Bank", "dentsuaegis": "Dentsu", "dickssportinggoods": "Dick's Sporting Goods", "dollartree": "Dollar Tree", "drivenbrands": "Driven Brands", "dutchbros": "Dutch Bros", "ecolab": "Ecolab", "entegris": "Entegris", "erickson": "Erickson Senior Living", "erm": "ERM", "extraspace": "Extra Space Storage", "ferrovial": "Ferrovial", "fifththird": "Fifth Third Bank", "fis": "FIS", "flextronics": "Flex", "flir": "Teledyne FLIR", "fourseasons": "Four Seasons", "freight": "FedEx Freight", "freseniusmedicalcare": "Fresenius Medical Care", "freudenberg": "Freudenberg", "geaerospace": "GE Aerospace", "gehc": "GE HealthCare", "geisinger": "Geisinger", "generalmotors": "General Motors", "genpt": "Genuine Parts", "gfs": "Gordon Food Service", "global": "Global Partners", "globalfoundries": "GlobalFoundries", "globalhr": "RTX", "goodwillaz": "Goodwill of Central & Northern Arizona", "guidehouse": "Guidehouse", "heidelbergmaterials": "Heidelberg Materials", "heinz": "Kraft Heinz", "highmarkhealth": "Highmark Health", "hitachi": "Hitachi", "hntb": "HNTB", "hyvee": "Hy-Vee", "icon": "ICON plc", "ilitch": "Ilitch Companies", "imh": "Intermountain Health", "ing": "ING", "ivytech": "Ivy Tech Community College", "jabil": "Jabil", "jci": "Johnson Controls", "jcrew": "J.Crew", "jeffersonhealth": "Jefferson Health", "kansashealthsystem": "The University of Kansas Health System", "kbr": "KBR", "kencogroup": "Kenco", "keybank": "KeyBank", "kiongroup": "KION Group", "labcorp": "Labcorp", "leonardocompany": "Leonardo", "levistraussandco": "Levi Strauss & Co.", "lifetime": "Life Time", "livenation": "Live Nation", "lowes": "Lowe's", "maersk": "Maersk", "magna": "Magna", "manulife": "Manulife", "marmon": "Marmon Holdings", "mars": "Mars", "massgeneralbrigham": "Mass General Brigham", "mckesson": "McKesson", "medline": "Medline", "memorialhealthcare": "Memorial Healthcare System", "memorialhermann": "Memorial Hermann", "methodisthealth": "Methodist Le Bonheur Healthcare", "mgmresorts": "MGM Resorts", "michelinhr": "Michelin", "moffitt": "Moffitt Cancer Center", "moog": "Moog", "ms": "Morgan Stanley", "msd": "MSD", "mufgub": "MUFG", "multicare": "MultiCare", "musc": "MUSC Health", "my7elevenhr": "7-Eleven", "mydpr": "DPR Construction", "myhrabc": "Cencora", "mymvw": "Marriott Vacations Worldwide", "myview": "Paradox", "nationwidechildrens": "Nationwide Children's Hospital", "nc": "State of North Carolina", "nexstar": "Nexstar Media", "ngc": "Northrop Grumman", "nike": "Nike", "ntrs": "Northern Trust", "nvent": "nVent", "ochsner": "Ochsner Health", "ohiohealth": "OhioHealth", "okgov": "State of Oklahoma", "onehealthineers": "Siemens Healthineers", "oreillyauto": "O'Reilly Auto Parts", "oshkoshcorporation": "Oshkosh Corporation", "osu": "Ohio State University", "pae": "Amentum", "paloaltonetworks": "Palo Alto Networks", "panerabread": "Panera Bread", "papajohns": "Papa John's", "parsons": "Parsons", "pg": "Procter & Gamble", "philips": "Philips", "ppg": "PPG", "prysmiangroup": "Prysmian", "psu": "Penn State", "pvh": "PVH", "regalrexnord": "Regal Rexnord", "republic": "Republic Services", "richemont": "Richemont", "rochester": "University of Rochester", "rrhs": "Rochester Regional Health", "saintlukes": "Saint Luke's Health System", "saks": "Saks", "sanford": "Sanford Health", "sanofi": "Sanofi", "sbdinc": "Stanley Black & Decker", "sci": "Service Corporation International", "sec": "Samsung", "sedgwick": "Sedgwick", "seminolehardrock": "Seminole Hard Rock", "sentara": "Sentara Health", "shakeshack": "Shake Shack", "skechers": "Skechers", "sluhn": "St. Luke's University Health Network", "smithfieldfoods": "Smithfield Foods", "spartannash": "SpartanNash", "spectrumhealth": "Corewell Health", "syneoshealth": "Syneos Health", "synnex": "TD SYNNEX", "tamus": "Texas A&M University System", "tapestry": "Tapestry", "td": "TD Bank", "thales": "Thales", "thomsonreuters": "Thomson Reuters", "tjx": "TJX Companies", "tmobile": "T-Mobile", "topgolf": "Topgolf", "tsys": "TSYS", "tysonfoods": "Tyson Foods", "uasys": "University of Arkansas System", "uhaul": "U-Haul", "umiami": "University of Miami", "ummc": "University of Mississippi Medical Center", "uottawa": "University of Ottawa", "upenn": "University of Pennsylvania", "usbank": "U.S. Bank", "usc": "University of Southern California", "usfoods": "US Foods", "valeo": "Valeo", "verizon": "Verizon", "vfc": "VF Corporation", "vishay": "Vishay", "vumc": "Vanderbilt University Medical Center", "walmart": "Walmart", "whataburger": "Whataburger", "whitecap": "White Cap", "wustl": "Washington University in St. Louis", "yai": "YAI", "zeissgroup": "ZEISS",
   };
+  // Board names like "constructor" must not read Object's own properties.
+  for (const d of [COMPANY_NAMES, SYNONYMS, COUNTRY_ALIASES, CITY_ALIASES, REGIONS, STATE_CODE, LEVELS]) Object.setPrototypeOf(d, null);
   const pretty = (token) =>
     COMPANY_NAMES[String(token).toLowerCase()] ||
     token
-      .replace(/(industries|inc|hq|jobs|careers)$/i, "")
+      .replace(/(industries|inc|hq|jobs|careers|career)$/i, "")
       .replace(/(^|[-_])([a-z0-9])/g, (_, a, b) => (a ? " " : "") + b.toUpperCase());
 
   const time = (v) => {
@@ -1209,9 +1326,9 @@
   // WD_RATE a second, slows down and waits after a 429 (the request is tried
   // again, the company is not dropped), and speeds up again while answers
   // keep coming.
-  const WD_RATE = 80;
-  const WD_RATE_MIN = 4;
-  const WD_RATE_MAX = 100;
+  const WD_RATE = 3; // Workday refuses most requests above about 3 a second from one address, across all its companies
+  const WD_RATE_MIN = 1;
+  const WD_RATE_MAX = 6;
   const WD_RETRIES = 3;
   const WD_LIST_MS = 120000; // a company list may keep loading this long across rounds
   const wdPace = { rate: WD_RATE, tokens: 0, last: Date.now(), until: 0, ok: 0, refused: 0 };
@@ -1233,7 +1350,9 @@
       await nap(Math.max(10, Math.ceil(((1 - wdPace.tokens) * 1000) / wdPace.rate)));
     }
   }
+  const wdStats = { ok: 0 };
   function wdNote(status) {
+    if (status >= 200 && status < 300) wdStats.ok++;
     if (status === 429) {
       wdPace.refused++;
       wdPace.ok = 0;
@@ -1295,12 +1414,104 @@
   // appliedFacets limiting the site to the searched location: {} when no
   // location was searched, undefined when unknown (filter by text instead),
   // or null when the site has no jobs there.
+  async function workdayOrder(sites, loc) {
+    const has = [], unknown = [];
+    await Promise.all(sites.map(async (ts) => {
+      const [tenant, site, wdn] = ts.split("/");
+      const host = `${tenant}.${/^wd\d{1,3}$/.test(wdn || "") ? wdn : "wd5"}.myworkdayjobs.com`;
+      const key = `boostwd:facets:${tenant}/${site}`;
+      if (await cacheGet(key + ":gone", 7 * DAY)) return;
+      if (!(await cacheGet(key, 7 * DAY))) return unknown.push(ts);
+      const a = await workdayLocationFacets(tenant, site, loc, host); // from the saved copy
+      if (a && Object.keys(a).length) has.push(ts);
+      else if (a === undefined) unknown.push(ts);
+    }));
+    return has.concat(unknown);
+  }
+
+  // Background map of every Workday company's offices, read slowly (about one
+  // company a second, a pause as soon as Workday refuses) and kept 7 days, so a
+  // search only asks the companies with an office where you search.
+  const WD_MAP_ALARM = "lazyWorkdayOfficeMap";
+  const WD_MAP_STEP = 60; // companies per run of the alarm
+  const WD_MAP_GAP_MS = 1100;
+  let wdMapping = null;
+  async function wdMapStep(isBusy) {
+    if (wdMapping) return wdMapping;
+    wdMapping = (async () => {
+      const s = hasChrome && chrome.storage && chrome.storage.local;
+      const pausedTill = s ? (await s.get("wdMapPausedTill")).wdMapPausedTill || 0 : 0;
+      if (Date.now() < pausedTill || Date.now() < wdPace.until) return { ok: true, paused: true };
+      const learned = await getLearned();
+      const all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+      const todo = [];
+      for (const ts of all) {
+        const [tenant, site] = ts.split("/");
+        const key = `boostwd:facets:${tenant}/${site}`;
+        if ((await cacheGet(key + ":gone", 7 * DAY)) || (await cacheGet(key, 6 * DAY))) continue;
+        todo.push(ts);
+        if (todo.length >= WD_MAP_STEP) break;
+      }
+      let read = 0, refused = 0, inRow = 0;
+      for (const ts of todo) {
+        if (isBusy && isBusy()) break; // a search is running: it has the pace to itself
+        const [tenant, site, wdn] = ts.split("/");
+        const host = `${tenant}.${/^wd\d{1,3}$/.test(wdn || "") ? wdn : "wd5"}.myworkdayjobs.com`;
+        const key = `boostwd:facets:${tenant}/${site}`;
+        let r = null;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+        try {
+          r = await fetch(`https://${host}/wday/cxs/${tenant}/${site}/jobs`, {
+            method: "POST", signal: ctrl.signal,
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: "" }),
+          });
+        } catch (e) {} finally { clearTimeout(timer); }
+        if (r && r.status === 429) {
+          refused++;
+          if (++inRow >= 3) {
+            if (s) await s.set({ wdMapPausedTill: Date.now() + 10 * 60000 });
+            break;
+          }
+          await nap(WD_MAP_GAP_MS * 4);
+          continue;
+        }
+        inRow = 0;
+        if (r && /^(401|404|410|422)$/.test(String(r.status))) await cacheSet(key + ":gone", []);
+        else if (r && r.ok) {
+          try {
+            const j = await r.json();
+            const facets = workdayFacets(j.facets).map((f) => ({ p: f.facetParameter, d: f.descriptor || "", v: f.values.map((v) => [v.id, v.descriptor || ""]) }));
+            await cacheSet(key, facets);
+            read++;
+          } catch (e) {}
+        }
+        await nap(WD_MAP_GAP_MS);
+      }
+      return { ok: true, read, refused, left: Math.max(0, todo.length - read) };
+    })();
+    try { return await wdMapping; } finally { wdMapping = null; }
+  }
+  // How much of the map is done (for tests and the dashboard).
+  async function wdMapProgress() {
+    const learned = await getLearned();
+    const all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+    let known = 0;
+    for (const ts of all) {
+      const [tenant, site] = ts.split("/");
+      const key = `boostwd:facets:${tenant}/${site}`;
+      if ((await cacheGet(key + ":gone", 7 * DAY)) || (await cacheGet(key, 7 * DAY))) known++;
+    }
+    return { known, total: all.length };
+  }
+
   async function workdayLocationFacets(tenant, site, loc, wdHost = `${tenant}.wd5.myworkdayjobs.com`) {
     if (!loc) return {};
     if (loc.remoteOnly || !loc.terms.length) return undefined; // "Remote": filter by text instead
     const key = `boostwd:facets:${tenant}/${site}`;
-    if (await cacheGet(key + ":gone", 24 * 3600 * 1000)) return null;
-    let facets = await cacheGet(key, 24 * 3600 * 1000); // a site's office list rarely changes
+    if (await cacheGet(key + ":gone", 7 * DAY)) return null;
+    let facets = await cacheGet(key, 7 * DAY); // a site's office list rarely changes
     if (!facets) {
       const j = await postJson(`https://${wdHost}/wday/cxs/${tenant}/${site}/jobs`, {
         appliedFacets: {}, limit: 1, offset: 0, searchText: "",
@@ -1867,7 +2078,11 @@
   const DB_MANIFEST_TTL = 30 * 60 * 1000;
   const DB_FILE_TTL = 12 * 3600 * 1000;
   const DB_DEFAULT_DAYS = 15; // AIHawk's own default; "any time" searches look this far back
-  const DB_MAX_FILES = 40; // about 90 MB at most, read once per build
+  // Each file holds about 12 hours of jobs: a month needs about 60 of them.
+  // Only six columns are read, and a file whose content is already saved is
+  // never read again, so after the first search only the newest files load.
+  const DB_MAX_FILES = 100;
+  const DB_OLD_FILE_TTL = 8 * DAY; // a file of past days does not change
   const DB_AT_ONCE = 2; // each file is decoded in one go: more at once holds up the answers
   const DB_COLUMNS = ["url", "title", "company", "location", "country", "posted_at"];
   let dbManifest = null;
@@ -1919,9 +2134,12 @@
   // One file's postings on LazyApply's sites, as compact rows:
   // [url, title, company, location, country, postedMs]. Cached per build.
   async function dbFile(m, chunk) {
-    const key = `boostdb:${m.build}:${chunk.name}`;
+    // Saved by what the file holds (its time span and size), not by the day's
+    // build: the same past file keeps its name only for a day.
+    const key = `boostdb:${chunk.oldest}|${chunk.newest}|${chunk.rows}`;
+    const settled = Date.now() - (Date.parse(String(chunk.newest) + "Z") || 0) > 2 * DAY;
     const got = hasIDB ? await idbGet(key) : undefined;
-    if (got && Date.now() - got.at < DB_FILE_TTL && Array.isArray(got.v)) return got.v;
+    if (got && Date.now() - got.at < (settled ? DB_OLD_FILE_TTL : DB_FILE_TTL) && Array.isArray(got.v)) return got.v;
     if (dbInflight.has(key)) return dbInflight.get(key);
     const p = (async () => {
       const PQ = root.LazyParquet;
@@ -2000,8 +2218,111 @@
     return { jobs: out, files: files.length, complete: done, build: m.build };
   }
 
+  // ------------------------------------------------------------ AI Apply --
+  // AI Apply's job catalogue (fresh every day, with each job's real employer
+  // link and job site), read with the user's own aiapply.co sign-in in this
+  // browser. Signed out, or the site says no: nothing is added, nothing breaks.
+  const AA_PAGE = 50;
+  const AA_PAGES = 4; // up to 200 jobs per keyword
+  const AA_KEYWORDS = 6;
+  const AA_COUNTRY = {
+    ireland: "IE", "united kingdom": "GB", uk: "GB", england: "GB", scotland: "GB", wales: "GB", "united states": "US", usa: "US", us: "US",
+    canada: "CA", germany: "DE", france: "FR", netherlands: "NL", spain: "ES", italy: "IT", portugal: "PT", poland: "PL", sweden: "SE",
+    denmark: "DK", norway: "NO", finland: "FI", belgium: "BE", austria: "AT", switzerland: "CH", luxembourg: "LU", hungary: "HU",
+    "czech republic": "CZ", czechia: "CZ", romania: "RO", greece: "GR", estonia: "EE", latvia: "LV", lithuania: "LT", croatia: "HR",
+    slovakia: "SK", slovenia: "SI", bulgaria: "BG", malta: "MT", cyprus: "CY", iceland: "IS", australia: "AU", india: "IN", singapore: "SG",
+  };
+  const AA_NAME = { IE: "Ireland", GB: "United Kingdom", US: "United States" };
+  // Job sites the extension applies on, known by their links.
+  const AA_SITES = [
+    ["teamtailor", /(^|\.)teamtailor\.com$/], ["smartrecruiters", /(^|\.)smartrecruiters\.com$/], ["bamboohr", /(^|\.)bamboohr\.com$/],
+    ["jazzhr", /(^|\.)applytojob\.com$/], ["successfactors", /(^|\.)(sapsf|successfactors)\.(com|eu)$/], ["recruitee", /(^|\.)recruitee\.com$/],
+    ["oracle", /(^|\.)(oraclecloud\.(com|eu)|careers\.oracle\.com)$/], ["breezy", /(^|\.)breezy\.hr$/], ["paylocity", /(^|\.)paylocity\.com$/],
+    ["dayforce", /(^|\.)dayforcehcm\.com$/], ["adp", /(^|\.)adp\.com$/], ["ukg", /(^|\.)(ultipro|ukg)\.(com|net)$/], ["careerplug", /(^|\.)careerplug\.com$/],
+    ["manatal", /(^|\.)careers-page\.com$/], ["jobvite", /(^|\.)jobvite\.com$/], ["personio", /(^|\.)personio\.(de|com)$/], ["taleo", /(^|\.)taleo\.net$/],
+    ["amazon", /^(www\.)?amazon\.jobs$/], ["meta", /^(www\.)?metacareers\.com$/], ["workday", /\.myworkdaysite\.com$/],
+  ];
+  function aaSite(url) {
+    const known = dbSite(url);
+    if (known) return known;
+    let u;
+    try { u = new URL(url); } catch (e) { return null; }
+    if (!/^https?:$/.test(u.protocol)) return null;
+    const hit = AA_SITES.find(([, re]) => re.test(u.hostname));
+    return hit ? [hit[0], u.hostname.split(".")[0].toLowerCase()] : null;
+  }
+  // Every place word of a country ("dublin", "cork") gives that country.
+  let aaPlaces = null;
+  function aaPlace(t) {
+    if (!aaPlaces) {
+      aaPlaces = {};
+      for (const [name, cc] of Object.entries(AA_COUNTRY)) {
+        if (name.length < 4) continue;
+        try { for (const w of compileLocation([name]).terms) if (w.length > 3 && !aaPlaces[w]) aaPlaces[w] = cc; } catch (e) {}
+      }
+    }
+    return aaPlaces[t] || null;
+  }
+  function aaCountry(loc) {
+    if (!loc || loc.remoteOnly) return null;
+    for (const t of loc.terms || []) if (AA_COUNTRY[t]) return AA_COUNTRY[t];
+    for (const t of loc.terms || []) { const cc = aaPlace(t); if (cc) return cc; }
+    if (loc.wantsUS) return "US";
+    return null;
+  }
+  function aaJob(h) {
+    const url = String((h && (h.url || h.apply_url)) || "").trim();
+    const site = url && aaSite(url);
+    if (!site || !h.title) return null;
+    const place = String(h.full_location || h.location || "").trim();
+    const posted = time(h.posted_at) || time(h.created_at);
+    return {
+      id: jobKey(url), title: String(h.title), company: String(h.company_name || h.company || pretty(site[1])),
+      locations: place ? [place] : [], remote: h.is_remote === true || /remote/i.test(String(h.work_arrangement || "")) || REMOTE_RE.test(norm(place)),
+      posted: posted || 0, url, platform: site[0], board: site[1], type: Array.isArray(h.hours) ? h.hours.join(", ") : String(h.hours || ""),
+      department: String(h.department || "").replace(/_/g, " "), kw: Array.isArray(h.skills) ? h.skills.map(norm) : [], fromAiApply: true,
+    };
+  }
+  let aaSignedOut = 0; // when aiapply.co last said "not signed in"
+  let aaWaitUntil = 0; // AI Apply's daily search allowance used up until then
+  async function searchAiApply(keyword, loc, deadline, win) {
+    if (Date.now() - aaSignedOut < 10 * 60000 || Date.now() < aaWaitUntil) return [];
+    const cc = aaCountry(loc);
+    const key = `boostaa:${norm(keyword)}:${cc || "any"}:${loc && loc.remoteOnly ? 1 : 0}`;
+    let hits = await cacheGet(key);
+    if (!hits) {
+      hits = [];
+      for (let page = 0; page < AA_PAGES && Date.now() < deadline; page++) {
+        const qs = new URLSearchParams({ offset: String(page * AA_PAGE), limit: String(AA_PAGE), search: keyword, sort: "desc" });
+        if (cc) { qs.set("countryCode", cc); qs.set("country", AA_NAME[cc] || ""); }
+        if (loc && loc.remoteOnly) qs.set("remote", "true");
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+        let d = null;
+        try {
+          const r = await fetch("https://aiapply.co/api/jobs?" + qs, { signal: ctrl.signal, credentials: "include", headers: { Accept: "application/json" } });
+          if (r.status === 401 || r.status === 403 || r.redirected) { aaSignedOut = Date.now(); break; }
+          // AI Apply's daily search allowance (750 a day per account) is used up: wait for its reset.
+          if (r.status === 429) { aaWaitUntil = Date.now() + Math.min(24 * 3600, Number(r.headers.get("retry-after")) || 3600) * 1000; break; }
+          d = await r.json().catch(() => null);
+          // Same limit answered as a plain error: "Daily limit for job searches reached".
+          if (d && d.status === "error" && /daily limit|limit .*reached|too many/i.test(String(d.message || ""))) { aaWaitUntil = Date.now() + 3600 * 1000; break; }
+          if (!r.ok) d = null;
+        } catch (e) {
+        } finally { clearTimeout(timer); }
+        const got = (d && d.data && Array.isArray(d.data.hits) && d.data.hits) || [];
+        hits.push(...got.map((h) => ({ url: h.url, title: h.title, company_name: h.company_name, full_location: h.full_location, is_remote: h.is_remote,
+          work_arrangement: h.work_arrangement, posted_at: h.posted_at, created_at: h.created_at, hours: h.hours, department: h.department, skills: h.skills, ats: h.ats })));
+        if (got.length < AA_PAGE) break;
+      }
+      if (hits.length) await cacheSet(key, hits);
+    }
+    const out = hits.map(aaJob).filter(Boolean);
+    return win ? out.filter((x) => !x.posted || Date.now() - x.posted <= win) : out;
+  }
+
   // --------------------------------------------------------------- search --
-  const BOARD_LABEL = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", rippling: "Rippling", smartrecruiters: "SmartRecruiters", workday: "Workday", workable: "Workable" };
+  const BOARD_LABEL = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", rippling: "Rippling", smartrecruiters: "SmartRecruiters", workday: "Workday", workable: "Workable", icims: "iCIMS", teamtailor: "Teamtailor", bamboohr: "BambooHR", jazzhr: "JazzHR", successfactors: "SuccessFactors", recruitee: "Recruitee", oracle: "Oracle Cloud", breezy: "Breezy", paylocity: "Paylocity", dayforce: "Dayforce", adp: "ADP", ukg: "UKG", careerplug: "CareerPlug", manatal: "Manatal", jobvite: "Jobvite", personio: "Personio", taleo: "Taleo", amazon: "Amazon Jobs", meta: "Meta Careers" };
 
   // "Posted 42 min ago" / "Posted 5 h ago" / "Posted 3 days ago"
   function postedAgo(j) {
@@ -2028,7 +2349,7 @@
     const idx = Array.isArray(texts) ? textIndex(splitKeywords(keywordList)) : null;
     return (jobTitles || []).map((t, i) => {
       const job = { title: String(t || ""), kw: [] };
-      return compiled.some((m) => matchScore(job, m) > 0) || !!(idx && textHit(plainText(t + " " + (texts[i] || "")), idx));
+      return compiled.some((m) => matchScore(job, m) > 0) || !!(idx && textFits(job, compiled) && textHit(plainText(t + " " + (texts[i] || "")), idx));
     });
   }
 
@@ -2102,8 +2423,55 @@
     return l.length ? l : [(j.pathPlace || "").replace(/\s+/g, " ").trim()];
   }
 
-  function toDashboardJob(j, rank, alsoIn, note) {
-    let loc = shownPlace(j).join(" / ");
+  // Company names as people write them: not a page heading ("Company
+  // Background Planet", "Find a job at GEA") nor the site's key ("Bjakcareer",
+  // "Rockwellautomation", "Ag" for Airbus).
+  const NAME_JUNK_START = /^(?:company (?:background|overview|profile|description)|about(?: us)?|find (?:a|your|the) (?:job|career|role)s? (?:at|with)|search (?:jobs|careers) (?:at|with)|careers? (?:at|with)|jobs? (?:at|with)|work(?:ing)? (?:at|with|for)|join(?: us at)?|life at|opportunities at)\s+/i;
+  const NAME_JUNK_END = /\s+(?:careers?|jobs|job board|recruiting|talent acquisition|hiring)$/i;
+  const GLUED_TAIL = ["automation","technologies","technology","group","health","healthcare","systems","labs","software","bank","solutions","energy","financial","digital","global","consulting","pharma","therapeutics","networks","games","studios","media","robotics","analytics","security","insurance","logistics","partners","capital","ventures","foods","motors","aerospace","semiconductor","medical","biosciences","entertainment","sports","legacy","works"];
+  // Site keys that show up as a company name on their own ("Ncratleos").
+  const GLUED_NAMES = new Set(["8thlightrebuild","8thlight","ncratleos","rollsroyce","rrpowersystems","bpinternational","geniussports","tmhcc","wisdomtree","rockwellautomation","brooksauto","bjakcareer","mongodb","gitlab","github","hubspot","doordash","linkedin","openai","deepmind","servicenow","docusign","tiktok","bytedance","zoominfo","workhuman","capitalone","jpmorganchase","cartrawler","learnupon","getyourguide","clearbank","paypal","blackrock","transunion","crowdstrike","nvidia","ebay","pwc","iqvia"]);
+  function cleanCompany(name, url) {
+    let n = String(name || "").replace(/\s+/g, " ").trim();
+    for (let i = 0; i < 2; i++) n = n.replace(NAME_JUNK_START, "").replace(NAME_JUNK_END, "").trim();
+    // "Rollsroyce (Rrpowersystems)": the site's key in brackets says nothing more.
+    n = n.replace(/\s*\((?:[A-Za-z][a-z0-9]+)\)$/, (m) => (/[a-z]{8,}/.test(m) || /careers?site|portal|^\s*\((?:apply|external|careers?|jobs|site|internal|global|en)\)$/i.test(m) ? "" : m)).trim();
+    n = n.replace(/\s+recruiting portal$/i, "").trim();
+    const key = n.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (GLUED_NAMES.has(key) && !/\s/.test(n)) return COMPANY_NAMES[key];
+    const b = boardFromUrl(url);
+    const keys = b ? (b.kind === "workday" ? b.token.split("/").slice(0, 2) : [b.token]) : [];
+    const squash = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const sq = squash(n);
+    // The name is the site's key, or missing: the known name, else the key made readable.
+    if (!sq || keys.some((k) => squash(k) === sq || squash(k) === sq + "career" || squash(k) === sq + "careers")) {
+      const k = keys.find((x) => COMPANY_NAMES[x]) || (sq && COMPANY_NAMES[sq] ? sq : keys[0]);
+      if (k && COMPANY_NAMES[k]) return COMPANY_NAMES[k];
+      if (sq && COMPANY_NAMES[sq]) return COMPANY_NAMES[sq];
+      n = n || (k ? pretty(k) : "");
+    }
+    // One glued word ("Brooksauto", "Rockwellautomation"): split a known ending.
+    if (/^[A-Za-z][a-z]{6,}$/.test(n)) {
+      const w = n.toLowerCase().replace(/(careers?|jobs|hq|inc)$/, "");
+      const tail = GLUED_TAIL.find((t) => w.endsWith(t) && w.length - t.length >= 3);
+      const cap = (x) => x[0].toUpperCase() + x.slice(1);
+      n = tail ? cap(w.slice(0, -tail.length)) + " " + cap(tail) : cap(w);
+    }
+    return n || String(name || "");
+  }
+
+  function toDashboardJob(j, rank, alsoIn, note, where) {
+    let places = shownPlace(j);
+    // Many offices ("Flemish Region, Belgium | … | Milton Keynes, England"):
+    // the searched ones first, and the list kept short.
+    const many = places.length === 1 && /\s\|\s|;\s/.test(places[0]) ? places[0].split(/\s\|\s|;\s/) : places;
+    if (many.length > 1) {
+      const fit = where ? many.filter((x) => locationMatches([x], j.remote, where)) : [];
+      const rest = many.filter((x) => !fit.includes(x));
+      const order = fit.concat(rest);
+      places = order.length > 3 ? [order.slice(0, 3).join(" | ") + ` (+${order.length - 3} more)`] : [order.join(" | ")];
+    }
+    let loc = places.join(" / ");
     // Workday lists only a job's first office ("McLean VA") even when it is
     // also open in the searched place; say so instead of looking wrong.
     if (alsoIn) loc = loc ? `${alsoIn} (also ${loc})` : alsoIn;
@@ -2115,9 +2483,9 @@
     } catch (e) {}
     return {
       title: j.title,
-      company: j.company,
+      company: cleanCompany(j.company, j.url),
       location: loc,
-      description: [postedAgo(j), note, j.title, j.company, loc, j.department].filter(Boolean).join(" · "),
+      description: [postedAgo(j), note, j.title, cleanCompany(j.company, j.url), loc, j.department].filter(Boolean).join(" · "),
       date_posted: j.posted ? new Date(j.posted).toISOString().slice(0, 10) : "NA",
       posted_ms: j.posted && !j.dayPrecision ? j.posted : null,
       apply_url: j.url,
@@ -2276,7 +2644,7 @@
     };
     // Not matched by its title: by its text, if that is known or can be read.
     const byText = (j) => {
-      if (!textOn || !recent(j)) return;
+      if (!textOn || !recent(j) || !textFits(j, titles)) return;
       const hit = j.tx && j.txv === tnow.key ? j.tx : textHit(norm([j.title, j.company, j.department].join(" ")), tnow.idx);
       if (hit) return cheap(j) ? keepText(j, hit) : undefined;
       if (j.txv != null || !/^(greenhouse|workday|lever)$/.test(j.platform) || textSeen.size >= TEXT_LIMIT * 2) return;
@@ -2424,10 +2792,15 @@
       }
 
       if (!off.has("workday")) {
-        const sites = tokensOf("workday");
+        // Workday refuses most requests past a few a second from one
+        // address, across all its companies: companies known to have an
+        // office in the place searched go first, companies known to have
+        // none are skipped, and the rest come after.
+        const sites = loc ? await workdayOrder(tokensOf("workday"), loc) : tokensOf("workday");
         st.boards += sites.length;
-        track(each(sites, WORKDAY_CONCURRENCY, async (ts) => accept(await searchWorkday(ts, raw, loc, deadline, win, later)))
-          .then((n) => { st.unread += n; mark("workday"); }));
+        st.wdLeft = sites.length;
+        track(each(sites, WORKDAY_CONCURRENCY, async (ts) => { accept(await searchWorkday(ts, raw, loc, deadline, win, later)); st.wdLeft--; })
+          .then(() => { st.unread += Math.max(0, st.wdLeft); mark("workday"); }));
       }
       if (!off.has("icims")) {
         const tenants = [...new Set([...ICIMS_SEED, ...(BASE_BOARDS.icims || []), ...(learned.icims || [])])];
@@ -2437,6 +2810,10 @@
       if (WORKABLE_ENABLED && !off.has("workable")) {
         const place = workablePlace(q.locations);
         track(each(raw.slice(0, WORKABLE_KEYWORDS), 6, async (kw) => accept(await searchWorkable(kw, place, !!(loc && loc.remoteOnly), deadline, win))).then(() => mark("workable")));
+      }
+      // AI Apply's daily job catalogue (the user's own sign-in), its own switch "aiapply".
+      if (!off.has("aiapply")) {
+        track(each(raw.slice(0, AA_KEYWORDS), 3, async (kw) => accept(await searchAiApply(kw, loc, deadline, win))).then(() => mark("aiapply")));
       }
       // The job database: big files, read after the first answers are out.
       if (!off.has("aihawkdb") && root.LazyParquet) {
@@ -2473,6 +2850,8 @@
       startText();
       while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
       if (Date.now() > deadline) st.unread += open.size;
+      // Workday companies not reached count one each, not as one open task.
+      if (st.wdLeft > 0 && st.timing.workday == null) st.unread += st.wdLeft - 1;
     };
     if (!st.done) work().catch(() => {}).then(() => { st.done = true; st.ms = Date.now() - started; wake(); });
 
@@ -2482,7 +2861,7 @@
     st.take = async (waitMs) => {
       st.touched = Date.now();
       const until = Date.now() + (Number(waitMs) || 0);
-      const some = () => (subDay && !st.done ? ready.some((p) => inside(p, asked)) : ready.length > 0);
+      const some = () => (subDay && !st.done ? ready.some((p) => !p.held && inside(p, asked)) : st.done ? ready.length > 0 : ready.some((p) => !p.held));
       while (!st.done && !some() && Date.now() < until) {
         await new Promise((r) => {
           const w = () => { clearTimeout(t); waiters.delete(w); r(); };
@@ -2511,19 +2890,28 @@
       if (asked && asked <= DAY) batch = [...picked].sort((a, b) => (a.text ? 1 : 0) - (b.text ? 1 : 0) || (a.j.dayPrecision ? 1 : 0) - (b.j.dayPrecision ? 1 : 0) || (b.j.posted || 0) - (a.j.posted || 0) || b.best - a.best);
       else batch = [...picked].sort((a, b) => b.best - a.best || (b.j.posted || 0) - (a.j.posted || 0));
       // A few roles per company first, the rest after.
+      // While the search is still running, a company's extra roles wait for
+      // the next list (other companies may still come in); once it is done,
+      // or when nothing else is left to show, they are handed over too.
       const first = [];
       const more = [];
+      const seenNow = new Map();
       for (const p of batch) {
         const c = norm(p.j.company);
-        const n = (perCompany.get(c) || 0) + 1;
-        perCompany.set(c, n);
+        const n = (perCompany.get(c) || 0) + (seenNow.get(c) || 0) + 1;
+        seenNow.set(c, (seenNow.get(c) || 0) + 1);
         (n <= MAX_PER_COMPANY ? first : more).push(p);
       }
+      const holdBack = !st.done && first.length > 0;
+      if (holdBack) for (const p of more) { p.held = true; ready.push(p); }
       // Every job site gets its share of the list.
-      const list = fairByPlatform(first.concat(more), (p) => p.j.platform).slice(0, Math.max(0, limit - handed));
+      const list = fairByPlatform(holdBack ? first : first.concat(more), (p) => p.j.platform).slice(0, Math.max(0, limit - handed));
+      const shown = new Set(list);
+      for (const p of holdBack ? first : first.concat(more)) if (!shown.has(p)) ready.push(p);
+      for (const p of list) { const c = norm(p.j.company); perCompany.set(c, (perCompany.get(c) || 0) + 1); }
       const placeLabel = loc ? String((q.locations || []).find((l) => String(l || "").trim()) || "").trim() : "";
       const jobs = list.map((p, i) =>
-        toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", p.text ? `Mentions "${p.text}"` : skillNote(p.j, titles))
+        toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", p.text ? `Mentions "${p.text}"` : skillNote(p.j, titles), loc)
       );
       handed += jobs.length;
       return {
@@ -2535,7 +2923,7 @@
         boards: st.boards,
         ms: Date.now() - started,
         partial: !st.done && handed < limit,
-        timing: { ...st.timing, first: st.firstAt, texts: textRead, newBoards: boardsDone.size },
+        timing: { ...st.timing, first: st.firstAt, texts: textRead, newBoards: boardsDone.size, wdLeft: st.wdLeft, wdRate: Math.round(wdPace.rate * 10) / 10, wdOk: wdStats.ok, wdRefused: wdPace.refused },
         window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
       };
     };
@@ -2546,6 +2934,8 @@
 
   const streams = new Map(); // search id -> running search
   async function searchJobs(q) {
+    // Remembered for "Send to AI Apply": the country of the last search.
+    try { if (q && Array.isArray(q.locations) && q.locations.length && typeof chrome !== "undefined" && chrome.storage) chrome.storage.local.set({ lazyLastSearchPlace: q.locations.join(" | ").slice(0, 300) }); } catch (e) {}
     if (q.stream) {
       let st = streams.get(q.stream);
       if (!st || (st.stopped && !st.done && !st.ended)) {
@@ -2568,7 +2958,20 @@
   }
 
   const api = {
+    _aaJob: (h) => aaJob(h), _aaCountry: (l) => aaCountry(l), _searchAiApply: (k, l, d, w) => searchAiApply(k, l, d, w), _compileLocation: (x) => compileLocation(x),
     searchJobs,
+    // Country code of a job's place text ("Galway, Ireland", "IRL - Galway", "Limerick"), or null.
+    countryOf: (text) => {
+      const t = " " + norm(text).replace(/\birl\b/g, "ireland").replace(/\bgbr\b/g, "uk") + " ";
+      let best = null, at = Infinity;
+      for (const [name, cc] of Object.entries(AA_COUNTRY)) {
+        const i = t.indexOf(" " + name + " ");
+        if (i >= 0 && i < at) { at = i; best = cc; }
+      }
+      if (best) return best;
+      for (const w of t.trim().split(" ")) { const cc = w.length > 3 && aaPlace(w); if (cc) return cc; }
+      return null;
+    },
     endAll: () => { for (const st of streams.values()) st.end(); refreshQueue.splice(0).forEach((x) => x[3](null)); },
     openSearch,
     filterTitles,
@@ -2577,7 +2980,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
+    _internal: { wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
   };
 
   // Background wiring: requests forwarded from the dashboard page.
@@ -2645,6 +3048,10 @@
         }
         return;
       }
+      if (request.type === "SEARCH_BOOST_WDMAP") {
+        wdMapProgress().then((r) => sendResponse({ ok: true, ...r })).catch(() => sendResponse({ ok: false }));
+        return true;
+      }
       if (request.type === "SEARCH_BOOST_WARM") {
         // The reply is held until the warm-up ends, which keeps the worker awake.
         warmUp()
@@ -2664,6 +3071,16 @@
         .finally(() => { searching--; lastSearch = Date.now(); });
       return true;
     });
+  }
+
+  // The office map fills in the background, every 2 minutes, never during a search.
+  if (typeof chrome !== "undefined" && chrome.alarms && chrome.alarms.onAlarm) {
+    try {
+      chrome.alarms.get(WD_MAP_ALARM, (a) => { if (!a) chrome.alarms.create(WD_MAP_ALARM, { delayInMinutes: 1, periodInMinutes: 2 }); });
+      chrome.alarms.onAlarm.addListener((a) => {
+        if (a && a.name === WD_MAP_ALARM) wdMapStep(() => streams.size > 0 && [...streams.values()].some((x) => !x.done)).catch(() => {});
+      });
+    } catch (e) {}
   }
 
   root.LazyApplySearchBoost = api;

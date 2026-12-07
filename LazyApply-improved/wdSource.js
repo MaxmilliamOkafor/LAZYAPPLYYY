@@ -345,7 +345,7 @@
   // ---------------------------------------------------- work-history dates --
   // "My Experience": the From / To boxes of the jobs were filled one entry out
   // of step (a current job has no To box, and the later values moved up one:
-  // a "from" date after its "to" date), so Workday
+  // SolimHealth 08/2022 - 04/2021, Accenture 07/2022 - 07/2022), so Workday
   // refused the page ("Must end after start date", "From is required").
   // Each entry is matched to the profile job by its own Company / Job Title
   // and its dates are typed again from that job when they differ.
@@ -387,9 +387,70 @@
     const y = wrap.querySelector('[data-automation-id="dateSectionYear-input"]');
     return { m, y, mv: parseInt(inputVal(m), 10) || 0, yv: parseInt(inputVal(y), 10) || 0 };
   }
+  // Workday's own calendar: open it, go to the year, click the month tile.
+  const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  async function pickMonth(wrap, d) {
+    if (!wrap || !d || !d.m || !d.y) return false;
+    const f = wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement;
+    const icon = f && f.querySelector('[data-automation-id="dateIcon"]');
+    if (!icon) return false;
+    const pickers = () => Array.from(document.querySelectorAll('[data-automation-id="monthPicker"]')).filter(visible);
+    const close = () => { try { document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} };
+    const open = async () => {
+      const before = new Set(pickers());
+      icon.click();
+      for (let t = 0; t < 2500; t += 100) {
+        await sleep(100);
+        const now = pickers();
+        const fresh = now.filter((x) => !before.has(x));
+        if (fresh.length) return fresh[fresh.length - 1];
+        if (now.length && t >= 600) return now[now.length - 1];
+      }
+      return null;
+    };
+    const tileText = (x) => norm(x.textContent || x.getAttribute("aria-label")).replace(/^selected /, "");
+    const goTo = async (pk, y) => {
+      for (let k = 0; k < 80; k++) {
+        const lab = pk.querySelector('[data-automation-id="monthPickerSpinnerLabel"]');
+        const cur = parseInt((lab && lab.textContent) || "", 10);
+        if (!cur || cur === y) return true;
+        const b = pk.querySelector(cur > y ? '[data-automation-id="monthPickerLeftSpinner"]' : '[data-automation-id="monthPickerRightSpinner"]');
+        if (!b) return false;
+        b.click();
+        await sleep(120);
+      }
+      return false;
+    };
+    const tiles = (pk) => Array.from(pk.querySelectorAll('[data-automation-id="monthPickerTileLabel"]'));
+    try {
+      const want = MONTH_NAMES[d.m - 1] + " " + d.y;
+      let pk = await open();
+      if (!pk || !(await goTo(pk, d.y))) { close(); return false; }
+      let tile = tiles(pk).find((x) => tileText(x) === want);
+      if (!tile) { close(); return false; }
+      if (/^selected/i.test(norm(tile.textContent || tile.getAttribute("aria-label")))) {
+        // Already shown as chosen but not taken: another month first, then this one.
+        const other = tiles(pk).find((x) => x !== tile);
+        if (!other) { close(); return false; }
+        other.click();
+        await sleep(400);
+        pk = await open();
+        if (!pk || !(await goTo(pk, d.y))) { close(); return false; }
+        tile = tiles(pk).find((x) => tileText(x) === want);
+        if (!tile) { close(); return false; }
+      }
+      tile.click();
+      await sleep(500);
+      const b = boxDate(wrap);
+      return !!b && b.mv === d.m && b.yv === d.y;
+    } catch (e) {
+      return false;
+    }
+  }
   async function typeDate(wrap, d, force) {
     const b = boxDate(wrap);
     if (!b || !b.y || !d) return false;
+    if (b.m && d.m && (await pickMonth(wrap, d))) return true;
     const parts = [];
     if (b.m && d.m) parts.push([b.m, String(d.m).padStart(2, "0")]);
     parts.push([b.y, String(d.y)]);
@@ -715,7 +776,7 @@
     }
   }
 
-  g.__lazyWdSource = { citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  g.__lazyWdSource = { pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {

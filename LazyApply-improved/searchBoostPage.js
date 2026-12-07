@@ -93,7 +93,8 @@
     if (was !== [...atsOff].sort().join()) dbg("info", "Job sites to search: " + (atsOff.size ? "left out " + [...atsOff].map((k) => ATS_NAMES[k] || k).join(", ") : "all"), { off: [...atsOff] });
   });
   window.postMessage({ __lazyBoost: "atsReq" }, window.location.origin);
-  const siteOn = (j) => !atsOff.has(platformOf(j));
+  const MAIN_SITES = new Set(["workday", "greenhouse", "lever", "ashby", "icims", "rippling", "smartrecruiters", "workable"]);
+  const siteOn = (j) => { const p = platformOf(j); return !atsOff.has(p) && (MAIN_SITES.has(p) || !atsOff.has("other")); };
   const sitesSearched = () => {
     const on = ["workday", "greenhouse", "lever", "ashby", "workable", "icims"].filter((k) => !atsOff.has(k)).map((k) => ATS_NAMES[k]);
     return (on.length ? on.join(", ") + " and " : "") + "LazyApply's own search" + (atsOff.size ? "; unticked sites were left out" : "");
@@ -543,6 +544,8 @@
     if (/rippling/.test(s)) return "rippling";
     if (/smartrecruiters/.test(s)) return "smartrecruiters";
     if (/workable/.test(s)) return "workable";
+    // Sites AI Apply's jobs come from: their own group, still switched by "other".
+    if (/^(teamtailor|bamboohr|jazzhr|successfactors|recruitee|oracle|breezy|paylocity|dayforce|adp|ukg|careerplug|manatal|jobvite|personio|taleo|amazon|meta)$/.test(p)) return p;
     return "other";
   }
 
@@ -804,6 +807,10 @@
       if (s.gaveUp) showNotice(
         (s.read ? `Search stopped early: ${s.sent} of ${target} jobs. The extension stopped answering part-way` : `Search not complete: the extension could not read any job site`) +
           `, so this is not every job there is. Press F5 on this page and search again. If it happens again, turn LazyApply off and on in chrome://extensions and check your connection.`
+      );
+      else if (s.unread) showNotice(
+        `Search stopped with ${s.sent} of ${target} jobs${when}${where}. ${s.unread} company job sites did not answer in time (Workday limits how fast it can be read), ` +
+          `so there are more jobs than this. Search again in a few minutes: the sites already read are kept, and the search goes on from the ones it missed.`
       );
       else showNotice(
         `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${textOff ? "" : " or text"}${when}${where} on the sites LazyApply can apply to ` +

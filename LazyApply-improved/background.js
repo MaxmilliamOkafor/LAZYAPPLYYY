@@ -46,6 +46,12 @@ try {
 } catch (error) {
   console.error("LeadOcean finder failed to load", error);
 }
+// "Send to AI Apply": the user's own AI Apply Auto Apply (see aiapplyBridge.js).
+try {
+  importScripts("aiapplyBridge.js");
+} catch (error) {
+  console.error("AI Apply bridge failed to load", error);
+}
 // What happened to every job of a run (see runReport.js).
 try {
   importScripts("runReport.js");
@@ -1360,7 +1366,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
 // answers when LazyApply is installed: these settings, inside this browser
 // only. No sign-in, token, date of birth or resume file is handed over.
 const JOB_GENIE_ID = "dadahlhennmkflfekdlbmnomnkphkmhg";
-const SHARED_CONFIRMED = { sponsorship: "", };
+const SHARED_CONFIRMED = { sponsorship: "no", };
 function sharedAnswers(std, profile) {
   std = std || {};
   const rd = (profile && profile.resume_data) || {};

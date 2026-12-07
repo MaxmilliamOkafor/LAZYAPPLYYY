@@ -1,7 +1,7 @@
 {
   "name": "LazyApply : Job Application Bot",
-  "description": "Apply to 100â€™s of jobs in just one clickâ€¦ Automate your application for Job with the lifetime job application system LazyApply.",
-  "version": "0.9.98",
+  "description": "Apply to hundreds of jobs in one click. Automate your job applications with LazyApply.",
+  "version": "0.9.99",
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArWbvdFn5sijM0bwYE2204HebxheazX4uVBbuUhbSc8S0JKR3NRiRY922ZtcH1o2vZCXUQCJXFulZf0qFFQBjVCb5kKxnYNSCXXtK/g/Qivvl9kgVZcwtRZvPvMqEpqZnETbPLacBzi2MB46NsCuF6ogqnYIfAzmXXk708j7F8YaIFHfkt8uTZjaOT901KSXRLrHOfokAOmf7GjB0mBQ3sc7I23E+M/FdKdThhynqIzwUgiKrbmEtTj0PgmBpx9Xp6E7p7pysr0leXXePFDhexYYKR7EqelUh0ncILk2mzO0ERfuq6CH6uORbI/aYEJ3buQvREM7/sSh+W5H8KScwHwIDAQAB",
   "icons": {
@@ -317,7 +317,9 @@
         "dashSettings.js",
         "dashKeywords.js",
         "runReportCard.js",
-        "dashRelay.js"
+        "dashRelay.js",
+        "dashTemplates.js",
+        "dashAiApply.js"
       ],
       "run_at": "document_idle"
     },
@@ -915,6 +917,7 @@
     "identity"
   ],
   "host_permissions": [
+    "https://aiapply.co/*",
     "https://api.leadocean.io/*",
     "https://mail.google.com/*",
     "https://gmail.googleapis.com/*",

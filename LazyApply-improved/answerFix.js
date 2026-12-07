@@ -120,11 +120,11 @@
   // "Do you hold an ADDITIONAL / dual / second citizenship, nationality or
   // permanent residency (of any other country)?"
   const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b/;
-  // Answers the user confirmed themselves. They win over the
+  // Answers the user confirmed themselves (23 Nov 2026). They win over the
   // AI and over the profile's visa setting.
   const CONFIRMED = {
-    sponsorship: "", // "Will you now or in the future require sponsorship...?"
-    additionalCitizenship: "", // second citizenship / nationality / permanent residency
+    sponsorship: "no", // "Will you now or in the future require sponsorship...?" -> No
+    additionalCitizenship: "no", // no second citizenship / nationality / permanent residency
   };
   // Citizenships listed in the profile ("Irish, British" = two).
   function citizenships(profile) {
@@ -139,7 +139,7 @@
   const ACK_OPT = /^(i )?(acknowledge|confirm|agree|accept|consent|understand|yes|ok)\b|acknowledge|confirm/;
 
   // "County" / "State" / "Province" / "Region" of the user's address, from the
-  // profile's state / city / address ("Town, County, Country" → Dublin).
+  // profile's state / city / address ("Lucan, County Dublin, Ireland" → Dublin).
   const REGION = /^(county|state|province|region|state province|state or province|province or state|county or region|state region|prefecture|canton)( of residence)?$/;
   const regionKey = (x) => norm(x).replace(/^(county|co|state of|province of)\s+/, "").replace(/\s+(county|province|state)$/, "").trim();
   function regionAnswer(profile, opts) {
@@ -282,9 +282,17 @@
     appliedBefore: "", accommodation: "", travel: "", futureRoles: "",
     sponsorAny: "", otherCitizenship: "",
   };
+  // Knock-out questions a recruiter filter rejects when left blank or answered
+  // "No": the answer nearly every applicant gives, used only while the user's
+  // own Standard answers leave them empty (theirs always win). Facts about the
+  // user (work rights, sponsorship, citizenship, notice, salary) never come
+  // from here: they come from the profile.
+  const KNOCKOUT_DEFAULTS = { remote: "yes", onsite: "yes", assessments: "yes", background: "yes", drugTest: "yes", travel: "yes", futureRoles: "yes", accommodation: "no" };
+  function knockoutDefaults() { for (const k of Object.keys(KNOCKOUT_DEFAULTS)) if (!STD[k]) STD[k] = KNOCKOUT_DEFAULTS[k]; }
+  knockoutDefaults();
   try {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      const load = (v) => { v = v && typeof v === "object" ? v : {}; for (const k of Object.keys(STD)) STD[k] = typeof v[k] === "string" ? v[k].trim() : ""; };
+      const load = (v) => { v = v && typeof v === "object" ? v : {}; for (const k of Object.keys(STD)) STD[k] = typeof v[k] === "string" ? v[k].trim() : ""; knockoutDefaults(); };
       chrome.storage.local.get("lazyStdAnswers", (r) => load(r && r.lazyStdAnswers));
       chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.lazyStdAnswers) load(ch.lazyStdAnswers.newValue); });
     }
@@ -456,7 +464,7 @@
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
     if (NOTICE_PERIOD_Q.test(t)) return STD.notice || ownNotice(profile);
     if (NATIONALITY_Q.test(t) && !ADDL_CIT.test(t) && !/\b(second|other|additional|dual)\b/.test(t)) { const c = citizenships(profile); return c.length ? c[0].replace(/\b\w/g, (x) => x.toUpperCase()) : ""; }
-    if (availQ(t)) return STD.start || dateText(misc(profile).expectedDateOfJoining);
+    if (availQ(t)) return STD.start || startDate().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); // one month from the day of applying, never the fixed profile date
     if (CUR_TITLE_Q.test(t)) {
       const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
       const cur = list.find((w) => w && w.jobTitle && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim()))) || list.find((w) => w && w.jobTitle);
@@ -632,6 +640,17 @@
       // not needing sponsorship is a Yes there.
       const inverted = /\bwithout\b.{0,60}\bsponsor/.test(t) || /\b(do not|don t|will not|won t|never) (need|require)\b.{0,40}\bsponsor/.test(t);
       return (inverted ? !needs : needs) ? YES(opts) || null : NO(opts) || null;
+    }
+    // Of working age: anyone with a job history or a degree in the profile is.
+    if (/\b(at least|over|above|older than) (18|eighteen|21)\b|\b(18|eighteen) (years?|yrs)( of age| old)? or (older|over|above)\b|\blegal (working )?age\b/.test(t)) {
+      const rd = (profile && profile.resume_data) || {};
+      if ((rd.workExperience || []).length || (rd.education || []).length) return YES(opts) || null;
+    }
+    // An active security clearance held now: only from the profile's own answer.
+    if (/\bclearance\b/.test(t) && /\b(hold|have|possess|active|current)\b/.test(t) && !/\b(willing|able to obtain|eligible|obtain|apply for)\b/.test(t)) {
+      const m = misc(profile), v = norm(m.securityClearanceActive || m.securityClearance);
+      if (v === "yes" || v === "true") return YES(opts) || null;
+      if (v === "no" || v === "false") return NO(opts) || null;
     }
     // 4. Willing to relocate: from the profile.
     if (RELOCATE.test(t)) {

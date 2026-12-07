@@ -52,7 +52,7 @@
     return (texts || []).length === 1 && YES.test(norm(want)) ? 0 : -1;
   }
   const pickEl = (els, want) => { const l = Array.from(els || []); const i = pick(l.map((e) => e.textContent), want); return i >= 0 ? l[i] : null; };
-  /** The option for a place: its first part is the city itself. */
+  /** The option for a place: its first part is the city itself ("Lucan", not "Lucan Heights"). */
   function pickCity(els, city, country) {
     const c = norm(city), k = norm(country);
     if (!c) return null;
