@@ -923,6 +923,16 @@
     const unit = unitIn(t) || ctx.unit || me.unit;
     const asked = currencyIn(rawQuestion) || ctx.currency || ctx.local || "";
     const code = asked || me.code;
+    if (code === "USD") {
+      const u = usPay(rawQuestion, ctx);
+      if (u) {
+        const r0 = ROUND[unit];
+        let v = Math.max(r0, Math.round(u.year / PER_YEAR[unit] / r0) * r0);
+        if (u.range) v = Math.min(Math.floor(u.range.hi / PER_YEAR[unit]), Math.max(Math.ceil(u.range.lo / PER_YEAR[unit]), v));
+        ctx.why = u.range ? "the middle of the job's posted range, $" + Math.round(u.range.lo / PER_YEAR[unit]).toLocaleString("en-US") + " to $" + Math.round(u.range.hi / PER_YEAR[unit]).toLocaleString("en-US") : "US-market figure for your level, as the job posts no range";
+        return v + " USD";
+      }
+    }
     let n = me.amount * PER_YEAR[me.unit] / PER_YEAR[unit];
     if (asked && me.code && asked !== me.code) {
       if (!RATES[asked] || !RATES[me.code]) return "";
@@ -972,15 +982,78 @@
     for (const c of other) if (c !== CUR_COUNTRY[hits[0]]) return "";
     return hits[0];
   }
+  // ---- US jobs: a salary answer inside the job's posted pay range, so a
+  // "higher than our range" knockout never rejects it. With no range posted,
+  // a US-market figure for the user's level (Standard answer salaryUSD wins).
+  const US_SALARY = 140000; // USD per year
+  const PAY_RANGE = /(?:usd|us\$|\$)\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?\s*(?:usd)?\s*(?:-|–|—|to|and)\s*(?:usd|us\$|\$)?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?([^.;\n$]{0,40})/gi;
+  const UNIT_LIMIT = { year: [20000, 1000000], month: [1500, 80000], hour: [10, 500] };
+  /** Pay ranges in US dollars a text states, per year: [{lo, hi, unit}]. */
+  function payRanges(text) {
+    const out = [];
+    const raw = String(text || "");
+    PAY_RANGE.lastIndex = 0;
+    let m;
+    while ((m = PAY_RANGE.exec(raw))) {
+      let lo = Number(m[1].replace(/,/g, "")), hi = Number(m[3].replace(/,/g, ""));
+      const k = m[2] || m[4]; // "$150-200k" and "$150k-200" are both thousands
+      if (k && lo < 1000) lo *= 1000;
+      if (k && hi < 1000) hi *= 1000;
+      const tail = String(m[5] || "").toLowerCase();
+      const unit = /\b(hour|hourly|hr)\b|\/\s*h/.test(tail) ? "hour" : /\bmonth/.test(tail) ? "month" : /\b(year|annual\w*|annum|yr)\b/.test(tail) ? "year" : hi < 500 ? "hour" : hi < 20000 ? "month" : "year";
+      const [a, b] = UNIT_LIMIT[unit];
+      if (!(lo >= a && hi <= b && hi >= lo && hi <= lo * 3.5)) continue;
+      out.push({ lo: lo * PER_YEAR[unit], hi: hi * PER_YEAR[unit], unit });
+    }
+    return out;
+  }
+  /** One range for the job: where several (by city) overlap, the overlap; else the first. */
+  function postedRange(text) {
+    const r = payRanges(text);
+    if (!r.length) return null;
+    const lo = Math.max(...r.map((x) => x.lo)), hi = Math.min(...r.map((x) => x.hi));
+    return lo <= hi ? { lo, hi } : { lo: r[0].lo, hi: r[0].hi };
+  }
+  let payCache = { href: null, range: null };
+  /** The pay range the job page posts, else null. */
+  function jobPayOnPage() {
+    try {
+      if (payCache.href === location.href) return payCache.range;
+      const el = document.querySelector('.pay-range, [class*="pay-range" i], [class*="payRange" i], [data-ui="job-salary"], [class*="salary" i], [class*="compensation" i]');
+      let range = el ? postedRange(el.textContent) : null;
+      if (!range && document.body) range = postedRange(String(document.body.innerText || document.body.textContent || "").slice(0, 300000));
+      payCache = { href: location.href, range };
+      return range;
+    } catch (e) { return null; }
+  }
+  /** The yearly USD figure to give: the middle of a posted range, else the US-market figure for a US job. */
+  function usPay(rawQuestion, ctx) {
+    ctx = ctx || {};
+    const r = postedRange(rawQuestion) || ctx.range || null;
+    if (r) return { year: (r.lo + r.hi) / 2, range: r };
+    if (ctx.local === "USD") return { year: Number(String(STD.salaryUSD || "").replace(/[^\d.]/g, "")) || US_SALARY, range: null };
+    return null;
+  }
+  // "The range for this role is $150,000 - $190,000. Is that acceptable?" -> Yes.
+  const RANGE_OK_Q = /\b(salary|compensation|pay|base|range|rate|remuneration|package|ote)\b.{0,200}\b(acceptable|accept|aligns?|aligned|in line|within|comfortable|okay|ok with|agree|work(s)? for you|meets?|fit|suits?)\b|\b(acceptable|aligns?|aligned|comfortable|okay|ok with|agree)\b.{0,200}\b(salary|compensation|pay|range|rate)\b/;
+  const RANGE_NOT = /\b(above|exceed\w*|higher than|more than|below|less than|lower than|outside|negotiat\w*|current)\b/;
+  function rangeOkAnswer(question, opts, place) {
+    const t = norm(question);
+    if (!RANGE_OK_Q.test(t) || RANGE_NOT.test(t) || !/\b(range|salary|compensation|pay|rate|base)\b/.test(t)) return null;
+    if (localCurrency(place) !== "USD" && !payRanges(question).length) return null;
+    return YES(opts) || null;
+  }
   /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount, the job's country. */
   function moneyContext(questions, place) {
-    const ctx = { unit: "", currency: "", local: localCurrency(place) };
+    const ctx = { unit: "", currency: "", local: localCurrency(place), range: null };
     for (const q of questions || []) {
       const raw = String((q && (q.question || q.label)) || "");
       const t = norm(raw);
       if (UNIT_Q.test(t) && !ctx.unit) { const u = unitsOffered(t); ctx.unit = u.year ? "year" : u.month ? "month" : u.day ? "day" : u.hour ? "hour" : ""; }
       else if (SALARY_Q.test(t) && !CURRENCY_Q.test(t) && !ctx.currency) ctx.currency = currencyIn(raw);
+      if (!ctx.range) ctx.range = postedRange(raw);
     }
+    if (!ctx.range && (ctx.local === "USD" || ctx.currency === "USD")) ctx.range = jobPayOnPage();
     return ctx;
   }
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
@@ -1039,8 +1112,9 @@
   function amountsOf(x) {
     return (String(x || "").toLowerCase().replace(/,/g, "").match(/\d+(?:\.\d+)?\s*k?\b/g) || []).map((v) => parseFloat(v) * (/k/.test(v) ? 1000 : 1));
   }
-  function salaryOption(opts) {
-    const want = amountsOf(STD.salary || PROFILE_STD.salary)[0];
+  function salaryOption(opts, target) {
+    let want = target || amountsOf(STD.salary || PROFILE_STD.salary)[0];
+    if (target && opts.every((o) => amountsOf(o).every((a) => a < 500))) want = target / PER_YEAR.hour; // hourly options
     if (!want) return null;
     for (const o of opts) {
       const a = amountsOf(o);
@@ -1144,7 +1218,7 @@
     }
     // The currency of the salary: the one the form's amounts are given in.
     if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || ctx.local || (me && me.code) || ""; }
-    if (SALARY_Q.test(t) && !/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t)) return moneyAnswer(t, question, profile, ctx);
+    if (SALARY_Q.test(t) && (!/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t) || /\b(expect\w*|desired|target|next role|looking for)\b.{0,60}\b(salary|compensation|pay|package|base)\b/.test(t.split(/\b(do not|don t|dont|please don)\b/)[0]))) return moneyAnswer(t, question, profile, ctx);
     // "If you are a current employee, state which company / subsidiary": only
     // for someone who works at the hiring company, which the user does not.
     if (COND_EMP_Q.test(t)) {
@@ -1232,7 +1306,13 @@
     // 0. Notice period / availability / salary given as a list.
     { const nt = STD.notice || ownNotice(profile); if (NOTICE_PERIOD_Q.test(t) && nt && daysOf(nt) != null) { const a = durationOption(daysOf(nt), real); if (a) return a; } }
     if (availQ(t) && !real.some((o) => /^(yes|no)\b/i.test(String(o).trim()))) { const d = STD.start && daysOf(STD.start) != null ? daysOf(STD.start) : 30; const a = durationOption(d, real); if (a) return a; }
-    if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) { PROFILE_STD.salary = ownSalary(profile); const a = salaryOption(real); if (a) return a; }
+    { const a = rangeOkAnswer(question, real, jobPlace); if (a) return a; }
+    if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) {
+      PROFILE_STD.salary = ownSalary(profile);
+      const usd = localCurrency(jobPlace) === "USD" || payRanges(question).length || real.some((o) => /\$|\busd\b/i.test(String(o)));
+      const u = usd ? usPay(question, { local: localCurrency(jobPlace) || (real.some((o) => /\$|\busd\b/i.test(String(o))) ? "USD" : ""), range: jobPayOnPage() }) : null;
+      const a = salaryOption(real, u ? u.year : 0); if (a) return a;
+    }
     // 0. How to contact you: email.
     if (/\b(communication|contact) (method|preference|channel)|\bhow (would|should|do) (you like|we) (us to )?(contact|communicate|reach)/.test(t)) { const a = real.find((o) => /^e ?mail\b/i.test(String(o).trim())); if (a) return a; }
     // 0. A statement to agree to ("I agree that I will not disclose...", "I certify that...").
@@ -1735,7 +1815,7 @@
           }
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
-          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")" : "")); } catch (e) {} }
+          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? (/ USD$/.test(own) && money.why ? " (" + money.why + ")" : " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")") : "")); } catch (e) {} }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
@@ -1748,7 +1828,7 @@
         const nq = norm(q.question);
         // A status the profile does not give is not left to the AI's guess.
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
-        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -1787,7 +1867,7 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { localCurrency, moneyAnswer, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
 
