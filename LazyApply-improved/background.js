@@ -1462,6 +1462,22 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   })();
   return true;
 });
+// A job page that needs a person (Workable's "Verify you are human" box) asks
+// to be shown: only that tab is brought forward, nothing else changes.
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_SHOW_TAB") return;
+  const tab = sender && sender.tab;
+  if (!tab || tab.id == null) return sendResponse({ ok: false });
+  (async () => {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true });
+      if (self.LazyDebug) self.LazyDebug.log("job", "info", "Brought tab " + tab.id + " forward: it needs you to tick \"Verify you are human\"");
+      sendResponse({ ok: true });
+    } catch (e) { sendResponse({ ok: false }); }
+  })();
+  return true;
+});
 chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   if (!request || request.type !== "LAZY_STUCK_SKIP") return;
   (async () => {

@@ -469,6 +469,18 @@
   function captcha() {
     return [...document.querySelectorAll('iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i]')].some((f) => visible(f) && f.getBoundingClientRect().height > 100);
   }
+  // Cloudflare's "Verify you are human" box (Turnstile). Workable keeps it in a
+  // hidden turnstile-container under the form and opens it only when Cloudflare
+  // wants a person to tick it. Its frame sits in a closed shadow root, so the
+  // box itself is what is measured. The automation never ticks it.
+  function humanCheck() {
+    for (const e of document.querySelectorAll('[id^="turnstile-container"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) {
+      if (e.hidden || (e.parentElement && e.parentElement.closest("[hidden]"))) continue;
+      const r = e.getBoundingClientRect();
+      if (r.height >= 40 && r.width >= 120 && visible(e)) return true;
+    }
+    return false;
+  }
   function flagged(form) {
     const out = [];
     for (const el of form.querySelectorAll('[aria-invalid="true"]')) out.push(labelText(el));
@@ -481,6 +493,32 @@
       }
     }
     return [...new Set(out.filter(Boolean))].slice(0, 8);
+  }
+
+  const HUMAN_WAIT_MS = 90 * 1000;
+  async function waitForPerson(beforeText) {
+    const text = () => document.body.innerText || "";
+    log("warn", "Workable showed Cloudflare's \"Verify you are human\" box after Submit; waiting 90 s for you to tick it");
+    try { send({ type: "LAZY_SHOW_TAB" }); } catch (e) {}
+    try { const box = document.querySelector('[id^="turnstile-container"], .cf-turnstile'); if (box) box.scrollIntoView({ block: "center" }); } catch (e) {}
+    const end = Date.now() + HUMAN_WAIT_MS;
+    let told = 0;
+    while (Date.now() < end) {
+      if (Date.now() - told > 30000) {
+        told = Date.now();
+        await say("Workable asks you to confirm you are human", "Tick \"Verify you are human\" below the form to send it. Moving on in " + Math.ceil((end - Date.now()) / 1000) + " s if not.", true);
+      }
+      if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+      if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+      await sleep(500);
+    }
+    // Ticked late: give the send a moment to finish.
+    if (!humanCheck()) {
+      const t = await waitFor(() => (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]') || (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) ? "ok" : null), 15000, 500);
+      if (t) return t;
+    }
+    log("warn", "Nobody ticked \"Verify you are human\" in 90 s");
+    return null;
   }
 
   async function waitFor(fn, ms, step) {
@@ -642,6 +680,7 @@
         // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
         if (SUCCESS_RE.test(now) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
         if (captcha()) return "captcha";
+        if (humanCheck()) return "human";
         if (refusedNow()) return "refused";
         const f = formEl();
         if (f && flagged(f).length) return "errors";
@@ -650,22 +689,31 @@
       // Still "Submitting…": the send can take longer, or a Cloudflare check
       // above the button holds it. Wait a little more, then say which.
       const stuckBtn = () => [...document.querySelectorAll("button")].find((x) => visible(x) && /submitting/i.test(x.textContent || ""));
-      const cloudflare = () => [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare" i], .cf-turnstile')].some((f) => visible(f));
+      const cloudflare = () => humanCheck() || [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare" i], .cf-turnstile')].some((f) => visible(f));
       let late = null;
       if (!outcome && stuckBtn()) {
         late = await waitFor(() => {
           if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
           if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+          if (humanCheck()) return "human";
           return stuckBtn() ? null : "moved";
         }, 20000, 500);
-        if (late !== "ok" && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
       }
+      // Cloudflare asked for a person ("Verify you are human"): bring the tab
+      // forward and wait 90 s for a tick. Untouched, nothing was sent, so the
+      // job is left open for a later run instead of counted as failed.
+      if (outcome === "human" || late === "human" || (!outcome && late !== "ok" && humanCheck())) {
+        const r = await waitForPerson(beforeText);
+        if (r !== "ok") return leave("skipped", "Workable asked for Cloudflare's \"Verify you are human\" tick and it was not ticked within 90 seconds. Nothing was sent, so the job stays open for a later run or to apply by hand.");
+        late = "ok";
+      }
+      if (late !== "ok" && !outcome && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
       // Refused by Workable, or no answer at all with the form still open and
       // no error on it: nothing was accepted, so Submit is pressed once more
       // after a pause (Workable itself turns away a second copy of the same
       // application). A second refusal holds every Workable job for a while.
       let again = null;
-      const silent = !outcome && late !== "ok" && formEl() && !flagged(formEl()).length && !missing.length && !stuckBtn();
+      const silent = !outcome && late !== "ok" && !humanCheck() && formEl() && !flagged(formEl()).length && !missing.length && !stuckBtn();
       if (outcome === "refused" || silent) {
         log("warn", outcome === "refused" ? "Workable answered \"Something went wrong, please try again later\"; trying Submit once more in 20 s" : "No answer from Workable after Submit; trying Submit once more in 20 s");
         await say("Workable did not answer", "Trying Submit once more in 20 seconds", true);
