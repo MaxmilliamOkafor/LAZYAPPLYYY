@@ -1865,7 +1865,11 @@
             if (age !== null) youngest = Math.min(youngest, age);
             const place = String(x.locationsText || "");
             list.push({
-              id: (x.bulletFields && x.bulletFields[0]) || x.externalPath,
+              // The first bullet is the job id ("R0335153"), except on some
+              // sites where it is the contract type ("Regular Employee"): then
+              // the id comes from the link. Real ids stay as they were, since
+              // "already applied" is checked by id.
+              id: wdBulletId(x.bulletFields) || jobKey(`https://${wdHost}/en-US/${site}${x.externalPath}`),
               title: x.title,
               company: pretty(tenant),
               locations: !place.trim() || /^\d+ locations?$/i.test(place) ? [] : [place],
@@ -2647,6 +2651,11 @@
       if (loc && place && !locationMatches(job.locations, job.remote, loc) && !(remoteWanted && job.remote && remoteOpenTo(job))) return false;
       return filtersAllow(job, f);
     });
+  }
+
+  function wdBulletId(b) {
+    const v = String((b && b[0]) || "").trim();
+    return v && /\d/.test(v) && !/\s/.test(v) ? v : "";
   }
 
   // One key per job, whichever of its links is used.

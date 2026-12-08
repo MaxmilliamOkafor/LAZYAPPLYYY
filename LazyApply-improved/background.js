@@ -82,6 +82,12 @@ try {
 } catch (error) {
   console.error("Parallel applying failed to load", error);
 }
+// One-time: saves on your account the applied jobs of the 7-8 Dec run it missed.
+try {
+  importScripts("recordBackfill.js");
+} catch (error) {
+  console.error("Backfill failed to load", error);
+}
 
 const indeedString = "||indeed.com/cdn-cgi";
 // const mainurl = "https://app.lazyapply.com";
@@ -1215,16 +1221,49 @@ async function lazyMarkRecorded(url) {
   LAZY_RECORDED.add(url);
   try { await chrome.storage.session.set({ lazyRecorded: Array.from(LAZY_RECORDED).slice(-3000) }); } catch (e) {}
 }
-function lazyRecordApplied(link, emailApply) {
-  if (!link || !link.url || link.analyticCall) return;
-  const snap = { url: link.url, jobBoard: link.jobBoard, jobId: link.jobId, title: link.title, companyName: link.companyName };
+async function lazyUnmarkRecorded(url) {
+  LAZY_RECORDED.delete(url);
+  try { await chrome.storage.session.set({ lazyRecorded: Array.from(LAZY_RECORDED).slice(-3000) }); } catch (e) {}
+}
+// A job's own id, taken from its link. Your LazyApply account keeps one
+// record per job id, so an id that is not really one (Workday sometimes gives
+// the contract type, "Regular Employee") merged different jobs into one.
+function lazyJobIdOf(url, given) {
+  const id = String(given || "").trim();
+  if (id && id !== "no_jobid" && /\d/.test(id) && !/\s/.test(id)) return id;
+  const s = String(url || "");
+  let m = /greenhouse\.io\/.*?[?&]for=([^&#]+).*?[?&]token=(\d+)/i.exec(s) || /greenhouse\.io\/([^/?#]+)\/jobs\/(\d+)/i.exec(s);
+  if (m) return m[2];
+  m = /(?:lever\.co|ashbyhq\.com)\/[^/?#]+\/([0-9a-f-]{36})/i.exec(s);
+  if (m) return m[1].toLowerCase();
+  m = /jobs\.workable\.com\/view\/([A-Za-z0-9]+)/.exec(s);
+  if (m) return m[1];
+  m = /\/\/([^./]+)\.wd\d+\.myworkday(?:jobs|site)\.com\/.*?\/job\/.*?_([A-Za-z0-9-]+?)(?:[/?#]|$)/i.exec(s);
+  if (m) return "wd:" + m[1].toLowerCase() + ":" + m[2].toLowerCase();
+  return id || s.split(/[?#]/)[0].replace(/\/$/, "").split("/").pop() || "no_jobid";
+}
+self.lazyJobIdOf = lazyJobIdOf;
+
+// Every applied job is saved on your LazyApply account once, by its link.
+// The page's own save can miss (it marked the wrong job of a parallel tab as
+// saved), so this runs after every applied job and only skips links already
+// saved; your account itself refuses a second copy of the same job.
+function lazyRecordApplied(link, emailApply, opts) {
+  if (!link || !link.url) return;
+  const snap = { url: link.url, jobBoard: link.jobBoard, jobId: lazyJobIdOf(link.url, link.jobId), title: link.title, companyName: link.companyName };
+  const wait = opts && opts.now ? 0 : 20000;
+  const done = (ok) => { try { opts && opts.onDone && opts.onDone(ok); } catch (e) {} };
   setTimeout(async () => {
     try {
-      const done = await lazyRecorded();
-      if (done.has(snap.url)) return;
-      const st = await chrome.storage.local.get(["token", "applicationSessionId", "v2Id", "user", "resumeMeta", "routeHeaders"]);
-      const v2Id = st.v2Id || (st.user && st.user.v2Id);
-      if (!st.token || !v2Id || !st.applicationSessionId) return;
+      const seen = await lazyRecorded();
+      if (seen.has(snap.url)) return done(true);
+      const st = await chrome.storage.local.get(["token", "applicationSessionId", "v2Id", "user", "resumeMeta", "routeHeaders", "lazyV2Id"]);
+      const v2Id = st.v2Id || (st.user && st.user.v2Id) || st.lazyV2Id;
+      const sessionId = (opts && opts.sessionId) || st.applicationSessionId;
+      if (!st.token || !v2Id || !sessionId) {
+        if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Could not record on your dashboard (" + (!st.token ? "not signed in" : !v2Id ? "account id unknown" : "no run open") + "): " + (snap.companyName || "") + " " + (snap.title || "").slice(0, 60));
+        return done(false);
+      }
       const meta = st.resumeMeta || {};
       const apiUrl = "https://backend.lazyapply.com/lazyapplyV2/job-applications/" + v2Id;
       const headers = { "Content-Type": "application/json", Authorization: "Bearer " + st.token };
@@ -1236,7 +1275,7 @@ function lazyRecordApplied(link, emailApply) {
         method: "POST",
         headers,
         body: JSON.stringify({
-          sessionId: st.applicationSessionId,
+          sessionId,
           resumeName: meta.resumeName || meta.name || "",
           resumeId: meta.resumeId || "",
           atsName: snap.jobBoard || "",
@@ -1250,8 +1289,11 @@ function lazyRecordApplied(link, emailApply) {
         }),
       });
       if (self.LazyDebug) self.LazyDebug.log("job", r.ok ? "info" : "warn", (r.ok ? "Recorded on your dashboard: " : "Could not record on your dashboard (" + r.status + "): ") + (snap.companyName || "") + " " + (snap.title || "").slice(0, 60));
-    } catch (e) {}
-  }, 20000);
+      if (!r.ok) await lazyUnmarkRecorded(snap.url);
+      done(r.ok);
+    } catch (e) { await lazyUnmarkRecorded(snap.url); done(false); }
+  }, wait);
+  return true;
 }
 self.lazyRecordApplied = lazyRecordApplied;
 
@@ -4545,19 +4587,30 @@ const legacyOnMessage = (request, sender, sendResponse) => {
           : { state: "applicationState", pending: "pendingAnalytics" };
         const raw = await chrome.storage.local.get([K.state, "routeHeaders"]);
         const state = { applicationState: raw[K.state], routeHeaders: raw.routeHeaders };
+        // The job this save is for, found by its link: in a parallel run the
+        // tab may already be on its next job, and marking "the current job"
+        // as saved made that next job skip its own save.
+        const jobLink = request.analyticsData && request.analyticsData.jobLink;
+        const indexOf = (st) => {
+          const links = (st && st.links) || [];
+          if (jobLink) {
+            const i = links.findIndex((l) => l && l.url === jobLink);
+            if (i >= 0) return i;
+            return -1;
+          }
+          return st ? st.currentIndex : -1;
+        };
+        if (request.v2Id) chrome.storage.local.set({ lazyV2Id: request.v2Id }).catch(() => {});
+        if (request.analyticsData) request.analyticsData.jobId = lazyJobIdOf(jobLink, request.analyticsData.jobId);
         if (state?.applicationState?.links) {
-          const currentIndex = state.applicationState.currentIndex;
-          if (
-            state.applicationState.links[currentIndex] &&
-            state.applicationState.links[currentIndex].analyticCall
-          ) {
+          const at = indexOf(state.applicationState);
+          if (at >= 0 && state.applicationState.links[at] && state.applicationState.links[at].analyticCall && (await lazyRecorded()).has(jobLink)) {
             console.log("Analytics already completed, skipping duplicate call");
             sendResponse({ success: true, skipped: true });
             return;
           }
         }
 
-        const jobLink = request.analyticsData && request.analyticsData.jobLink;
         if (jobLink && (await lazyRecorded()).has(jobLink)) {
           sendResponse({ success: true, skipped: true });
           return;
@@ -4582,8 +4635,9 @@ const legacyOnMessage = (request, sender, sendResponse) => {
           const updatedRaw = await chrome.storage.local.get(K.state);
           const updatedState = { applicationState: updatedRaw[K.state] };
           if (updatedState?.applicationState?.links) {
-            const currentIndex = updatedState.applicationState.currentIndex;
+            const currentIndex = indexOf(updatedState.applicationState);
             if (
+              currentIndex >= 0 &&
               updatedState.applicationState.links[currentIndex] &&
               !updatedState.applicationState.links[currentIndex].analyticCall
             ) {
