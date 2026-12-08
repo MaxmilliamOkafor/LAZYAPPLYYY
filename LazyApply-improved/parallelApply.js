@@ -131,8 +131,12 @@
     await ready;
     if (!run || !tab) return null;
     if (run.workers[tab.id]) return tab.id;
+    // A tab you opened yourself is never part of a worker (Max, 8 Dec 2026).
+    const mine = (id) => !!(self.__lazyUserTabs && self.__lazyUserTabs.has(id));
+    if (mine(tab.id)) return null;
     let opener = tab.openerTabId;
     for (let i = 0; opener && i < 4; i++) {
+      if (mine(opener)) return null;
       if (run.workers[opener]) return opener;
       try {
         opener = (await chrome.tabs.get(opener)).openerTabId;
@@ -254,6 +258,11 @@
     // Own lane first; with none of its own left, the tab helps the other lane.
     // "lazyLaneStrict": true keeps each tab on its own kind of jobs only.
     const strict = !!(((await store.get("lazyLaneStrict")) || {}).lazyLaneStrict);
+    // Workable paused (its own "please try again later"): its jobs stay in
+    // the list and are handed out once the pause ends.
+    const wkHold = ((await store.get("lazyWorkableHold")) || {}).lazyWorkableHold;
+    const wkHeld = !!(wkHold && Number(wkHold.until) > Date.now());
+    const isWk = (l) => /(^|\/\/|\.)(jobs|apply)\.workable\.com\//i.test(String((l && l.url) || ""));
     const passes = w.lane ? (strict ? [(l) => laneOf(l) === w.lane] : [(l) => laneOf(l) === w.lane, () => true]) : [() => true];
     for (const ok of passes) {
       for (let i = 0; i < links.length; i++) {
@@ -266,6 +275,7 @@
           continue;
         }
         anyPending = true;
+        if (wkHeld && isWk(links[i])) continue;
         if (busySites.has(siteKey(links[i].url))) continue;
         pick = i;
         break;
@@ -370,7 +380,9 @@
     const sent = w.doneIdx === idx && (!forced || forced.status === "skipped") && link.status !== "failed";
     if (sent && link.status !== "completed") { link.status = "completed"; link.currentState = "completed"; if (self.LazyDebug) self.LazyDebug.log("job", "info", "Job " + (idx + 1) + ": the site confirmed it, so it stays applied (not skipped)"); }
     if (link.status === "completed" && g.lazyRecordApplied) g.lazyRecordApplied(link);
-    if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
+    // Held by a Workable pause and not sent: back in the list for later.
+    if (link.status === "held" && !sent) { link.status = "pending"; link.currentState = "pending"; }
+    else if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
     for (const k of ["failedLinks", "skippedLinks", "timedOutLinks"]) {
       if (ws && Array.isArray(ws[k])) run.master[k].push(...ws[k].filter((e) => !(sent && e && e.url === link.url)));
     }

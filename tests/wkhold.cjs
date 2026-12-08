@@ -25,49 +25,64 @@ const mode = (m) => `
 </script></body></html>`;
 function stub(store) {
   return `(() => {
-    const S = ${JSON.stringify(store)};
-    window.__S = S; window.__msgs = [];
-    window.chrome = { runtime: { lastError: null, sendMessage(m, cb) { window.__msgs.push(m.type); const r = m.type==='GET_CURRENT_TAB'?{tabId:7}:{success:true}; cb && setTimeout(()=>cb(r),1); } },
+    const S = sessionStorage.__S ? JSON.parse(sessionStorage.__S) : ${JSON.stringify(store)};
+    const save = () => { sessionStorage.__S = JSON.stringify(S); };
+    window.__S = S; window.__msgs = []; window.__loads = (Number(sessionStorage.__loads) || 0) + 1; sessionStorage.__loads = window.__loads;
+    window.chrome = { runtime: { lastError: null, sendMessage(m, cb) { window.__msgs.push(m.type); const r = m.type==='GET_CURRENT_TAB'?{tabId:7}:m.type==='PARALLEL_WHOAMI'?(S.__par?{worker:7,main:true}:{worker:null}):{success:true}; cb && setTimeout(()=>cb(r),1); } },
       storage: { local: {
         get(k, cb) { const ks = Array.isArray(k)?k:[k]; const o={}; ks.forEach(x=>{ if(x in S) o[x]=JSON.parse(JSON.stringify(S[x])); }); setTimeout(()=>cb(o),1); },
-        set(o, cb) { Object.assign(S, JSON.parse(JSON.stringify(o))); cb && setTimeout(cb,1); },
-        remove(k, cb) { (Array.isArray(k)?k:[k]).forEach(x=>delete S[x]); cb && setTimeout(cb,1); } } } };
+        set(o, cb) { Object.assign(S, JSON.parse(JSON.stringify(o))); save(); cb && setTimeout(cb,1); },
+        remove(k, cb) { (Array.isArray(k)?k:[k]).forEach(x=>delete S[x]); save(); cb && setTimeout(cb,1); } } } };
     globalThis.__lazyResumeFetch = async () => ({ ok: true, json: async () => ({ data: { resumeId: 'r1', resumeName: 'P', resume_data: { personalInformation: { firstName: 'Max', lastName: 'Okafor', email: 'm@x.io', phone: '874261508', country: 'Ireland', city: 'Lucan' } } } }) });
   })();`;
 }
-const baseStore = (url, hold) => Object.assign({
+const baseStore = (url, o) => { o = o || {}; const st = {
   automationTabId: 7, token: 't', resumeMeta: { resumeId: 'r1' }, applicationSessionId: 's1',
-  applicationState: { isAutomationActive: true, currentIndex: 0, links: [{ url, title: 'Data Engineer', companyName: 'Acme' }, { url: 'https://jobs.workable.com/view/NEXT/x' }] },
-}, hold ? { lazyWorkableHold: { until: Date.now() + 600000 } } : {});
+  applicationState: { isAutomationActive: true, currentIndex: 0, links: [Object.assign({ url, title: 'Data Engineer', companyName: 'Acme' }, o.link || {}), { url: o.nextUrl || 'https://boards.greenhouse.io/x/jobs/1' }] } };
+  if (o.hold) st.lazyWorkableHold = o.hold; if (o.par) st.__par = true; return st; };
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
-  async function scenario(name, plan, hold) {
+  async function scenario(name, plan, o) {
     const ctx = await b.newContext(); const page = await ctx.newPage();
     const url = 'https://jobs.workable.com/view/ABC' + name + '/data-engineer';
     await page.route('**/*', (r) => r.request().url().startsWith('https://jobs.workable.com/view/ABC') ? r.fulfill({ contentType: 'text/html', body: mode(plan) }) : r.fulfill({ status: 204, body: '' }));
-    await page.addInitScript(stub(baseStore(url, hold)));
+    await page.addInitScript(stub(baseStore(url, o)));
     await page.addInitScript(src);
     await page.goto(url);
-    await page.waitForFunction(() => window.__msgs.includes('OPEN_NEXT_LINK') || window.__msgs.includes('AUTOMATION_COMPLETE'), null, { timeout: 150000 });
-    const r = await page.evaluate(() => ({ S: window.__S, clicks: window.__clicks }));
+    let r = null;
+    for (let i = 0; i < 300; i++) {
+      await new Promise((z) => setTimeout(z, 500));
+      try { r = await page.evaluate(() => ({ S: window.__S, clicks: window.__clicks, msgs: window.__msgs, loads: window.__loads })); } catch (e) { continue; }
+      if (r.msgs.includes('OPEN_NEXT_LINK') || r.msgs.includes('AUTOMATION_COMPLETE')) break;
+    }
     await ctx.close();
     return r;
   }
-  const [a, c, d, e] = await Promise.all([
+  const now = Date.now(), M = 60000;
+  const [A, C, D, E, F, G, H, I] = await Promise.all([
     scenario('A', ['refuse', 'ok']),
     scenario('C', ['refuse', 'refuse']),
     scenario('D', ['silent', 'ok']),
-    scenario('E', ['ok'], true),
+    scenario('E', ['ok'], { hold: { until: now + 10 * M } }),
+    scenario('F', ['ok'], { hold: { until: now + 10 * M }, par: true }),
+    scenario('G', ['ok'], { hold: { until: now + 4000 }, nextUrl: 'https://jobs.workable.com/view/OTHER/x' }),
+    scenario('H', ['refuse', 'refuse'], { hold: { until: now - 10 * M, n: 0 } }),
+    scenario('I', ['ok'], { hold: { until: now + 10 * M }, link: { heldCount: 4 } }),
   ]);
-  const L = (r) => r.S.applicationState.links[0];
-  ok(L(a).status === 'completed' && a.clicks === 2, 'refused then ok -> applied with 2 clicks: ' + L(a).status + ' ' + a.clicks);
-  ok(!a.S.lazyWorkableHold, 'no hold after a retry that worked');
-  ok(L(c).status === 'failed' && /twice/.test(L(c).error) && c.clicks === 2, 'refused twice -> failed: ' + L(c).status + ' ' + L(c).error);
-  ok(c.S.lazyWorkableHold && c.S.lazyWorkableHold.until > Date.now() + 40 * 60000, 'hold of ~45 min set');
-  ok(L(d).status === 'completed' && d.clicks === 2, 'silent then ok -> applied: ' + L(d).status + ' ' + d.clicks);
-  ok(L(e).status === 'skipped' && e.clicks === 0 && /stays open for a later run/.test(L(e).error), 'held -> skipped untried: ' + L(e).status + ' ' + e.clicks);
+  const links = (r) => r.S.applicationState.links;
+  const mine = (r, n) => links(r).find((l) => /ABC/.test(l.url));
+  ok(mine(A).status === 'completed' && A.clicks === 2 && !A.S.lazyWorkableHold, 'A refused then ok -> applied, no pause');
+  ok(C.clicks === 2 && links(C)[1] === mine(C) && mine(C).status === 'pending' && links(C)[0].url.includes('greenhouse'), 'C refused twice -> not failed, moved behind the next job: ' + JSON.stringify(links(C)));
+  ok(C.S.lazyWorkableHold && C.S.lazyWorkableHold.until > now + 14 * M && C.S.lazyWorkableHold.until < now + 16 * M, 'C pause is 15 min');
+  ok(!(C.S.applicationState.failedLinks || []).length && !(C.S.applicationState.skippedLinks || []).length, 'C not counted failed or skipped');
+  ok(D.clicks === 2 && mine(D).status === 'completed', 'D silent then ok -> applied');
+  ok(E.clicks === 0 && mine(E).status === 'pending' && links(E)[1] === mine(E) && E.msgs.includes('OPEN_NEXT_LINK'), 'E paused -> untried, moved to the end, next job opened');
+  ok(F.clicks === 0 && mine(F).status === 'held', 'F multi-tab -> marked held for the list: ' + mine(F).status);
+  ok(G.clicks === 1 && mine(G).status === 'completed' && G.loads === 2, 'G only Workable left -> waits for the pause, then applies: ' + mine(G).status + ' clicks ' + G.clicks + ' loads ' + G.loads);
+  ok(H.S.lazyWorkableHold && H.S.lazyWorkableHold.n === 1 && H.S.lazyWorkableHold.until > now + 29 * M, 'H refused again within an hour -> 30 min pause');
+  ok(I.clicks === 0 && mine(I).status === 'skipped' && /put back 4 times/.test(mine(I).error), 'I held 5th time -> skipped');
   await b.close();
   console.log('wkhold: ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

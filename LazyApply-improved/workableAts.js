@@ -552,10 +552,79 @@
   // a short time and then answers every job the same way for a while.
   const REFUSED_RE = /something went wrong\.?\s*we are working on (this|it)|please try again later/i;
   const HOLD_KEY = "lazyWorkableHold";
-  const HOLD_MS = 45 * 60 * 1000;
+  // The pause starts at 15 min and grows (30, then 45) only when Workable
+  // refuses again within an hour of the last pause ending.
+  const HOLD_STEPS = [15, 30, 45].map((m) => m * 60 * 1000);
+  // A held job goes back in the list; after this many times it is skipped.
+  const MAX_HELD = 4;
   async function holdUntil() {
     const h = (await store.get(HOLD_KEY))[HOLD_KEY];
     return h && Number(h.until) > Date.now() ? Number(h.until) : 0;
+  }
+  async function startHold() {
+    const h = (await store.get(HOLD_KEY))[HOLD_KEY] || {};
+    const recent = h.until && Date.now() - Number(h.until) < 60 * 60 * 1000;
+    const n = recent ? Math.min((Number(h.n) || 0) + 1, HOLD_STEPS.length - 1) : 0;
+    const until = Date.now() + HOLD_STEPS[n];
+    await store.set({ [HOLD_KEY]: { until, at: Date.now(), n } });
+    return until;
+  }
+  const isWorkableUrl = (u) => /(^|\/\/|\.)(jobs|apply)\.workable\.com\//i.test(String(u || ""));
+  const inParallel = async () => { const r = await send({ type: "PARALLEL_WHOAMI" }); return !!(r && r.worker); };
+  // Workable is paused: the job is NOT dropped. In a multi-tab run it goes
+  // back in the shared list and is handed out again when the pause ends. In a
+  // one-tab run it moves behind the other jobs; when only Workable jobs are
+  // left, the tab waits for the pause to end and then applies.
+  async function deferHeld(until, why) {
+    const a = await getState();
+    if (!a || !Array.isArray(a.links)) return;
+    const link = a.links[a.currentIndex];
+    if (!link) return nextJob();
+    link.heldCount = (Number(link.heldCount) || 0) + 1;
+    if (link.heldCount > MAX_HELD) return leave("skipped", why + " It was put back " + MAX_HELD + " times, so it is left for a later run.");
+    // This tab may be handed the same job again later: let it act then.
+    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    const back = "Workable is pausing applications (its own \"please try again later\"). This job was not sent and will be applied to after " + clock(until) + ".";
+    log("warn", back);
+    if (await inParallel()) {
+      link.status = "held";
+      link.currentState = "held";
+      link.error = "";
+      await saveState(a);
+      await say("Workable paused until " + clock(until), "This job goes back in the list and is applied to after the pause", false);
+      await sleep(1500);
+      return nextJob();
+    }
+    const rest = a.links.slice(a.currentIndex + 1);
+    const pendingStatus = (l) => !l.status || l.status === "pending";
+    const other = rest.some((l) => pendingStatus(l) && !isWorkableUrl(l.url));
+    if (other) {
+      a.links.splice(a.currentIndex, 1);
+      link.status = "pending";
+      a.links.push(link);
+      await saveState(a);
+      await say("Workable paused until " + clock(until), "This job moves to the end of the list", false);
+      await sleep(1500);
+      await clearJobTimeout();
+      const n = a.links[a.currentIndex];
+      if (n && n.url) return send({ type: "OPEN_NEXT_LINK", url: n.url });
+      return send({ type: "AUTOMATION_COMPLETE" });
+    }
+    // Only Workable jobs left: wait here, then try this one.
+    await setJobTimeout(until - Date.now() + 5 * 60 * 1000);
+    while (Date.now() < until) {
+      const st = await getState();
+      if (!st || st.isAutomationActive === false) return;
+      const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+      await say("Workable paused until " + clock(until), "Only Workable jobs are left: applying again in " + mins + " min", false);
+      await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
+      const later = await holdUntil();
+      if (later > until) until = later;
+    }
+    const b = await getState();
+    if (b && b.links && b.links[b.currentIndex]) { b.links[b.currentIndex].status = "pending"; await saveState(b); }
+    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    location.reload();
   }
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -689,7 +758,7 @@
       sessionStorage.setItem(onceKey, "1");
 
       const held = await holdUntil();
-      if (held) return leave("skipped", "Workable is refusing applications for now (its own error, \"please try again later\"). Not tried, so it stays open for a later run. Workable jobs resume after " + clock(held) + ".");
+      if (held) return deferHeld(held, "Workable kept refusing applications (its own \"please try again later\").");
 
       link.status = "inProgress";
       await saveState(a);
@@ -836,10 +905,10 @@
           }, 30000, 500);
         }
         if (again === "refused" || (outcome === "refused" && again !== "ok")) {
-          const until = Date.now() + HOLD_MS;
-          await store.set({ [HOLD_KEY]: { until, at: Date.now() } });
-          log("warn", "Workable refused twice: no more Workable jobs until " + clock(until));
-          return leave("failed", "Workable refused the application with its own error (\"please try again later\"), twice. It usually does this after many applications in a short time, so Workable jobs pause until " + clock(until) + ".", "refused");
+          // Nothing was accepted: the job is kept and tried again after the pause.
+          const until = await startHold();
+          log("warn", "Workable refused twice: Workable jobs wait until " + clock(until));
+          return deferHeld(until, "Workable refused the application with its own error (\"please try again later\").");
         }
         if (again === "captcha") return leave("failed", "Workable showed a captcha after Submit (not solved by the automation)", "captcha");
       }

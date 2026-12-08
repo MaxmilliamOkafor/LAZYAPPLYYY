@@ -1900,7 +1900,7 @@ async function closeAutomationChildTabs(automationTabId) {
   try {
     await smartApplyTabsReady;
     const children = indeedSmartApplyTabs
-      .filter((tab) => tab.openerTabId === automationTabId && tab.id !== automationTabId)
+      .filter((tab) => tab.openerTabId === automationTabId && tab.id !== automationTabId && !(self.__lazyUserTabs && self.__lazyUserTabs.has(tab.id)))
       .map((tab) => tab.id);
     for (const id of children) {
       try {
@@ -3110,7 +3110,26 @@ const smartApplyTabsReady = (async () => {
   }
 })();
 
+// A tab YOU open (Ctrl+T, the + button) while an automation tab is in front
+// is also "opened by" that tab in Chrome, so it was closed with the job's
+// pop-ups when the job finished (Max, 8 Dec 2026). A new tab page is never
+// a job's pop-up: only tabs a job opens on a web address are tracked.
+const USER_NEW_TAB = /^(?:chrome|edge|brave):\/\/(?:newtab|new-tab-page)|^chrome-search:\/\/|^chrome:\/\/(?:history|bookmarks|settings|extensions|downloads)/i;
+// Tabs you opened yourself, kept for the browser session so a restart of the
+// background keeps them yours (parallelApply.js reads the same list).
+self.__lazyUserTabs = self.__lazyUserTabs || new Set();
+const userTabsReady = chrome.storage.session.get("lazyUserTabs").then((r) => {
+  ((r && r.lazyUserTabs) || []).forEach((id) => self.__lazyUserTabs.add(id));
+}).catch(() => {});
+const saveUserTabs = () => chrome.storage.session.set({ lazyUserTabs: [...self.__lazyUserTabs] }).catch(() => {});
+chrome.tabs.onRemoved.addListener((id) => { if (self.__lazyUserTabs.delete(id)) saveUserTabs(); });
 chrome.tabs.onCreated.addListener(async (newTab) => {
+  await userTabsReady;
+  // Opened by you (a new tab page), or from a tab you opened: yours.
+  if (USER_NEW_TAB.test(String(newTab.pendingUrl || newTab.url || "")) || (newTab.openerTabId && self.__lazyUserTabs.has(newTab.openerTabId))) {
+    if (newTab.id) { self.__lazyUserTabs.add(newTab.id); saveUserTabs(); }
+    return;
+  }
   if (newTab.openerTabId && newTab.id) {
     await smartApplyTabsReady;
     indeedSmartApplyTabs.push({
