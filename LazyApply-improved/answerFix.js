@@ -358,9 +358,9 @@
       const u = usPay(rawQuestion, ctx);
       if (u) {
         const r0 = ROUND[unit];
-        let v = Math.max(r0, Math.round(u.year / PER_YEAR[unit] / r0) * r0);
+        let v = Math.max(r0, (u.range ? Math.ceil(u.year / PER_YEAR[unit] / r0) : Math.round(u.year / PER_YEAR[unit] / r0)) * r0);
         if (u.range) v = Math.min(Math.floor(u.range.hi / PER_YEAR[unit]), Math.max(Math.ceil(u.range.lo / PER_YEAR[unit]), v));
-        ctx.why = u.range ? "the middle of the job's posted range, $" + Math.round(u.range.lo / PER_YEAR[unit]).toLocaleString("en-US") + " to $" + Math.round(u.range.hi / PER_YEAR[unit]).toLocaleString("en-US") : "US-market figure for your level, as the job posts no range";
+        ctx.why = u.range ? "the bottom of the job's posted range (the safest figure), $" + Math.round(u.range.lo / PER_YEAR[unit]).toLocaleString("en-US") + " to $" + Math.round(u.range.hi / PER_YEAR[unit]).toLocaleString("en-US") : "a safe US figure, below every senior range seen, as the job posts no range";
         return v + " USD";
       }
     }
@@ -414,9 +414,10 @@
     return hits[0];
   }
   // ---- US jobs: a salary answer inside the job's posted pay range, so a
-  // "higher than our range" knockout never rejects it. With no range posted,
+  // "higher than our range" knockout never rejects it: the bottom of the range. With no range posted,
   // a US-market figure for the user's level (Standard answer salaryUSD wins).
-  const US_SALARY = 140000; // USD per year
+  // Safest: 134 US senior-engineer postings (Dec 2026) all topped out at 170,200 or more.
+  const US_SALARY = 120000; // USD per year
   const PAY_RANGE = /(?:usd|us\$|\$)\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?\s*(?:usd)?\s*(?:-|–|—|to|and)\s*(?:usd|us\$|\$)?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?([^.;\n$]{0,40})/gi;
   const UNIT_LIMIT = { year: [20000, 1000000], month: [1500, 80000], hour: [10, 500] };
   /** Pay ranges in US dollars a text states, per year: [{lo, hi, unit}]. */
@@ -457,11 +458,11 @@
       return range;
     } catch (e) { return null; }
   }
-  /** The yearly USD figure to give: the middle of a posted range, else the US-market figure for a US job. */
+  /** The yearly USD figure to give: the bottom of a posted range (safest), else the US-market figure for a US job. */
   function usPay(rawQuestion, ctx) {
     ctx = ctx || {};
     const r = postedRange(rawQuestion) || ctx.range || null;
-    if (r) return { year: (r.lo + r.hi) / 2, range: r };
+    if (r) return { year: r.lo, range: r };
     if (ctx.local === "USD") return { year: Number(String(STD.salaryUSD || "").replace(/[^\d.]/g, "")) || US_SALARY, range: null };
     return null;
   }

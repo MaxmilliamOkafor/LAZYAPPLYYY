@@ -77,7 +77,7 @@ ok(T('What are your salary expectations?', L('Dublin, Ireland')) === '60000 EUR'
 ok(T('What are your salary expectations?', L('Paris; London')) === '60000 EUR', 'mixed keeps own');
 // Switzerland, the Nordics and the US (8 Dec, second pass).
 for (const [p, w] of [['Zurich, Switzerland','CHF'],['Zug','CHF'],['Geneva','CHF'],['Stockholm, Sweden','SEK'],['Oslo, Norway','NOK'],['Copenhagen, Denmark','DKK'],['Reykjavik','ISK'],['Helsinki, Finland',''],['San Francisco, CA','USD'],['Cambridge, MA','USD'],['London, KY','USD'],['Birmingham, AL','USD'],['Dublin, OH','USD'],['Remote - US','USD'],['London, ON',''],['Toronto',''],['London; New York',''],['Zurich; Munich',''],['Copenhagen; Stockholm',''],['Munich, DE','']]) ok(A.localCurrency(p) === w, 'local ' + p + ': ' + A.localCurrency(p));
-for (const [p, w] of [['Zurich','56000 CHF'],['Stockholm','673000 SEK'],['Oslo','645000 NOK'],['Copenhagen','448000 DKK'],['New York, NY','140000 USD'],['Helsinki','60000 EUR'],['Toronto','60000 EUR']]) ok(T('What are your salary expectations?', L(p)) === w, 'salary ' + p + ': ' + T('What are your salary expectations?', L(p)));
+for (const [p, w] of [['Zurich','56000 CHF'],['Stockholm','673000 SEK'],['Oslo','645000 NOK'],['Copenhagen','448000 DKK'],['New York, NY','120000 USD'],['Helsinki','60000 EUR'],['Toronto','60000 EUR']]) ok(T('What are your salary expectations?', L(p)) === w, 'salary ' + p + ': ' + T('What are your salary expectations?', L(p)));
 ok(T('Which currency?', L('Zurich')) === 'CHF', 'ch currency q');
 ok(T('What are your salary expectations in EUR?', L('Zurich')) === '60000 EUR', 'ch named EUR kept');
 ok(T('What is your expected monthly salary?', L('Stockholm')) === '56100 SEK', 'se monthly: ' + T('What is your expected monthly salary?', L('Stockholm')));
@@ -97,11 +97,11 @@ for (const t of ['$5 to $10 off', '$1 - $2 million in revenue', 'from 150,000 to
 {
   const P = { resume_data: { miscellaneous: { expectedSalaryAmount: '60000', expectedSalaryCurrency: 'EUR' } } };
   const qr = 'The base salary range for this role is $160,000 - $200,000. What are your salary expectations?';
-  ok(A.textAnswer(qr, P, A.moneyContext([{ question: qr }], 'Austin, TX')) === '180000 USD', 'question range middle');
-  ok(A.textAnswer('What are your salary expectations?', P, A.moneyContext([], 'New York, NY')) === '140000 USD', 'US no range: market figure');
-  ok(A.textAnswer('Desired hourly rate?', P, A.moneyContext([], 'New York, NY')) === '80 USD', 'US hourly');
+  ok(A.textAnswer(qr, P, A.moneyContext([{ question: qr }], 'Austin, TX')) === '160000 USD', 'question range bottom');
+  ok(A.textAnswer('What are your salary expectations?', P, A.moneyContext([], 'New York, NY')) === '120000 USD', 'US no range: safe figure');
+  ok(A.textAnswer('Desired hourly rate?', P, A.moneyContext([], 'New York, NY')) === '68 USD', 'US hourly');
   const c = A.moneyContext([], 'San Francisco, CA'); c.range = { lo: 120000, hi: 150000 };
-  ok(A.textAnswer('Expected salary', P, c) === '135000 USD', 'page range middle');
+  ok(A.textAnswer('Expected salary', P, c) === '120000 USD', 'page range bottom');
   const c3 = A.moneyContext([], 'San Francisco, CA'); c3.range = { lo: 60 * 1760, hi: 61 * 1760 };
   const h = A.textAnswer('Expected hourly rate', P, c3); ok(h === '61 USD' || h === '60 USD', 'hourly stays inside range: ' + h);
   ok(A.textAnswer('Expected salary', P, A.moneyContext([], 'Dublin, Ireland')) === '60000 EUR', 'Ireland unchanged');
@@ -111,7 +111,7 @@ for (const t of ['$5 to $10 off', '$1 - $2 million in revenue', 'from 150,000 to
   ok(A.answerFor({ question: 'Is the compensation range of $120k - $150k acceptable to you?', options: ['Yes', 'No'] }, P, '') === 'Yes', 'USD range in question, no place');
   ok(A.answerFor({ question: 'Do you require a salary above the posted range?', options: ['Yes', 'No'] }, P, 'Seattle, WA') !== 'Yes', 'above range not yes');
   ok(A.answerFor({ question: 'Are you comfortable with the salary range?', options: ['Yes', 'No'] }, P, 'Dublin, Ireland') == null, 'Ireland range q untouched');
-  ok(A.answerFor({ question: 'What is your expected salary?', options: ['$80,000 - $100,000', '$100,000 - $130,000', '$130,000 - $160,000', '$160,000+'] }, P, 'Boston, MA') === '$130,000 - $160,000', 'US dropdown');
+  ok(A.answerFor({ question: 'What is your expected salary?', options: ['$80,000 - $100,000', '$100,000 - $130,000', '$130,000 - $160,000', '$160,000+'] }, P, 'Boston, MA') === '$100,000 - $130,000', 'US dropdown');
   const qs = [{ question: 'The salary range for this position is $100,000 - $120,000. Are you OK with this?', options: ['Yes', 'No'], answer: 'No' }];
   A.fix(qs, P); ok(qs[0].answer === 'Yes', 'fix overrides AI No on range question: ' + qs[0].answer);
 }
@@ -119,8 +119,9 @@ for (const t of ['$5 to $10 off', '$1 - $2 million in revenue', 'from 150,000 to
   const P = { resume_data: { miscellaneous: { expectedSalaryAmount: '60000', expectedSalaryCurrency: 'EUR' } } };
   const tw = 'What is your expected total base pay compensation for your next role. Please do not disclose current compensation.';
   const c = A.moneyContext([{ question: tw }], 'San Francisco, CA'); c.range = { lo: 212700, hi: 250200 };
-  ok(A.textAnswer(tw, P, c) === '231000 USD', 'Twitch-style question: ' + A.textAnswer(tw, P, c));
+  ok(A.textAnswer(tw, P, c) === '213000 USD', 'Twitch-style question: ' + A.textAnswer(tw, P, c));
   ok(A.textAnswer('What is your current salary?', P, A.moneyContext([], 'Boston, MA')) === '', 'current salary not answered with expectation');
+  { const c4 = A.moneyContext([], 'Austin, TX'); c4.range = { lo: 100500, hi: 101000 }; const v = A.textAnswer('Expected salary', P, c4); ok(v === '101000 USD' || v === '100500 USD', 'bottom rounding stays inside a tight range: ' + v); }
 }
 try {
   const { JSDOM } = require('jsdom');
@@ -128,7 +129,7 @@ try {
   global.document = dom.window.document; global.location = { pathname: '/', href: 'https://x/1' };
   const q = { question: 'Expected salary', type: 'number', options: [], answer: '60000', element: dom.window.document.getElementById('s3') };
   A.fix([q], prof);
-  ok(q.answer === '170000', 'US page range number box: ' + q.answer);
+  ok(q.answer === '150000', 'US page range number box: ' + q.answer);
   delete global.document; delete global.location;
 } catch (e) { console.log('jsdom us part: ' + e.message); fail++; }
 
