@@ -65,7 +65,7 @@ ok(A.localCurrency('Warszawa, Polska') === 'PLN', 'warszawa');
 ok(A.localCurrency('Poznań') === 'PLN', 'poznan');
 ok(A.localCurrency('Dublin, Ireland') === '', 'dublin');
 ok(A.localCurrency('London, Ontario, Canada') === '', 'london ontario');
-ok(A.localCurrency('New York, NY') === '', 'new york');
+ok(A.localCurrency('New York, NY') === 'USD', 'new york');
 ok(A.localCurrency('London; Warsaw') === '', 'mixed');
 ok(A.localCurrency('Berlin, Germany') === '', 'berlin');
 const L = (place) => A.moneyContext([], place);
@@ -75,6 +75,12 @@ ok(T('What are your salary expectations in EUR?', L('London, UK')) === '€60,00
 ok(T('Which currency?', L('Warsaw')) === 'PLN', 'pl currency q');
 ok(T('What are your salary expectations?', L('Dublin, Ireland')) === '60000 EUR', 'ie keeps own: ' + T('What are your salary expectations?', L('Dublin, Ireland')));
 ok(T('What are your salary expectations?', L('Paris; London')) === '60000 EUR', 'mixed keeps own');
+// Switzerland, the Nordics and the US (8 Dec, second pass).
+for (const [p, w] of [['Zurich, Switzerland','CHF'],['Zug','CHF'],['Geneva','CHF'],['Stockholm, Sweden','SEK'],['Oslo, Norway','NOK'],['Copenhagen, Denmark','DKK'],['Reykjavik','ISK'],['Helsinki, Finland',''],['San Francisco, CA','USD'],['Cambridge, MA','USD'],['London, KY','USD'],['Birmingham, AL','USD'],['Dublin, OH','USD'],['Remote - US','USD'],['London, ON',''],['Toronto',''],['London; New York',''],['Zurich; Munich',''],['Copenhagen; Stockholm',''],['Munich, DE','']]) ok(A.localCurrency(p) === w, 'local ' + p + ': ' + A.localCurrency(p));
+for (const [p, w] of [['Zurich','56000 CHF'],['Stockholm','673000 SEK'],['Oslo','645000 NOK'],['Copenhagen','448000 DKK'],['New York, NY','65000 USD'],['Helsinki','60000 EUR'],['Toronto','60000 EUR']]) ok(T('What are your salary expectations?', L(p)) === w, 'salary ' + p + ': ' + T('What are your salary expectations?', L(p)));
+ok(T('Which currency?', L('Zurich')) === 'CHF', 'ch currency q');
+ok(T('What are your salary expectations in EUR?', L('Zurich')) === '60000 EUR', 'ch named EUR kept');
+ok(T('What is your expected monthly salary?', L('Stockholm')) === '56100 SEK', 'se monthly: ' + T('What is your expected monthly salary?', L('Stockholm')));
 try {
   const { JSDOM } = require('jsdom');
   const dom = new JSDOM('<div class="job__location">Manchester</div><div class="_fieldEntry"><label for="s2">Expected salary</label><input id="s2" type="number"></div>');

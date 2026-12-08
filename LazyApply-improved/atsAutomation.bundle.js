@@ -934,20 +934,42 @@
     return (n + " " + (code || "")).trim();
   }
   // A question naming no currency follows the job's country when it has its own
-  // money (UK: GBP, Poland: PLN). A job placed in several of them keeps the user's.
+  // money (UK: GBP, Poland: PLN, Switzerland: CHF, Sweden: SEK, Norway: NOK,
+  // Denmark: DKK, Iceland: ISK, United States: USD). A job placed in several
+  // countries, or in Canada, keeps the user's own.
   const LOCAL_CUR = [
     ["GBP", /\b(united kingdom|great britain|england|scotland|wales|northern ireland|uk|gb|london|manchester|edinburgh|glasgow|belfast|birmingham|leeds|bristol|cambridge|oxford|reading|milton keynes|newcastle|sheffield|nottingham|liverpool|cardiff|southampton|aberdeen|leicester|coventry|brighton|york|bath|guildford|swindon|basingstoke)\b/],
     ["PLN", /\b(poland|polska|warsaw|warszawa|krakow|cracow|wroclaw|poznan|gdansk|gdynia|lodz|katowice|lublin|szczecin|bydgoszcz|bialystok|rzeszow|torun|sopot)\b/],
+    ["CHF", /\b(switzerland|schweiz|suisse|svizzera|liechtenstein|vaduz|zurich|geneva|geneve|genf|ginevra|basel|bale|bern|berne|lausanne|lugano|zug|baar|lucerne|luzern|winterthur|st gallen|sankt gallen|schaffhausen|neuchatel|fribourg|rotkreuz|aarau|baden ch|biel|bienne|sion|chur|thalwil|schlieren|wallisellen|opfikon|kloten)\b/],
+    ["SEK", /\b(sweden|sverige|stockholm|gothenburg|goteborg|malmo|uppsala|linkoping|lund|vasteras|orebro|umea|helsingborg|jonkoping|norrkoping|solna|kista|sundbyberg|lulea)\b/],
+    ["NOK", /\b(norway|norge|oslo|bergen|trondheim|stavanger|kristiansand|tromso|drammen|fredrikstad|lysaker|fornebu|sandvika)\b/],
+    ["DKK", /\b(denmark|danmark|copenhagen|kobenhavn|aarhus|odense|aalborg|esbjerg|lyngby|kongens lyngby|ballerup|billund|bagsvaerd|hellerup|kastrup|soborg)\b/],
+    ["ISK", /\b(iceland|island is|reykjavik)\b/],
   ];
+  const CUR_COUNTRY = { GBP: "united kingdom", PLN: "poland", CHF: "switzerland", SEK: "sweden", NOK: "norway", DKK: "denmark", ISK: "iceland", USD: "united states" };
+  const US_STATES = "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|west virginia|wisconsin|wyoming|washington state|washington dc|washington d c|district of columbia";
+  const US_PLACES = "united states|united states of america|usa|u s a|u s|us|america|nyc|new york|san francisco|bay area|sf bay area|silicon valley|seattle|austin|boston|chicago|los angeles|san jose|san diego|palo alto|mountain view|menlo park|sunnyvale|santa clara|cupertino|redmond|bellevue|denver|boulder|atlanta|miami|dallas|houston|phoenix|philadelphia|pittsburgh|detroit|minneapolis|salt lake city|raleigh|durham|charlotte|nashville|portland|jersey city|brooklyn|manhattan|irvine|columbus|indianapolis|st louis|kansas city|tampa|orlando";
+  // Two-letter state codes after a comma ("Cambridge, MA"). Left out: DE (Germany),
+  // IN (India), MT (Malta), which more often mean the country.
+  const US_CODE = /([a-z .'-]*),\s*(al|ak|az|ar|ca|co|ct|dc|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b(?!\s*[a-z])/g;
+  const CANADA = /\b(canada|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|toronto|vancouver|montreal|ottawa|calgary|edmonton|waterloo|kitchener|mississauga|winnipeg)\b|,\s*(on|bc|qc|ab|mb|sk|ns|nb)\b(?!\s*[a-z])/;
   function localCurrency(place) {
-    const p = norm(place);
-    if (!p || /\b(united states|usa|canada|ontario|kentucky|ohio|pennsylvania|maine|new york|nebraska|ca|ky|oh|pa|me|ny)\b/.test(p)) return "";
+    let raw = String(place == null ? "" : place).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    if (!raw.trim() || CANADA.test(raw)) return "";
+    // The US first: its place names would otherwise read as English cities
+    // (New York, Cambridge MA, London KY, Birmingham AL).
+    let us = false;
+    raw = raw.replace(US_CODE, () => { us = true; return " ; "; });
+    let p = " " + norm(raw) + " ";
+    const usRe = new RegExp("\\b(" + US_STATES + "|" + US_PLACES + ")\\b", "g");
+    p = p.replace(usRe, () => { us = true; return " "; });
     const hits = LOCAL_CUR.filter(([, re]) => re.test(p)).map(([c]) => c);
+    if (us) hits.push("USD");
     if (hits.length !== 1) return "";
     // Also placed in another country ("Paris; London"): keep the user's own currency.
-    const rest = " " + p.replace(/\bnorthern ireland\b/g, " ") + " ";
+    const rest = " " + p.replace(/\bnorthern ireland\b/g, " ").replace(/\s+/g, " ").trim() + " ";
     const other = new Set(Object.entries(CITY_COUNTRY).filter(([city]) => rest.includes(" " + city + " ")).map(([, c]) => c).concat(Object.values(CITY_COUNTRY).filter((c) => rest.includes(" " + c + " "))));
-    for (const c of other) if (c !== (hits[0] === "GBP" ? "united kingdom" : "poland")) return "";
+    for (const c of other) if (c !== CUR_COUNTRY[hits[0]]) return "";
     return hits[0];
   }
   /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount, the job's country. */
