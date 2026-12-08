@@ -43,8 +43,13 @@
   const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
   const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
   const REQUIRED_RE = /\b(this field is required|field is required|is required|required field|please (fill|complete|select|answer|choose|enter)|can['’]?t be blank|cannot be blank|must be (selected|answered|filled))\b/i;
+  // Workday's own full-page failure: "Something went wrong. Please refresh
+  // the page and then try again. Error Code: VPS|<id>". It is read on the
+  // whole page. Any other error wording only counts in a heading or an error
+  // box: a privacy notice saying "if an error occurred" ended 3 jobs.
+  const FULL_ERROR = /something went wrong[\s\S]{0,160}?(refresh the page|error code)|error code:\s*[a-z]{1,8}\|[0-9a-f]{6}/i;
+  const SHORT_ERROR = /something went wrong|an (unexpected )?error (has )?occurred|we('re| are) (sorry|unable)[^.|]{0,40}(error|problem)|service (is )?(temporarily )?unavailable/i;
   const DEAD_END = [
-    [/something went wrong|an (unexpected )?error (has )?occurred|we('re| are) (sorry|unable)[^.]{0,40}(error|problem)|service (is )?(temporarily )?unavailable/i, "Workday error page"],
     [/the page you are looking for doesn['’]t exist|this job (posting )?is no longer available|job (is )?(closed|no longer accepting)/i, "job no longer open"],
     [/verify your (email|account)|(we('ve)?|has been) sent (you )?an? (verification|confirmation) (email|link|code)|check your (email|inbox) (to|for) (verify|activate|confirm)/i, "email verification needed"],
     [/account (is |has been )?locked|too many (failed |unsuccessful )?(sign[- ]?in |login )?attempts|session (has )?(expired|timed out)/i, "sign-in blocked"],
@@ -94,7 +99,15 @@
     }
     const refused = auth ? ((AUTH_REFUSED.exec(body) || [])[0] || "") : "";
     let dead = "";
-    for (const [re, why] of DEAD_END) if (re.test(body)) { dead = why; break; }
+    // "full": the page is Workday's error page (refreshed, see watch()).
+    // "banner": "Errors Found: Something went wrong" above a form that is still
+    // there, after Next failed to save. Not a dead end: Next is pressed again.
+    let pageError = "";
+    const formLeft = fields.filter((f) => !/^(checkbox|radio|hidden)$/i.test(f.type || "")).length;
+    if (FULL_ERROR.test(body)) pageError = "full";
+    else if (SHORT_ERROR.test(heads + " | " + errors)) pageError = formLeft >= 2 ? "banner" : "full";
+    if (pageError === "full") dead = "Workday error page";
+    else for (const [re, why] of DEAD_END) if (re.test(body)) { dead = why; break; }
     const base = [loc.pathname, loc.hash, text('[data-automation-id="progressBarActiveStep"],[aria-current="step"]'), heads, fields.length];
     return {
       step: base.slice(0, 4).join("¦"),
@@ -104,6 +117,7 @@
       refused,
       errors,
       dead,
+      pageError,
       required: Array.from(new Set(required)).join(" | ").slice(0, 200),
       submitted: SUBMITTED.test(body),
     };
@@ -228,13 +242,26 @@
       const stop = was && (typeof was === "string" || was.stop);
       if (stop && !s.sent) s.early = "sign-in failed on this company's Workday earlier in this run (" + String(was.why || was).slice(0, 70) + "); see Workday sign-in problems on the Credentials page";
     });
+    // Workday kept showing its error page at this company even after
+    // refreshing: its other jobs wait for a later run (errorHold).
+    if (wd) errorHold.check(location.hostname, (till) => {
+      if (till && !s.sent && !s.early) s.early = "Workday keeps showing its error page at this company (\"Something went wrong\", even after refreshing). Not tried, so it stays open for a later run; its jobs resume after " + clock(till);
+    });
     const timer = setInterval(() => {
       if (s.sent) return;
       let why = s.early || "";
+      let p = null;
       if (!why)
-      try { why = (wd ? step : stepOther)(s, probe(document), Date.now()); } catch (e) { return; }
+      try { p = probe(document); why = (wd ? step : stepOther)(s, p, Date.now()); } catch (e) { return; }
+      if (wd && p && p.submitted && !s.heldCleared) { s.heldCleared = true; errorHold.clear(location.hostname); }
+      if (wd && p && !why && p.pageError === "banner") retryNext(p);
       if (!why) return;
       if (wd && why === "no progress for 45 s" && restartOnce()) return;
+      if (wd && why === "Workday error page" && !s.early) {
+        if (refreshForError()) return;
+        why = "Workday error page (\"Something went wrong\", still there after refreshing " + ERR_RELOADS + " times)";
+        errorHold.add(location.hostname);
+      }
       s.sent = true;
       // "Verify your email": Workday's message is looked for in Gmail first
       // (wdVerify.js); the job is left only when none comes.
@@ -276,6 +303,43 @@
         return false;
       }
     }
+    // "Errors Found: Something went wrong" over a form that is still there:
+    // Workday failed to save the step. Next is pressed once more per step,
+    // 5 s after the banner showed and the automation stopped working there.
+    function retryNext(p) {
+      const now = Date.now();
+      s.retried = s.retried || {};
+      if (s.retried[p.step] || now - Math.max(s.errSince || now, s.busy) < 5000 || now - s.hands < STUCK.hands) return;
+      const next = Array.from(document.querySelectorAll('[data-automation-id="pageFooterNextButton"],[data-automation-id="bottom-navigation-next-button"]'))
+        .find((b) => b.getClientRects().length && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+      if (!next) return;
+      s.retried[p.step] = true;
+      s.moved = now;
+      try { if (self.__lazyDbg) self.__lazyDbg.log("stuck", "info", "Workday said \"Something went wrong\" when saving this step; pressing \"" + (next.textContent || "Next").trim().slice(0, 30) + "\" once more"); } catch (e) {}
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => next.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    }
+    // Workday's error page says "Please refresh the page and then try again":
+    // it is refreshed up to ERR_RELOADS times per job (the second time after a
+    // longer pause) before the job is left. Only the run's own tab, never
+    // once Submit was pressed: the background says.
+    function refreshForError() {
+      try {
+        const key = "lazyWdErrReload:" + location.pathname.replace(/\/apply.*$/, "");
+        const n = Number(sessionStorage.getItem(key) || 0);
+        if (n >= ERR_RELOADS) return false;
+        sessionStorage.setItem(key, String(n + 1));
+        Object.assign(s, fresh(Date.now()), { hands: s.hands, busy: s.busy, early: "", sent: true });
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.ok) { s.sent = false; return; }
+          const wait = n === 0 ? 1500 : 12000;
+          try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "info", "Workday error page (\"Something went wrong, please refresh\"): refreshing the page (" + (n + 1) + " of " + ERR_RELOADS + ") in " + Math.round(wait / 1000) + " s"); self.__lazyDbg.flush(); } } catch (e) {}
+          setTimeout(() => location.reload(), wait);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     function leave(why) {
       if (wd && !s.early) rememberBad(why);
       try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "warn", site + " stuck, asking to skip: " + why); self.__lazyDbg.snapshot("Stuck: " + why); self.__lazyDbg.flush(); } } catch (e) {}
@@ -294,6 +358,34 @@
       }
     }
   }
+
+  // ------------------------------------------- company error hold --
+  // {host: {n, at, till}}: jobs left on Workday's error page after refreshing.
+  // Two within 30 min at one company hold its other jobs for 30 min.
+  const ERR_RELOADS = 2;
+  const HOLD_KEY = "lazyWdErrorHold", HOLD_MS = 30 * 60000;
+  const clock = (t) => { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const errorHold = {
+    check(host, cb) {
+      try { chrome.storage.local.get(HOLD_KEY, (r) => { const it = ((r && r[HOLD_KEY]) || {})[host]; cb(it && it.till > Date.now() ? it.till : 0); }); } catch (e) { cb(0); }
+    },
+    add(host) {
+      try {
+        chrome.storage.local.get(HOLD_KEY, (r) => {
+          const all = Object.assign({}, (r && r[HOLD_KEY]) || {});
+          const now = Date.now();
+          const was = all[host] && now - all[host].at < HOLD_MS ? all[host] : { n: 0 };
+          const it = { n: was.n + 1, at: now, till: 0 };
+          if (it.n >= 2) it.till = now + HOLD_MS;
+          all[host] = it;
+          chrome.storage.local.set({ [HOLD_KEY]: all });
+        });
+      } catch (e) {}
+    },
+    clear(host) {
+      try { chrome.storage.local.get(HOLD_KEY, (r) => { const all = Object.assign({}, (r && r[HOLD_KEY]) || {}); if (all[host]) { delete all[host]; chrome.storage.local.set({ [HOLD_KEY]: all }); } }); } catch (e) {}
+    },
+  };
 
   // ------------------------------------------------ verify by email --
   const VERIFY_KEY = "lazyWdVerifyTried"; // {tenant: when}: one try per company per 30 min
@@ -394,6 +486,6 @@
     }
   }
 
-  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox, resendVerification };
+  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS };
   try { watch(); } catch (e) {}
 })();
