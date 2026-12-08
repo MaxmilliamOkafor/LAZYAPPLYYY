@@ -51,7 +51,7 @@
     } catch (e) {}
   }
 
-  const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  const norm = (s) => String(s == null ? "" : s).replace(/SVGs not supported by this browser\.?/gi, " ").replace(/\s+/g, " ").trim();
   const clean = (s) => norm(s).replace(/^\*\s*/, "").replace(/\s*\*$/, "");
   const visible = (el) => {
     if (!el || !el.isConnected) return false;
@@ -452,6 +452,16 @@
   const SUCCESS_RE = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|we('|’)ve received your application|successfully applied/i;
   const CLOSED_RE = /(job|position|role) (is )?no longer (available|accepting|open)|this job (has )?(expired|closed)|page (you are looking for )?(was )?not found|not accepting applications/i;
   const ALREADY_RE = /already applied/i;
+  // Workable's own refusal after Submit. It comes after many applications in
+  // a short time and then answers every job the same way for a while.
+  const REFUSED_RE = /something went wrong\.?\s*we are working on (this|it)|please try again later/i;
+  const HOLD_KEY = "lazyWorkableHold";
+  const HOLD_MS = 45 * 60 * 1000;
+  async function holdUntil() {
+    const h = (await store.get(HOLD_KEY))[HOLD_KEY];
+    return h && Number(h.until) > Date.now() ? Number(h.until) : 0;
+  }
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   function applyButton() {
     return [...document.querySelectorAll('button, a[role="button"], a')].find((e) => visible(e) && (/^(overview|sticky)-apply-now$|^apply-button$/.test(e.getAttribute("data-ui") || "") || /^\s*apply(\s+(now|for this job))?\s*$/i.test(e.textContent || "")));
@@ -544,6 +554,9 @@
       if (sessionStorage.getItem(onceKey)) return;
       sessionStorage.setItem(onceKey, "1");
 
+      const held = await holdUntil();
+      if (held) return leave("skipped", "Workable is refusing applications for now (its own error, \"please try again later\"). Not tried, so it stays open for a later run. Workable jobs resume after " + clock(held) + ".");
+
       link.status = "inProgress";
       await saveState(a);
       await setJobTimeout(300000);
@@ -612,7 +625,9 @@
       const T = globalThis.__lazyTailor;
       if (T && T.pending()) { await say("Waiting for Job Genie", "Your tailored CV is being made"); await T.wait(); }
       const beforeText = text();
-      (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit).click();
+      const submitBtn = () => (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit);
+      const refusedNow = () => REFUSED_RE.test(text()) && !REFUSED_RE.test(beforeText);
+      submitBtn().click();
       {
         const s = await getState();
         if (s && s.links && s.links[s.currentIndex]) {
@@ -627,6 +642,7 @@
         // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
         if (SUCCESS_RE.test(now) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
         if (captcha()) return "captcha";
+        if (refusedNow()) return "refused";
         const f = formEl();
         if (f && flagged(f).length) return "errors";
         return null;
@@ -644,7 +660,43 @@
         }, 20000, 500);
         if (late !== "ok" && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
       }
-      if (outcome === "ok" || late === "ok") {
+      // Refused by Workable, or no answer at all with the form still open and
+      // no error on it: nothing was accepted, so Submit is pressed once more
+      // after a pause (Workable itself turns away a second copy of the same
+      // application). A second refusal holds every Workable job for a while.
+      let again = null;
+      const silent = !outcome && late !== "ok" && formEl() && !flagged(formEl()).length && !missing.length && !stuckBtn();
+      if (outcome === "refused" || silent) {
+        log("warn", outcome === "refused" ? "Workable answered \"Something went wrong, please try again later\"; trying Submit once more in 20 s" : "No answer from Workable after Submit; trying Submit once more in 20 s");
+        await say("Workable did not answer", "Trying Submit once more in 20 seconds", true);
+        await sleep(20000);
+        const before2 = text();
+        const btn = submitBtn();
+        if (btn && btn.isConnected && visible(btn) && !btn.disabled) {
+          btn.click();
+          const t2 = Date.now();
+          again = await waitFor(() => {
+            if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+            if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+            if (ALREADY_RE.test(text()) && !ALREADY_RE.test(before2)) return "ok";
+            if (captcha()) return "captcha";
+            // The first refusal can still be on the page: only one still
+            // there after a few seconds, or a new one, counts.
+            if (REFUSED_RE.test(text()) && (Date.now() - t2 > 5000 || !REFUSED_RE.test(before2))) return "refused";
+            const f = formEl();
+            if (f && flagged(f).length) return "errors";
+            return null;
+          }, 30000, 500);
+        }
+        if (again === "refused" || (outcome === "refused" && again !== "ok")) {
+          const until = Date.now() + HOLD_MS;
+          await store.set({ [HOLD_KEY]: { until, at: Date.now() } });
+          log("warn", "Workable refused twice: no more Workable jobs until " + clock(until));
+          return leave("failed", "Workable refused the application with its own error (\"please try again later\"), twice. It usually does this after many applications in a short time, so Workable jobs pause until " + clock(until) + ".", "refused");
+        }
+        if (again === "captcha") return leave("failed", "Workable showed a captcha after Submit (not solved by the automation)", "captcha");
+      }
+      if (outcome === "ok" || late === "ok" || again === "ok") {
         await markCompleted(p);
         log("info", "Applied");
         await say("Application submitted", "Moving to the next job...", false);

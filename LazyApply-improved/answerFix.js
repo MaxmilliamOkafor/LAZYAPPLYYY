@@ -459,7 +459,12 @@
       // By the hour or the day: not worked out from a yearly salary.
       return /\b(hourly|per hour|daily|per day|day rate|hour rate)\b/.test(t) && !/hour|day/i.test(own) ? "" : own;
     }
-    if (HEARD_Q.test(t) && STD.heardAbout) return STD.heardAbout;
+    if (HEARD_Q.test(t)) return STD.heardAbout || "Job board";
+    // "Where in the UK are you based?": the user's own city and country.
+    if (/\bwhere\b.{0,40}\b(are you|do you)\b.{0,12}\b(based|located|live|living|reside|residing)\b/.test(t)) {
+      const me = personal(profile);
+      return [me.city, me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
+    }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
     if (NOTICE_PERIOD_Q.test(t)) return STD.notice || ownNotice(profile);
@@ -516,6 +521,14 @@
     if (DRIVING_Q.test(t)) { const a = yn(STD.driving, opts); if (a) return a; }
     // 0. Extra standard answers (only the ones the user set).
     if (HEARD_Q.test(t) && STD.heardAbout) { const a = closest(real, STD.heardAbout); if (a) return a; }
+    // No standard answer set: the job was found on a job board, which is true
+    // of every job a search run opens.
+    if (HEARD_Q.test(t) && !STD.heardAbout) {
+      const a = real.find((o) => /\bjob ?(boards?|sites?|portals?|search( engines?)?|platforms?|posting sites?)\b|\bworkable\b/.test(norm(o)))
+        || real.find((o) => /\b(online|internet|web ?site)\b/.test(norm(o)) && !/\b(career|company)\b/.test(norm(o)))
+        || real.find((o) => /^other\b/.test(norm(o)));
+      if (a) return a;
+    }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) { const a = closest(real, STD.birthCountry); if (a) return a; }
     if (DRUG_Q.test(t)) { const a = yn(STD.drugTest, opts); if (a) return a; }
     else if (BACKGROUND_Q.test(t) && /\b(willing|consent|agree|able|happy|undergo|submit|pass|comfortable)\b/.test(t)) { const a = yn(STD.background, opts); if (a) return a; }
