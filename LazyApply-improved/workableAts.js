@@ -454,6 +454,95 @@
     return true;
   }
 
+  // ---------------------------------------------- experience / education --
+  // Workable's form has Experience and Education sections filled one entry
+  // at a time ("Add Experience", fields, "Save"). Sections Workable already
+  // filled from the CV are left alone; up to 3 entries each from the profile.
+  // Dates are typed as MMYYYY into Workable's masked month/year boxes.
+  const scope = () => {
+    const d = [...document.querySelectorAll('[role="dialog"]')];
+    return d.find((x) => [...x.querySelectorAll("button")].some((b) => /^submit application$/i.test((b.textContent || "").trim()))) || formEl() || d[0] || document;
+  };
+  const mmyyyy = (d) => { const m = String(d || "").match(/^(\d{4})-(\d{2})/); return m ? m[2] + m[1] : ""; };
+  function putText(el, v) {
+    if (!el || !v) return;
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    el.focus();
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.blur();
+  }
+  async function typeKeys(el, v) {
+    if (!el || !v) return;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    el.focus();
+    set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const ch of v) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+      set.call(el, el.value + ch);
+      el.dispatchEvent(new InputEvent("input", { data: ch, inputType: "insertText", bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+      await sleep(40);
+    }
+    el.blur();
+  }
+  function sectionFilled(label) {
+    const add = scope().querySelector('button[aria-label="' + label + '"]');
+    if (!add) return true; // no such section on this form
+    let box = add;
+    while (box.parentElement && box.parentElement.querySelectorAll('[data-ui="add-section"]').length === 1) box = box.parentElement;
+    return !!box.querySelector('[data-ui="edit-section"]');
+  }
+  async function addEntries(label, firstName, items, fill) {
+    if (!items.length || sectionFilled(label)) return 0;
+    let n = 0;
+    for (const it of items.slice(0, 3)) {
+      const add = scope().querySelector('button[aria-label="' + label + '"]');
+      if (!add) break;
+      add.click();
+      if (!(await waitFor(() => scope().querySelector('input[name="' + firstName + '"]'), 3000, 200))) break;
+      await fill((k) => scope().querySelector('[name="' + k + '"]'), it);
+      await sleep(300);
+      const save = scope().querySelector('button[data-ui="save-section"]');
+      if (save) save.click();
+      if (!(await waitFor(() => !scope().querySelector('input[name="' + firstName + '"]'), 3000, 200))) {
+        const cancel = scope().querySelector('button[data-ui="cancel-section"]');
+        if (cancel) cancel.click();
+        await sleep(300);
+        break;
+      }
+      n++;
+      await sleep(300);
+    }
+    return n;
+  }
+  async function addSections(rd) {
+    try {
+      const jobs = ((rd && rd.workExperience) || []).filter((w) => w && w.jobTitle);
+      const n1 = await addEntries("Add Experience", "title", jobs, async (f, w) => {
+        putText(f("title"), w.jobTitle); putText(f("company"), w.company); putText(f("summary"), w.description);
+        await typeKeys(f("start_date"), mmyyyy(w.startDate));
+        if (w.currentlyWorkHere) {
+          const cur = scope().querySelector('[role="checkbox"]#current');
+          if (cur && cur.getAttribute("aria-checked") !== "true") cur.click();
+        } else await typeKeys(f("end_date"), mmyyyy(w.endDate));
+      });
+      const eds = ((rd && rd.education) || []).filter((e) => e && e.institution && e.institution.name);
+      const n2 = await addEntries("Add Education", "school", eds, async (f, e) => {
+        const dg = e.degree || {};
+        putText(f("school"), e.institution.name); putText(f("degree"), dg.degreeName);
+        putText(f("field_of_study"), Array.isArray(dg.specialization) ? dg.specialization.join(", ") : dg.specialization);
+        await typeKeys(f("start_date"), mmyyyy(e.startDate));
+        await typeKeys(f("end_date"), mmyyyy(e.endDate));
+      });
+      if (n1 || n2) log("info", "Added " + n1 + " experience and " + n2 + " education entries from the profile");
+    } catch (e) {
+      log("warn", "Experience / education: " + (e && e.message));
+    }
+  }
+
   // ------------------------------------------------------------- pages --
   const formEl = () => document.querySelector('form[data-ui="application-form"]') || [...document.querySelectorAll("form")].find((f) => f.querySelector('input[name="firstname"], input[name="email"]'));
   const SUCCESS_RE = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|we('|’)ve received your application|successfully applied/i;
@@ -647,6 +736,9 @@
         const no = banner && [...banner.querySelectorAll("button")].find((x) => /^\s*decline all\s*$/i.test(x.textContent || ""));
         if (no) { no.click(); await sleep(400); }
       } catch (e) {}
+      await say("Filling Form Now...", "Experience and education");
+      await addSections(p.resume_data);
+      form = formEl() || form;
       const qs = collect(form, b);
       log("info", "Form has " + qs.length + " fields (" + qs.filter((q) => q.type !== "basic").length + " questions)", { questions: qs.map((q) => ({ q: q.question, type: q.type, required: q.required, options: q.options && q.options.slice(0, 8) })) });
       await say("Answering Questions...", qs.filter((q) => q.type !== "basic").length + " questions");
