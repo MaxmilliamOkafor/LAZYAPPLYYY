@@ -87,7 +87,9 @@
         return u.hostname.toLowerCase().split(".")[0] === tenant || u.pathname.toLowerCase().split("/").indexOf(tenant) >= 0;
       } catch (e) { return false; }
     };
-    const verifies = (h) => /activat|verif|confirm|validat/i.test(h);
+    // Account verification and password reset links (a reset can also come
+    // as an /activate/ link: "a request for a new account or to reset your password").
+    const verifies = (h) => /activat|verif|confirm|validat|reset|password/i.test(h);
     const fresh = hrefs.filter((h) => onWorkday(h) && usedList.indexOf(h) < 0);
     const link = fresh.find((h) => ofTenant(h) && verifies(h)) || "";
     const text = body.innerText || "";
@@ -100,8 +102,13 @@
   async function verify(req) {
     const tenant = String(req.tenant || "").toLowerCase().replace(/[^a-z0-9-]/g, "");
     if (!tenant) return { ok: false, why: "no company" };
-    const since = Math.floor((Number(req.since) || Date.now()) / 1000) - 600;
-    const query = "from:(myworkday.com OR myworkdayjobs.com OR myworkdaysite.com) after:" + since;
+    // A password reset reads only mail sent after it was asked for; a
+    // verification also takes one sent shortly before.
+    const since = Math.floor((Number(req.since) || Date.now()) / 1000) - (req.purpose === "reset" ? 60 : 600);
+    // Workday sends "Verify your candidate account" (and reset links) from
+    // <company>@otp.workday.com: on 7 Dec Nexperia's arrived while LazyApply
+    // searched only myworkday.com and reported that none came.
+    const query = "from:(myworkday.com OR myworkdayjobs.com OR myworkdaysite.com OR otp.workday.com) after:" + since;
     const email = /^[^@\s]+@[^@\s]+$/.test(String(req.email || "")) ? String(req.email) : "";
     const url = "https://mail.google.com/mail/" + (email ? "?authuser=" + encodeURIComponent(email) : "u/0/");
     let gmail;
@@ -134,6 +141,11 @@
       return { ok: true, code: found.code, mailbox };
     }
     used.add(found.link);
+    // A password reset is finished on the job's own tab (its page asks for the new password).
+    if (req.purpose === "reset") {
+      log("info", "password reset link found in " + (mailbox || "Gmail") + " for " + tenant);
+      return { ok: true, url: found.link, mailbox };
+    }
     let tab;
     try {
       tab = await chrome.tabs.create({ url: found.link, active: false });
@@ -152,7 +164,7 @@
   chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (!request || request.type !== "LAZY_WD_VERIFY") return;
     if (!sender || sender.id !== chrome.runtime.id || !sender.tab || !/^https:\/\/[^/]+\.(myworkdayjobs|myworkdaysite|myworkday)\.com\//i.test(sender.url || "")) return;
-    const key = String(request.tenant || "");
+    const key = String(request.tenant || "") + ":" + (request.purpose === "reset" ? "reset" : "verify");
     let p = running.get(key);
     if (!p) {
       p = verify(request).catch((e) => ({ ok: false, why: String((e && e.message) || e) }));
