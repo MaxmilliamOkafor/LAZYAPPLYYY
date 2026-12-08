@@ -36,6 +36,34 @@
   const LEARNED_MAX = 20000; // companies remembered per job site
 
   // ---------------------------------------------------------------- text --
+  // A company as the skip list compares it: "MongoDB, Inc." = "mongodb" = "Mongo DB".
+  const companyWords = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(inc|incorporated|ltd|limited|llc|llp|plc|gmbh|ag|sa|sas|srl|bv|nv|corp|corporation|co|company|holdings?|group|careers|jobs|hq|the)\b/g, " ")
+    .replace(/\s+/g, " ").trim();
+  const companyKey = (s) => companyWords(s).replace(/ /g, "");
+  /** Is this job at a company on the skip list? Its name (whole words), or the board name in its link. */
+  function excludedCompany(j, exclude) {
+    const w = companyWords(j.company), k = w.replace(/ /g, "");
+    if (k && exclude.has(k)) return true;
+    const boards = [];
+    try {
+      const u = new URL(j.url);
+      const host = u.hostname.replace(/^(www|jobs|careers|boards|job-boards|apply)\./, "");
+      boards.push(companyKey(host.split(".")[0]));
+      const first = u.pathname.split("/").filter(Boolean)[0] || "";
+      if (/(greenhouse|lever|ashbyhq|workable|smartrecruiters|recruitee|teamtailor|bamboohr|myworkdayjobs|comeet|rippling)\./.test(u.hostname)) boards.push(companyKey(first));
+    } catch (e) {}
+    for (const b of boards) if (b && exclude.has(b)) return true;
+    // "MongoDB Ireland" starts with the skipped "MongoDB" as whole words.
+    for (const x of exclude) {
+      if (x.length < 3) continue;
+      const parts = w.split(" ");
+      let acc = "";
+      for (const p of parts) { acc += p; if (acc === x) return true; if (acc.length >= x.length) break; }
+    }
+    return false;
+  }
   const norm = (s) =>
     String(s || "")
       .toLowerCase()
@@ -2850,7 +2878,8 @@
     // re-reading every board each time used Greenhouse's whole allowance.
     const maxAge = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000)
       : asked && asked <= DAY ? CACHE_TTL_MS : asked && asked <= 7 * DAY ? 2 * 3600000 : 4 * 3600000;
-    const exclude = new Set((q.companiesToExclude || []).map(norm).filter(Boolean));
+    const exList = Array.isArray(q.companiesToExclude) ? q.companiesToExclude : String(q.companiesToExclude || "").split(/[,;\n]+/);
+    const exclude = new Set(exList.map(companyKey).filter(Boolean));
     const known = new Set((q.excludeUrls || []).map(jobKey));
     const limit = Math.max(1, Math.min(MAX_RESULTS, Number(q.limit) || 100));
     const tix = buildTitleIndex(titles);
@@ -2869,7 +2898,7 @@
       j.url &&
       j.title &&
       !known.has(jobKey(j.url)) &&
-      !(exclude.size && exclude.has(norm(j.company))) &&
+      !(exclude.size && excludedCompany(j, exclude)) &&
       // Day-only dates (Workday): judged by the day count, so a saved copy gives the same answer.
       !(win && (j.dayPrecision && j.ageDays != null ? j.ageDays * DAY > win : !j.posted || Date.now() - j.posted > win)) &&
       filtersAllow(j, flt) &&
@@ -3270,7 +3299,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
+    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
   };
 
   // Background wiring: requests forwarded from the dashboard page.

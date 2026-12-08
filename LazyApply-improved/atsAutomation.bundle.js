@@ -1242,6 +1242,15 @@
   }
   function ownNotice(profile) { return String(misc(profile).noticePeriod || "").trim(); }
   const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
+  // Whole years since the first job in the profile (internships included).
+  function careerYears(profile, now) {
+    const list = ((profile && profile.resume_data && profile.resume_data.workExperience) || []).filter(Boolean);
+    let first = null;
+    for (const w of list) { const m = /^(\d{4})(?:-(\d{1,2}))?/.exec(String(w.startDate || "")); if (m) { const d = new Date(+m[1], (m[2] ? +m[2] : 1) - 1, 1); if (!first || d < first) first = d; } }
+    if (!first) return 0;
+    const n = now ? new Date(now) : new Date();
+    return Math.max(0, Math.floor((n - first) / (365.25 * 864e5)));
+  }
   /** A free-text answer the user set themselves (or the profile's current employer), else "". */
   function textAnswer(question, profile, ctx) {
     const t = norm(question).replace(/\s*\*$/, "");
@@ -1255,6 +1264,24 @@
     }
     // The currency of the salary: the one the form's amounts are given in.
     if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || ctx.local || (me && me.code) || ""; }
+    // A range in two boxes: the minimum is the user's figure, the maximum 10% above it.
+    // "Please explain / tell us about your salary expectations": one plain sentence.
+    if (SALARY_Q.test(t) && !/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t)) {
+      const isMax = /\b(max|maximum|upper|highest|to)\b\)?$|\b(maximum|max|upper (end|limit|bound))\b/.test(t) && !/\b(min|minimum|lower|lowest)\b/.test(t);
+      const isMin = /\b(min|minimum|lower (end|limit|bound)|lowest|from)\b/.test(t) && !isMax;
+      const explain = /^(please )?(explain|describe|tell us (about|more about)|elaborate on|share (more )?(about|details on))\b|\b(explain|elaborate|reasoning|justify)\b/.test(t);
+      if (isMax || explain) {
+        const base = moneyAnswer(t, question, profile, ctx);
+        const m = /^([\d.,]+)\s*([A-Z]{3})?$/.exec(String(base || "").trim());
+        if (m) {
+          const n = Number(m[1].replace(/,/g, ""));
+          if (isMax && n) { const step = n >= 10000 ? 1000 : n >= 1000 ? 100 : 1; return String(Math.round(n * 1.1 / step) * step) + (m[2] ? " " + m[2] : ""); }
+          if (explain && n) { const per = /\b(month|monthly)\b/.test(t) ? "per month" : /\b(hour|hourly)\b/.test(t) ? "per hour" : /\b(day|daily)\b/.test(t) ? "per day" : "per year"; return "My expectation is " + n.toLocaleString("en-GB") + (m[2] ? " " + m[2] : "") + " gross " + per + ", depending on the full package. I am happy to discuss it."; }
+        }
+        return base;
+      }
+      if (isMin) return moneyAnswer(t, question, profile, ctx);
+    }
     if (SALARY_Q.test(t) && (!/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t) || /\b(expect\w*|desired|target|next role|looking for)\b.{0,60}\b(salary|compensation|pay|package|base)\b/.test(t.split(/\b(do not|don t|dont|please don)\b/)[0]))) return moneyAnswer(t, question, profile, ctx);
     // "If you are a current employee, state which company / subsidiary": only
     // for someone who works at the hiring company, which the user does not.
@@ -1269,6 +1296,25 @@
     if (/\bwhere\b.{0,40}\b(are you|do you)\b.{0,12}\b(based|located|live|living|reside|residing)\b/.test(t)) {
       const me = personal(profile);
       return [me.city, me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
+    }
+    // Plain city / country / location boxes: the profile's own.
+    { const me = personal(profile); const cap = (x) => norm(x).replace(/\b\w/g, (c) => c.toUpperCase());
+      if (/^(current |your )?(city|town|city of residence|town city|city town)$/.test(t) && me.city) return cap(me.city);
+      if (/^(current |your )?country( of residence)?$|^(which )?country (do you|are you) (live|living|based) in$/.test(t) && me.country) return cap(me.country);
+      if (/^(your |current )?(location|current location|where are you located|city and country|city country|location city country)$/.test(t) && (me.city || me.country)) return [me.city, me.country].filter(Boolean).map(cap).join(", "); }
+    // Total years of experience, only when no skill or tool is named.
+    if (/^(how many )?(total )?years( of)? (total |overall |professional |relevant |work |working |industry )?experience( (do|have) you (have|got))?( in total| overall)?$/.test(t) || /^(total|overall) (years of )?(work |professional )?experience( in years)?$/.test(t)) {
+      const y = careerYears(profile);
+      if (y) return String(y);
+    }
+    // "What is your visa / work authorisation status?" as free text: from the citizenship.
+    if (/^(what is |please state |please describe )?(your )?(current )?(visa|immigration|work authori[sz]ation|right to work|work permit|residency) status$/.test(t)) {
+      const c = citizenships(profile);
+      if (c.length) {
+        const nat = c[0].replace(/\b\w/g, (x) => x.toUpperCase());
+        const eu = EU.concat(EEA_EXTRA).includes(c[0]);
+        return "Citizen of " + nat + (eu ? ": free to work in the EU" + (c.includes("ireland") ? " and the UK" : "") : "") + ". No visa sponsorship needed" + (eu ? " there." : ".");
+      }
     }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
@@ -1904,7 +1950,7 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf, careerYears };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
 

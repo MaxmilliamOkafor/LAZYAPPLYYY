@@ -1894,6 +1894,19 @@ async function openAutomationTab(url) {
   }
 }
 
+// A pop-up the application itself opens: the job's own site, a job system,
+// a sign-in or a captcha page, or a blank page still loading.
+const JOB_POPUP_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|myworkday\.com|smartrecruiters\.com|icims\.com|indeed\.com|linkedin\.com|glassdoor\.[a-z.]+|accounts\.google\.com|google\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|okta\.com|auth0\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com|recruitee\.com|teamtailor\.com|bamboohr\.com|breezy\.hr|jobvite\.com|rippling\.com|personio\.(de|com)|oraclecloud\.(com|eu)|lazyapply\.com|dropbox\.com|drive\.google\.com)$/i;
+function isJobPopupUrl(url, jobHost) {
+  if (!url || /^(about:blank|chrome-extension:)/i.test(url)) return true;
+  let h = "";
+  try { h = new URL(url).hostname; } catch (e) { return true; }
+  if (!h) return true;
+  const root = (x) => String(x || "").split(".").slice(-2).join(".");
+  if (jobHost && root(h) === root(jobHost)) return true;
+  return JOB_POPUP_HOST.test(h);
+}
+
 // Closes tabs that the job in the automation tab opened (an "Apply" button
 // that opens a new tab, a sign-in pop-up, ...) once that job is finished, so
 // tabs do not pile up from one application to the next.
@@ -1903,6 +1916,19 @@ async function closeAutomationChildTabs(automationTabId) {
     const children = indeedSmartApplyTabs
       .filter((tab) => tab.openerTabId === automationTabId && tab.id !== automationTabId && !(self.__lazyUserTabs && self.__lazyUserTabs.has(tab.id)))
       .map((tab) => tab.id);
+    // A tab you opened from a link in the job tab (Ctrl+click, middle click)
+    // also counts as "opened by" it. The tab you are looking at is kept unless
+    // it is on the job's own site, a job system or a sign-in page.
+    let looking = null;
+    try { const [act] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); looking = act || null; } catch (e) {}
+    let jobHost = "";
+    try { const t = await chrome.tabs.get(automationTabId); jobHost = new URL(t.url || t.pendingUrl || "").hostname; } catch (e) {}
+    for (const id of children.slice()) {
+      if (!looking || looking.id !== id || isJobPopupUrl(looking.url || looking.pendingUrl || "", jobHost)) continue;
+      children.splice(children.indexOf(id), 1);
+      try { self.__lazyUserTabs.add(id); saveUserTabs(); } catch (e) {}
+      try { if (self.__lazyDbg) self.__lazyDbg.log("run", "info", "Kept the tab you are reading (" + String(looking.url || "").slice(0, 80) + "): it was opened from the job tab but is not part of the application"); } catch (e) {}
+    }
     for (const id of children) {
       try {
         await chrome.tabs.remove(id);

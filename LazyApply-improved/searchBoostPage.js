@@ -264,10 +264,12 @@
         titles: req.__allTitles || splitKeywords(req.titles || []),
         locations: req.locations || [],
         timeFilter: req.__timeFilter || req.timeFilter || (req.filtersForBackend && req.filtersForBackend.timeFilter) || "",
-        companiesToExclude: req.companiesToExclude || [],
+        companiesToExclude: Array.isArray(req.companiesToExclude) ? req.companiesToExclude : String(req.companiesToExclude || "").split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean),
         filters: pickFilters(req.filtersForBackend),
         limit: Math.min(5000, Math.max(500, (Number(req.totalNeeded) || 50) * 6)),
       };
+      // The job tabs skip these companies too, whatever list the job came from.
+      try { if (query.companiesToExclude.length && typeof chrome !== "undefined" && chrome.storage) chrome.storage.local.set({ lazySkipFromSearch: query.companiesToExclude.slice(0, 500) }); } catch (e) {}
       dbg("info", "Search started: " + query.titles.length + " keywords, target " + (Number(req.totalNeeded) || "?") + " jobs", { titles: query.titles, locations: query.locations, timeFilter: query.timeFilter, filters: query.filters, excluded: query.companiesToExclude.length });
       // Progressive search: a quick first round, then longer rounds while
       // boards are still loading (each round reuses everything cached by the
