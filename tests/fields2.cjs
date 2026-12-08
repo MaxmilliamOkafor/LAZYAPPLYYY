@@ -13,13 +13,13 @@ ok(T('How many years of experience do you have with Kubernetes?') === '', 'skill
 ok(T('City') === 'Lucan' && T('Country') === 'Ireland' && T('Current location') === 'Lucan, Ireland', 'city/country');
 ok(/^Citizen of Ireland: free to work in the EU and the UK/.test(T('What is your visa status?')), 'visa status');
 ok(T('Minimum salary expectation') === '60000 EUR', 'min');
-ok(T('Maximum salary expectation') === '66000 EUR', 'max');
-ok(T('Salary range - to') === '66000 EUR', 'to');
+ok(T('Maximum salary expectation') === "60000 EUR", 'max');
+ok(T('Salary range - to') === "60000 EUR", "to");
 ok(/^My expectation is 60,000 EUR gross per year/.test(T('Please explain your salary expectations')), 'explain');
 ok(T('What are your salary expectations?') === '60000 EUR', 'plain unchanged');
 ok(T('Current Salary') === '', 'current untouched');
 const noCit = { resume_data: { personalInformation: {}, miscellaneous: {} } };
 ok(A.textAnswer('What is your visa status?', noCit, {}) === '', 'no citizenship -> empty');
 const n = [{ question: 'Maximum salary expectation', answer: '', type: 'number', options: [] }]; A.fix(n, prof);
-ok(n[0].answer === '66000', 'max number box digits: ' + n[0].answer);
+ok(n[0].answer === "60000", 'max number box digits: ' + n[0].answer);
 console.log(pass + '/' + (pass + fail)); process.exit(fail ? 1 : 0);

@@ -670,7 +670,7 @@
         const m = /^([\d.,]+)\s*([A-Z]{3})?$/.exec(String(base || "").trim());
         if (m) {
           const n = Number(m[1].replace(/,/g, ""));
-          if (isMax && n) { const step = n >= 10000 ? 1000 : n >= 1000 ? 100 : 1; return String(Math.round(n * 1.1 / step) * step) + (m[2] ? " " + m[2] : ""); }
+          if (isMax && n) return String(m[1]) + (m[2] ? " " + m[2] : ""); // both range boxes get the same figure (Max, 8 Dec)
           if (explain && n) { const per = /\b(month|monthly)\b/.test(t) ? "per month" : /\b(hour|hourly)\b/.test(t) ? "per hour" : /\b(day|daily)\b/.test(t) ? "per day" : "per year"; return "My expectation is " + n.toLocaleString("en-GB") + (m[2] ? " " + m[2] : "") + " gross " + per + ", depending on the full package. I am happy to discuss it."; }
         }
         return base;
