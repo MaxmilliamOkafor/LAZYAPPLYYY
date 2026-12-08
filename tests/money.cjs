@@ -58,5 +58,32 @@ try {
   delete global.document;
 } catch (e) { console.log('jsdom part skipped: ' + e.message); fail++; }
 
+// Local currency when the question names none (UK: GBP, Poland: PLN).
+ok(A.localCurrency('London, United Kingdom') === 'GBP', 'uk');
+ok(A.localCurrency('Belfast') === 'GBP', 'belfast');
+ok(A.localCurrency('Warszawa, Polska') === 'PLN', 'warszawa');
+ok(A.localCurrency('Poznań') === 'PLN', 'poznan');
+ok(A.localCurrency('Dublin, Ireland') === '', 'dublin');
+ok(A.localCurrency('London, Ontario, Canada') === '', 'london ontario');
+ok(A.localCurrency('New York, NY') === '', 'new york');
+ok(A.localCurrency('London; Warsaw') === '', 'mixed');
+ok(A.localCurrency('Berlin, Germany') === '', 'berlin');
+const L = (place) => A.moneyContext([], place);
+ok(T('What are your salary expectations?', L('London, UK')) === '50000 GBP', 'uk bare: ' + T('What are your salary expectations?', L('London, UK')));
+ok(T('What are your monthly salary expectations?', L('Kraków, Poland')) === '22200 PLN', 'pl monthly bare: ' + T('What are your monthly salary expectations?', L('Kraków, Poland')));
+ok(T('What are your salary expectations in EUR?', L('London, UK')) === '€60,000' || /60000|60,000/.test(T('What are your salary expectations in EUR?', L('London, UK'))), 'uk asks EUR keeps EUR');
+ok(T('Which currency?', L('Warsaw')) === 'PLN', 'pl currency q');
+ok(T('What are your salary expectations?', L('Dublin, Ireland')) === '60000 EUR', 'ie keeps own: ' + T('What are your salary expectations?', L('Dublin, Ireland')));
+ok(T('What are your salary expectations?', L('Paris; London')) === '60000 EUR', 'mixed keeps own');
+try {
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<div class="job__location">Manchester</div><div class="_fieldEntry"><label for="s2">Expected salary</label><input id="s2" type="number"></div>');
+  global.document = dom.window.document; global.location = { pathname: '/' };
+  const q = { question: 'Expected salary', type: 'number', options: [], answer: '60000', element: dom.window.document.getElementById('s2') };
+  A.fix([q], prof);
+  ok(q.answer === '50000', 'UK page number box: ' + q.answer);
+  delete global.document; delete global.location;
+} catch (e) { console.log('jsdom local part: ' + e.message); fail++; }
+
 console.log('money: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

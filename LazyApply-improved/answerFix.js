@@ -352,7 +352,7 @@
     if (!me) return STD.salary || ownSalary(profile) || "";
     ctx = ctx || {};
     const unit = unitIn(t) || ctx.unit || me.unit;
-    const asked = currencyIn(rawQuestion) || "";
+    const asked = currencyIn(rawQuestion) || ctx.currency || ctx.local || "";
     const code = asked || me.code;
     let n = me.amount * PER_YEAR[me.unit] / PER_YEAR[unit];
     if (asked && me.code && asked !== me.code) {
@@ -364,9 +364,26 @@
     if (unit === me.unit && (!asked || asked === me.code)) return me.text; // the user's own words
     return (n + " " + (code || "")).trim();
   }
-  /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount. */
-  function moneyContext(questions) {
-    const ctx = { unit: "", currency: "" };
+  // A question naming no currency follows the job's country when it has its own
+  // money (UK: GBP, Poland: PLN). A job placed in several of them keeps the user's.
+  const LOCAL_CUR = [
+    ["GBP", /\b(united kingdom|great britain|england|scotland|wales|northern ireland|uk|gb|london|manchester|edinburgh|glasgow|belfast|birmingham|leeds|bristol|cambridge|oxford|reading|milton keynes|newcastle|sheffield|nottingham|liverpool|cardiff|southampton|aberdeen|leicester|coventry|brighton|york|bath|guildford|swindon|basingstoke)\b/],
+    ["PLN", /\b(poland|polska|warsaw|warszawa|krakow|cracow|wroclaw|poznan|gdansk|gdynia|lodz|katowice|lublin|szczecin|bydgoszcz|bialystok|rzeszow|torun|sopot)\b/],
+  ];
+  function localCurrency(place) {
+    const p = norm(place);
+    if (!p || /\b(united states|usa|canada|ontario|kentucky|ohio|pennsylvania|maine|new york|nebraska|ca|ky|oh|pa|me|ny)\b/.test(p)) return "";
+    const hits = LOCAL_CUR.filter(([, re]) => re.test(p)).map(([c]) => c);
+    if (hits.length !== 1) return "";
+    // Also placed in another country ("Paris; London"): keep the user's own currency.
+    const rest = " " + p.replace(/\bnorthern ireland\b/g, " ") + " ";
+    const other = new Set(Object.entries(CITY_COUNTRY).filter(([city]) => rest.includes(" " + city + " ")).map(([, c]) => c).concat(Object.values(CITY_COUNTRY).filter((c) => rest.includes(" " + c + " "))));
+    for (const c of other) if (c !== (hits[0] === "GBP" ? "united kingdom" : "poland")) return "";
+    return hits[0];
+  }
+  /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount, the job's country. */
+  function moneyContext(questions, place) {
+    const ctx = { unit: "", currency: "", local: localCurrency(place) };
     for (const q of questions || []) {
       const raw = String((q && (q.question || q.label)) || "");
       const t = norm(raw);
@@ -535,7 +552,7 @@
       return UNIT_WORD[want];
     }
     // The currency of the salary: the one the form's amounts are given in.
-    if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || (me && me.code) || ""; }
+    if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || ctx.local || (me && me.code) || ""; }
     if (SALARY_Q.test(t) && !/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t)) return moneyAnswer(t, question, profile, ctx);
     // "If you are a current employee, state which company / subsidiary": only
     // for someone who works at the hiring company, which the user does not.
@@ -1035,7 +1052,7 @@
 
   function jobPlaceOnPage() {
     try {
-      const el = document.querySelector('.job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
+      const el = document.querySelector('[data-ui="overview-location"], [data-ui="job-location"], [data-automation-id="locations"], .job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
       let place = el ? el.textContent : "";
       if (!place) { const m = /\/job\/([^/]+)\//.exec(location.pathname); if (m) place = decodeURIComponent(m[1]).replace(/-+/g, " "); }
       return placeWithCountry(place || "");
@@ -1078,7 +1095,7 @@
   function fix(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
-    const money = moneyContext(questions.map((q) => ({ question: (q && (q.question || q.label)) || "", label: labelOf(q && q.element) })));
+    const money = moneyContext(questions.map((q) => ({ question: (q && (q.question || q.label)) || "", label: labelOf(q && q.element) })), place);
     const dbg = (q, before, why) => {
       try {
         if (self.__lazyDbg && before !== q.answer) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(before == null ? null : String(before).slice(0, 80)) + " → " + JSON.stringify(q.answer == null ? null : String(q.answer).slice(0, 80)) + " (" + why + ")", { options: (q.options || []).slice(0, 15) });
@@ -1127,7 +1144,7 @@
           }
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
-          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026)" : "")); } catch (e) {} }
+          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")" : "")); } catch (e) {} }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
@@ -1179,6 +1196,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { moneyAnswer, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { localCurrency, moneyAnswer, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
