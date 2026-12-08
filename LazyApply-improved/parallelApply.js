@@ -72,6 +72,24 @@
     loaded = true;
   })();
 
+  // A readable site name for the waiting message ("Workable", "Greenhouse (stripe)").
+  function siteName(url) {
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase().replace(/^www\./, "");
+      const seg = u.pathname.split("/").filter(Boolean);
+      if (/workable\.com$/.test(h)) return "Workable";
+      if (/smartrecruiters\.com$/.test(h)) return "SmartRecruiters";
+      if (/greenhouse\.io$/.test(h)) return "Greenhouse (" + (seg[0] === "embed" ? u.searchParams.get("for") || "" : seg[0] || "") + ")";
+      if (/lever\.co$/.test(h)) return "Lever (" + (seg[0] || "") + ")";
+      if (/ashbyhq\.com$/.test(h)) return "Ashby (" + (seg[0] || "") + ")";
+      if (/myworkdayjobs\.com$/.test(h)) return "Workday (" + h.split(".")[0] + ")";
+      return h;
+    } catch (e) {
+      return "the same site";
+    }
+  }
+
   function siteKey(url) {
     try {
       const u = new URL(url);
@@ -152,7 +170,7 @@
     const done = links.filter((l) => !PENDING.has(l.status)).length;
     const wk = Object.values(run.workers).find((x) => x.slot === slot) || {};
     const helping = !!(wk.lane && wk.idx != null && links[wk.idx] && laneOf(links[wk.idx]) !== wk.lane);
-    return { slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping };
+    return { slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping, why: wk.waiting && !run.master.isPaused ? wk.why || "" : "" };
   }
 
   function broadcast() {
@@ -255,6 +273,8 @@
     const links = run.master.links;
     let pick = -1;
     let anyPending = false;
+    let heldSeen = false;
+    let busySeen = "";
     // Own lane first; with none of its own left, the tab helps the other lane.
     // "lazyLaneStrict": true keeps each tab on its own kind of jobs only.
     const strict = !!(((await store.get("lazyLaneStrict")) || {}).lazyLaneStrict);
@@ -275,8 +295,8 @@
           continue;
         }
         anyPending = true;
-        if (wkHeld && isWk(links[i])) continue;
-        if (busySites.has(siteKey(links[i].url))) continue;
+        if (wkHeld && isWk(links[i])) { heldSeen = true; continue; }
+        if (busySites.has(siteKey(links[i].url))) { if (!busySeen) busySeen = siteName(links[i].url); continue; }
         pick = i;
         break;
       }
@@ -284,9 +304,15 @@
     }
     if (pick < 0) {
       if (anyPending) {
-        // Only jobs on a site another tab is using: wait for it.
+        // Only jobs on a site another tab is using: wait for it, and say so
+        // on the tab, so a waiting tab never looks paused or stuck.
         w.waiting = true;
+        const at = wkHeld ? new Date(Number(wkHold.until)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        w.why = busySeen
+          ? "Waiting: another tab is applying on " + busySeen + " (one tab per site)" + (heldSeen ? "; Workable jobs resume at " + at : "")
+          : heldSeen ? "Waiting: Workable asked to try again later, its jobs resume at " + at : "Waiting for the next job";
         await save();
+        broadcast();
         return;
       }
       // Nothing left for this tab: close its window to free memory.
@@ -299,6 +325,7 @@
       return;
     }
     w.waiting = false;
+    w.why = "";
     w.idx = pick;
     w.site = siteKey(links[pick].url);
     w.claimedAt = Date.now();

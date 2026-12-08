@@ -1672,6 +1672,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
           return sendResponse({ ok: true });
         }
         const pause = request.what === "PAUSE";
+        self.__lazyPauseAsk = { what: request.what, at: Date.now() };
         if (run.many) await self.LazyParallel.pauseAll(pause);
         else if (main && main.isAutomationActive) {
           main.isPaused = pause;
@@ -4510,6 +4511,7 @@ const legacyOnMessage = (request, sender, sendResponse) => {
 
   if (request.type === "AUTOMATION_CONTROL") {
     if (request.action === "PAUSE" || request.action === "RESUME") {
+      self.__lazyPauseAsk = { what: request.action, at: Date.now() };
       const isPaused = request.action === "PAUSE";
       console.log(`Automation ${isPaused ? "paused" : "resumed"}`);
 
@@ -9265,3 +9267,32 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) =>
     ? globalThis.LazyParallel.route(request, sender, sendResponse, legacyOnMessage)
     : legacyOnMessage(request, sender, sendResponse)
 );
+
+// LAZY_PAUSE_GUARD: a run pauses only when you click Pause. Many parts of a run
+// save the whole applicationState from a copy read a moment earlier, so a copy
+// read while the run was paused could switch Pause back on after you resumed,
+// and the run then stopped on a later job for no visible reason. Any switch to
+// paused that no Pause click asked for (within 10 s) is undone.
+(() => {
+  const ASKED_MS = 10000;
+  const asked = (since) => { const a = self.__lazyPauseAsk; return !!(a && a.what === "PAUSE" && a.at >= since - ASKED_MS); };
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== "local" || !ch.applicationState) return;
+    const nv = ch.applicationState.newValue, ov = ch.applicationState.oldValue;
+    if (!nv || nv.isPaused !== true || !nv.isAutomationActive || (ov && ov.isPaused === true)) return;
+    const flip = Date.now();
+    // The pause button saves first and sends its message just after: wait for it.
+    setTimeout(async () => {
+      try {
+        if (asked(flip)) return;
+        const cur = ((await chrome.storage.local.get("applicationState")) || {}).applicationState;
+        if (!cur || cur.isPaused !== true || asked(flip)) return;
+        cur.isPaused = false;
+        await chrome.storage.local.set({ applicationState: cur });
+        try { if (self.LazyDebug) self.LazyDebug.log("run", "warn", "The run was switched to paused without a Pause click (an old saved copy); resumed it"); } catch (e) {}
+        const t = ((await chrome.storage.local.get("automationTabId")) || {}).automationTabId;
+        if (t) chrome.tabs.sendMessage(t, { type: "AUTOMATION_STATE_CHANGED", isPaused: false }).catch(() => {});
+      } catch (e) {}
+    }, 2000);
+  });
+})();

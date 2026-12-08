@@ -584,14 +584,14 @@
     if (link.heldCount > MAX_HELD) return leave("skipped", why + " It was put back " + MAX_HELD + " times, so it is left for a later run.");
     // This tab may be handed the same job again later: let it act then.
     try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
-    const back = "Workable is pausing applications (its own \"please try again later\"). This job was not sent and will be applied to after " + clock(until) + ".";
+    const back = "Workable is refusing applications for now (its own \"please try again later\"). This job was not sent and will be applied to after " + clock(until) + ".";
     log("warn", back);
     if (await inParallel()) {
       link.status = "held";
       link.currentState = "held";
       link.error = "";
       await saveState(a);
-      await say("Workable paused until " + clock(until), "This job goes back in the list and is applied to after the pause", false);
+      await say("Workable asked to wait until " + clock(until), "This job goes back in the list and is applied to after the pause", false);
       await sleep(1500);
       return nextJob();
     }
@@ -603,7 +603,7 @@
       link.status = "pending";
       a.links.push(link);
       await saveState(a);
-      await say("Workable paused until " + clock(until), "This job moves to the end of the list", false);
+      await say("Workable asked to wait until " + clock(until), "This job moves to the end of the list", false);
       await sleep(1500);
       await clearJobTimeout();
       const n = a.links[a.currentIndex];
@@ -616,7 +616,7 @@
       const st = await getState();
       if (!st || st.isAutomationActive === false) return;
       const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
-      await say("Workable paused until " + clock(until), "Only Workable jobs are left: applying again in " + mins + " min", false);
+      await say("Workable asked to wait until " + clock(until), "Only Workable jobs are left, so this tab waits: applying again in " + mins + " min", false);
       await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
       const later = await holdUntil();
       if (later > until) until = later;

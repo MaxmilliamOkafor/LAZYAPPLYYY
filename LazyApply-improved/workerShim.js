@@ -248,7 +248,7 @@
       const lane = p.helping
         ? (p.lane === "other" ? " (other sites all done: helping with Workday)" : " (Workday all done: helping with other sites)")
         : p.lane === "workday" ? " (Workday jobs)" : p.lane === "other" ? " (other sites)" : "";
-      label.textContent = `LazyApply · Tab ${p.slot} of ${p.slots}${lane} · ${p.done} of ${p.total} done` + (p.paused ? " · Paused" : "");
+      label.textContent = `LazyApply · Tab ${p.slot} of ${p.slots}${lane} · ${p.done} of ${p.total} done` + (p.paused ? " · Paused" : p.why ? " · " + p.why : "");
     };
     show(w.info.progress);
     try {
