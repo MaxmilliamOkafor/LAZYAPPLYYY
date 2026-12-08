@@ -77,7 +77,7 @@ ok(T('What are your salary expectations?', L('Dublin, Ireland')) === '60000 EUR'
 ok(T('What are your salary expectations?', L('Paris; London')) === '60000 EUR', 'mixed keeps own');
 // Switzerland, the Nordics and the US (8 Dec, second pass).
 for (const [p, w] of [['Zurich, Switzerland','CHF'],['Zug','CHF'],['Geneva','CHF'],['Stockholm, Sweden','SEK'],['Oslo, Norway','NOK'],['Copenhagen, Denmark','DKK'],['Reykjavik','ISK'],['Helsinki, Finland',''],['San Francisco, CA','USD'],['Cambridge, MA','USD'],['London, KY','USD'],['Birmingham, AL','USD'],['Dublin, OH','USD'],['Remote - US','USD'],['London, ON',''],['Toronto',''],['London; New York',''],['Zurich; Munich',''],['Copenhagen; Stockholm',''],['Munich, DE','']]) ok(A.localCurrency(p) === w, 'local ' + p + ': ' + A.localCurrency(p));
-for (const [p, w] of [['Zurich','56000 CHF'],['Stockholm','673000 SEK'],['Oslo','645000 NOK'],['Copenhagen','448000 DKK'],['New York, NY','120000 USD'],['Helsinki','60000 EUR'],['Toronto','60000 EUR']]) ok(T('What are your salary expectations?', L(p)) === w, 'salary ' + p + ': ' + T('What are your salary expectations?', L(p)));
+for (const [p, w] of [['Zurich','56000 CHF'],['Stockholm','673000 SEK'],['Oslo','645000 NOK'],['Copenhagen','448000 DKK'],['New York, NY','130000 USD'],['Helsinki','60000 EUR'],['Toronto','60000 EUR']]) ok(T('What are your salary expectations?', L(p)) === w, 'salary ' + p + ': ' + T('What are your salary expectations?', L(p)));
 ok(T('Which currency?', L('Zurich')) === 'CHF', 'ch currency q');
 ok(T('What are your salary expectations in EUR?', L('Zurich')) === '60000 EUR', 'ch named EUR kept');
 ok(T('What is your expected monthly salary?', L('Stockholm')) === '56100 SEK', 'se monthly: ' + T('What is your expected monthly salary?', L('Stockholm')));
@@ -98,8 +98,8 @@ for (const t of ['$5 to $10 off', '$1 - $2 million in revenue', 'from 150,000 to
   const P = { resume_data: { miscellaneous: { expectedSalaryAmount: '60000', expectedSalaryCurrency: 'EUR' } } };
   const qr = 'The base salary range for this role is $160,000 - $200,000. What are your salary expectations?';
   ok(A.textAnswer(qr, P, A.moneyContext([{ question: qr }], 'Austin, TX')) === '160000 USD', 'question range bottom');
-  ok(A.textAnswer('What are your salary expectations?', P, A.moneyContext([], 'New York, NY')) === '120000 USD', 'US no range: safe figure');
-  ok(A.textAnswer('Desired hourly rate?', P, A.moneyContext([], 'New York, NY')) === '68 USD', 'US hourly');
+  ok(A.textAnswer('What are your salary expectations?', P, A.moneyContext([], 'New York, NY')) === '130000 USD', 'US no range: safe figure');
+  ok(A.textAnswer('Desired hourly rate?', P, A.moneyContext([], 'New York, NY')) === '74 USD', 'US hourly');
   const c = A.moneyContext([], 'San Francisco, CA'); c.range = { lo: 120000, hi: 150000 };
   ok(A.textAnswer('Expected salary', P, c) === '120000 USD', 'page range bottom');
   const c3 = A.moneyContext([], 'San Francisco, CA'); c3.range = { lo: 60 * 1760, hi: 61 * 1760 };

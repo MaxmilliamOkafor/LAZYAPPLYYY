@@ -417,7 +417,7 @@
   // "higher than our range" knockout never rejects it: the bottom of the range. With no range posted,
   // a US-market figure for the user's level (Standard answer salaryUSD wins).
   // Safest: 134 US senior-engineer postings (Dec 2026) all topped out at 170,200 or more.
-  const US_SALARY = 120000; // USD per year
+  const US_SALARY = 130000; // USD per year
   const PAY_RANGE = /(?:usd|us\$|\$)\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?\s*(?:usd)?\s*(?:-|–|—|to|and)\s*(?:usd|us\$|\$)?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?([^.;\n$]{0,40})/gi;
   const UNIT_LIMIT = { year: [20000, 1000000], month: [1500, 80000], hour: [10, 500] };
   /** Pay ranges in US dollars a text states, per year: [{lo, hi, unit}]. */
