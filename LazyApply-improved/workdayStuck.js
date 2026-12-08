@@ -335,6 +335,20 @@
       });
     } catch (e) {}
   }
+  const RESEND_RE = /request a (new )?verification (e-?mail|link)|resend (the )?(account )?(verification|activation)( e-?mail| link)?|send (the |a )?(verification|activation) (e-?mail|link) again|send (verification|activation) (e-?mail|link)/i;
+  function resendVerification() {
+    try {
+      const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const els = [...document.querySelectorAll('button, a, [role="button"], [role="link"], [data-automation-id*="esend" i], [data-automation-id*="verification" i]')].filter(shown);
+      const hit = els.find((el) => /resend|verification/i.test(el.getAttribute("data-automation-id") || "") && !/^(email|password|verifyPassword)$/i.test(el.getAttribute("data-automation-id") || ""))
+        || els.find((el) => RESEND_RE.test((el.textContent || "").replace(/\s+/g, " ").trim()) && (el.textContent || "").length < 120);
+      if (!hit) return "";
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => hit.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+      return (hit.textContent || hit.getAttribute("data-automation-id") || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    } catch (e) {
+      return "";
+    }
+  }
   function verifyEmail(done) {
     const tenant = location.hostname.split(".")[0].toLowerCase();
     let once = false;
@@ -347,7 +361,11 @@
         chrome.storage.local.set({ [VERIFY_KEY]: tried });
         const box = document.querySelector('input[data-automation-id="email"]');
         const email = (box && box.value) || "";
-        dbg("info", "asked to verify the email: looking for its message in Gmail (up to 2 min)");
+        // "Verify your account before you sign in or request a verification
+        // email": Workday sends nothing until that request is made, so the
+        // inbox stayed empty for 2 minutes. Ask for the email first.
+        const asked = resendVerification();
+        dbg("info", (asked ? "asked Workday to send the verification email again (\"" + asked + "\"); " : "") + "asked to verify the email: looking for its message in Gmail (up to 2 min)");
         // The run's per-job timer would end the job while the email is awaited.
         const keep = setInterval(() => {
           try {
@@ -376,6 +394,6 @@
     }
   }
 
-  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox };
+  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox, resendVerification };
   try { watch(); } catch (e) {}
 })();

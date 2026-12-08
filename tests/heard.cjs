@@ -1,0 +1,16 @@
+const ext = process.argv[2];
+global.self = globalThis;
+const A = require(ext + '/answerFix.js');
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
+const prof = { resume_data: { personalInformation: { city: 'Lucan', country: 'Ireland' } } };
+const q = (question, options, answer) => { const x = { question, options, answer }; A.fix([x], prof); return x.answer; };
+ok(q('How did you hear about this position at Unit8?', ['job boards', 'LinkedIn', "Unit8's career page", 'job fairs', 'from friend', 'other', 'recruitment agency'], null) === 'job boards', 'Unit8 -> job boards');
+ok(q('How did you hear about us?', ['Referral', 'Other', 'Event'], null) === 'Other', 'no board -> Other');
+ok(q('How did you hear about us?', ['Online job site', 'Friend'], null) === 'Online job site', 'job site');
+ok(A.textAnswer('How did you hear about this role?', prof) === 'Job board', 'free text heard');
+ok(A.textAnswer('Where in the UK are you based ?', prof) === 'Lucan, Ireland', 'where based: ' + A.textAnswer('Where in the UK are you based ?', prof));
+ok(A.textAnswer('Where are you currently located?', prof) === 'Lucan, Ireland', 'where located');
+ok(A.textAnswer('What is your salary expectation?', prof) !== 'Lucan, Ireland', 'salary untouched');
+console.log('heard: ' + pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);

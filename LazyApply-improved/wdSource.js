@@ -463,8 +463,11 @@
   // Workday's error under a date ("From is required", "Invalid Date: /2023").
   const dateFlagged = (wrap) => {
     const f = wrap && (wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement);
-    return !!f && /is required and must have a value|invalid date/i.test(f.textContent || "");
+    return !!f && /is required and must have a value|invalid date|must (end|be) after (the )?start date|must (start|be) before (the )?end date/i.test(f.textContent || "");
   };
+  // "To: Must end after start date": the pair is wrong as a whole, so both
+  // dates are typed again from the profile, whichever one Workday flags.
+  const orderFlagged = (e) => [e.sd, e.ed].some((w) => { const f = w && (w.closest('[data-automation-id^="formField"]') || w.parentElement); return !!f && /must (end|be) after (the )?start date|must (start|be) before (the )?end date/i.test(f.textContent || ""); });
   async function workDates() {
     if (busy || Date.now() - lastTyping < 6000) return;
     const early = left("work", 3), late = left("workflag", 4);
@@ -489,8 +492,9 @@
       const cur = !p.end && p.start ? (document.querySelector('input[type="checkbox"][id^="' + e.pre + '--currentlyWorkHere"]') || Array.from(document.querySelectorAll('input[type="checkbox"][id^="' + e.pre + '--"]')).find((c) => /currently work/i.test((c.closest("[data-automation-id^='formField'], label, div") || c).textContent || ""))) : null;
       const tick = !!(cur && !cur.checked);
       // Shown as in the profile but flagged by Workday: typed again so it is taken.
-      const flagStart = !wrongStart && !!(p.start && s && dateFlagged(e.sd));
-      const flagEnd = !wrongEnd && !!(endShown && p.end && dateFlagged(e.ed));
+      const order = orderFlagged(e);
+      const flagStart = !wrongStart && !!(p.start && s && (dateFlagged(e.sd) || order));
+      const flagEnd = !wrongEnd && !!(endShown && p.end && (dateFlagged(e.ed) || order));
       const flagged = dateFlagged(e.sd) || (endShown && dateFlagged(e.ed));
       if ((wrongStart || wrongEnd || tick) && (early || flagged)) fixes.push({ e, p, wrongStart, wrongEnd, tick, cur, flagStart, flagEnd, flagged });
       else if ((flagStart || flagEnd) && late) fixes.push({ e, p, flagStart, flagEnd, flagged: true });
@@ -679,10 +683,21 @@
   }
   async function resumeFile() {
     if (busy || !left("cv", 2) || Date.now() - lastTyping < 2500) return;
-    const er = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"]')).find((x) => visible(x) && /upload a file|resume|\bcv\b/i.test(x.textContent || "") && /required/i.test(x.textContent || ""));
-    const f = er && er.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [role="group"]');
-    const inp = f && f.querySelector('input[type="file"]');
-    if (!inp || f.querySelector(HAS_FILE)) return;
+    // The error can be Workday's inline message or only the "Errors Found"
+    // banner at the top; the upload box is then found from the page itself.
+    const ERR = /(upload a file|resume|\bcv\b)[^.]{0,80}\brequired\b/i;
+    const er = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"], [data-automation-id*="rror" i]')).find((x) => visible(x) && ERR.test(x.textContent || ""));
+    if (!er && !ERR.test((document.body && document.body.innerText) || "")) return;
+    const boxOf = (i) => i.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [data-automation-id*="ttachments"], [role="group"]') || i.parentElement;
+    let f = er && er.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [role="group"]');
+    let inp = f && f.querySelector('input[type="file"]');
+    if (!inp) {
+      const all = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !(boxOf(i) || document).querySelector(HAS_FILE));
+      const words = (i) => { let t = "", n = i; for (let k = 0; k < 6 && n; k++, n = n.parentElement) t += " " + String(n.getAttribute && (n.getAttribute("aria-labelledby") || "")).split(/\s+/).map((id) => (id && document.getElementById(id) || {}).textContent || "").join(" "); const box = boxOf(i); return t + " " + ((box && box.textContent) || "").slice(0, 400); };
+      inp = all.find((i) => /resume|\bcv\b|upload a file/i.test(words(i)) && !OTHER_FILE.test(words(i).replace(/resume\/cv|colorado residents[^.]*\./gi, ""))) || (all.length === 1 ? all[0] : null);
+      f = inp && boxOf(inp);
+    }
+    if (!inp || !f || f.querySelector(HAS_FILE)) return;
     const part = f.closest('[role="group"][aria-labelledby]');
     const heads = part ? String(part.getAttribute("aria-labelledby")).split(/\s+/).map((id) => (document.getElementById(id) || {}).textContent || id).join(" ") : "";
     if (OTHER_FILE.test(heads + " " + ((f.querySelector("label, legend") || {}).textContent || ""))) return;
