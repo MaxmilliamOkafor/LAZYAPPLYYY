@@ -297,7 +297,84 @@
       chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.lazyStdAnswers) load(ch.lazyStdAnswers.newValue); });
     }
   } catch (e) {}
-  const SALARY_Q = /\b(salary|compensation|remuneration|pay|rate)\b.{0,40}\b(expect|requirement|range|desired|looking for)|\b(expected|desired|target)\b.{0,20}\b(salary|compensation|remuneration|pay|base)\b/;
+  const SALARY_Q = /\b(salary|compensation|remuneration|pay|rate|financial|earnings?|wage|package)\b.{0,40}\b(expect|requirement|range|desired|looking for|targeting)|\b(expected|desired|target|preferred)\b.{0,25}\b(salary|compensation|remuneration|pay|base|rate|wage|package)\b|\b(hourly|daily|day) rate\b|\brate per (hour|day)\b/;
+  // ---- Money: the currency and the unit a salary question asks for.
+  // ECB euro reference rates of 7 Dec 2026 (units of each currency per 1 EUR).
+  const RATES = { EUR: 1, USD: 1.0865, GBP: 0.8367, PLN: 4.43, CHF: 0.9259, SEK: 11.214, NOK: 10.744, DKK: 7.4734, CZK: 24.387, HUF: 369.35, RON: 5.3491, ISK: 137, CAD: 1.5447, AUD: 1.6482, NZD: 2.0119, SGD: 1.4051, INR: 100.751, JPY: 174.31, ILS: 3.582, TRY: 55.4345, ZAR: 18.9007, HKD: 8.5116 };
+  const CUR_NAMES = [
+    ["EUR", /(\beur\b|€|\beuros?\b)/i], ["GBP", /(\bgbp\b|£|\bpounds?( sterling)?\b|\bsterling\b)/i], ["PLN", /(\bpln\b|\bzł|\bzl\b|\bzlot[yi]|\bzłot[yi])/i],
+    ["USD", /(\busd\b|us\$|\bus dollars?\b|\$)/i], ["CHF", /(\bchf\b|\bswiss francs?\b)/i], ["SEK", /\bsek\b|\bswedish kron/i], ["NOK", /\bnok\b|\bnorwegian kron/i],
+    ["DKK", /\bdkk\b|\bdanish kron/i], ["CZK", /\bczk\b|\bkč\b|\bczech kor/i], ["HUF", /\bhuf\b|\bforint/i], ["RON", /\bron\b|\blei\b|\bleu\b/i], ["CAD", /\bcad\b|\bcanadian dollars?\b|(?<![a-z])ca?\$/i],
+    ["AUD", /\baud\b|\baustralian dollars?\b|(?<![a-z])a\$/i], ["ISK", /\bisk\b/i], ["NZD", /\bnzd\b/i], ["SGD", /\bsgd\b/i], ["INR", /\binr\b|₹/i], ["JPY", /\bjpy\b|¥/i], ["ILS", /\bils\b|₪/i], ["TRY", /\btry\b|₺/i], ["ZAR", /\bzar\b/i], ["HKD", /\bhkd\b/i],
+  ];
+  // The currency a text names, else "". Read on the raw text (symbols count).
+  function currencyIn(text) {
+    const raw = String(text || "");
+    const hits = CUR_NAMES.filter(([, re]) => re.test(raw)).map(([c]) => c);
+    // "$" inside "CA$" / "A$" / "US$" is that currency, not USD.
+    const own = hits.filter((c) => c !== "USD" || !/(c|a|nz|s|hk)\$/i.test(raw) || /\busd\b|us\$/i.test(raw));
+    if (own.length <= 1) return own[0] || "";
+    return own.find((c) => c !== "EUR") || own[0]; // "in PLN (not EUR)": the one that is not the default
+  }
+  // The unit a question asks for: "hour" / "day" / "month" / "year" / "".
+  function unitIn(t) {
+    const hour = /\b(hourly|per hour|an hour|hour rate|rate per hour|per hr|\/ ?h(ou)?r)\b/.test(t);
+    const day = /\b(daily|per day|a day|day rate|rate per day|daily rate)\b/.test(t);
+    const month = /\b(monthly|per month|a month|month|miesi\w*|mensuel\w*|monatlich\w*|mensual\w*)\b/.test(t);
+    const year = /\b(annual\w*|yearly|per year|a year|per annum|p a|year|annum|jaehrlich|anual)\b/.test(t);
+    if ([hour, day, month, year].filter(Boolean).length !== 1) return "";
+    return hour ? "hour" : day ? "day" : month ? "month" : "year";
+  }
+  // "Please specify if the salary expectation is provided hourly or monthly":
+  // asks for the unit, not for an amount.
+  const UNIT_Q = /\b(hourly|monthly|annual\w*|yearly|daily|per (hour|month|year|annum|day))\s*(or|\/)\s*(hourly|monthly|annual\w*|yearly|daily|per (hour|month|year|annum|day))\b/;
+  const unitsOffered = (t) => ({ year: /\b(annual\w*|yearly|per year|per annum)\b/.test(t), month: /\b(monthly|per month)\b/.test(t), hour: /\b(hourly|per hour)\b/.test(t), day: /\b(daily|per day)\b/.test(t) });
+  // "Currency of the salary expectations" / "Which currency?": the currency only.
+  const CURRENCY_Q = /^(please )?(specify |indicate |state |select |choose )?(the |your )?(preferred |salary |payment )?currency\b|\bcurrency (of|for) (the |your )?(salary|expect\w*|compensation|pay|remuneration|rate)\b|\b(which|what) currency\b/;
+  const UNIT_WORD = { year: "Annual", month: "Monthly", hour: "Hourly", day: "Daily" };
+  // The user's own figure: { amount (per year unless it says otherwise), code, unit }.
+  function ownMoney(profile) {
+    const own = STD.salary || ownSalary(profile);
+    const m = /\d[\d,. ]*\s*k?\b/i.exec(own || "");
+    if (!m) return null;
+    let n = Number(m[0].replace(/k/i, "").replace(/[,. ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, ""));
+    if (/k\s*$/i.test(m[0].trim())) n *= 1000;
+    if (!n) return null;
+    const unit = unitIn(norm(own)) || (n < 300 ? "hour" : n < 12000 ? "month" : "year");
+    return { amount: n, code: currencyIn(own), unit, text: own };
+  }
+  // Working time used to turn a yearly figure into another unit: 220 days of 8 hours.
+  const PER_YEAR = { year: 1, month: 12, day: 220, hour: 1760 };
+  const ROUND = { year: 1000, month: 100, day: 10, hour: 1 };
+  /** The user's salary for a question, in the unit and currency it asks for (else theirs). */
+  function moneyAnswer(t, rawQuestion, profile, ctx) {
+    const me = ownMoney(profile);
+    if (!me) return STD.salary || ownSalary(profile) || "";
+    ctx = ctx || {};
+    const unit = unitIn(t) || ctx.unit || me.unit;
+    const asked = currencyIn(rawQuestion) || "";
+    const code = asked || me.code;
+    let n = me.amount * PER_YEAR[me.unit] / PER_YEAR[unit];
+    if (asked && me.code && asked !== me.code) {
+      if (!RATES[asked] || !RATES[me.code]) return "";
+      n = n / RATES[me.code] * RATES[asked];
+    }
+    const r = ROUND[unit] * (asked === "HUF" || asked === "JPY" || asked === "ISK" || asked === "INR" ? (unit === "hour" ? 100 : 10) : 1);
+    n = Math.max(r, Math.round(n / r) * r);
+    if (unit === me.unit && (!asked || asked === me.code)) return me.text; // the user's own words
+    return (n + " " + (code || "")).trim();
+  }
+  /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount. */
+  function moneyContext(questions) {
+    const ctx = { unit: "", currency: "" };
+    for (const q of questions || []) {
+      const raw = String((q && (q.question || q.label)) || "");
+      const t = norm(raw);
+      if (UNIT_Q.test(t) && !ctx.unit) { const u = unitsOffered(t); ctx.unit = u.year ? "year" : u.month ? "month" : u.day ? "day" : u.hour ? "hour" : ""; }
+      else if (SALARY_Q.test(t) && !CURRENCY_Q.test(t) && !ctx.currency) ctx.currency = currencyIn(raw);
+    }
+    return ctx;
+  }
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
   const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|available to start|availability to start|date of joining|joining date|available start)\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
@@ -415,6 +492,7 @@
   const ASSESS_Q = /\b(assessments?|aptitude test|skills? test|technical (test|exercise|assessment|challenge)|coding (test|challenge|exercise)|psychometric|take[a-z ]{0,20}\btests?\b)\b/;
   const BACKGROUND_Q = /\bbackground (check|checks|screening|investigation|verification)\b|\b(criminal|credit) (record|history)? ?checks?\b|\bpre ?employment (screening|checks?)\b|\bvetting\b/;
   const DRUG_Q = /\b(drug|alcohol|substance) (test|testing|screen|screening)\b/;
+  const COND_EMP_Q = /\bif (you are|you re|you have been|you were|currently)\b.{0,12}\b(an? )?(current|former|existing|previous|past)? ?(employee|staff( member)?|worker|associate)\b(?!.{0,20}\breferr)/;
   const CUR_EMPLOYER_Q = /^(name of )?(your )?(current|present|most recent|latest) (employer|company|organi[sz]ation|workplace)( (or )?(organi[sz]ation|company|employer))?( name)?$/;
   function dateText(v) {
     const d = new Date(v);
@@ -446,18 +524,26 @@
   function ownNotice(profile) { return String(misc(profile).noticePeriod || "").trim(); }
   const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
   /** A free-text answer the user set themselves (or the profile's current employer), else "". */
-  function textAnswer(question, profile) {
+  function textAnswer(question, profile, ctx) {
     const t = norm(question).replace(/\s*\*$/, "");
     if (!t) return "";
-    if (SALARY_Q.test(t)) {
-      const own = STD.salary || ownSalary(profile);
-      // Asked by the month: the yearly figure divided by 12.
-      if (/\b(monthly|per month|a month)\b/.test(t) && !/\b(annual|annually|yearly|per year)\b/.test(t) && !/month/i.test(own)) {
-        const n = Number((/\d[\d,. ]*/.exec(own) || [""])[0].replace(/[,. ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, ""));
-        return n >= 12000 ? (Math.round(n / 12) + " " + own.replace(/[\d,. ]+/, " ").trim()).trim() : "";
-      }
-      // By the hour or the day: not worked out from a yearly salary.
-      return /\b(hourly|per hour|daily|per day|day rate|hour rate)\b/.test(t) && !/hour|day/i.test(own) ? "" : own;
+    ctx = ctx || {};
+    // The unit of the salary ("hourly or monthly?"): the one the form's amounts use.
+    if (UNIT_Q.test(t) && /\b(salary|expect\w*|rate|pay|paid|compensation|remuneration|amount|figure|given|provided)\b/.test(t)) {
+      const u = unitsOffered(t);
+      const want = ctx.unit && u[ctx.unit] ? ctx.unit : u.year ? "year" : u.month ? "month" : u.day ? "day" : "hour";
+      return UNIT_WORD[want];
+    }
+    // The currency of the salary: the one the form's amounts are given in.
+    if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || (me && me.code) || ""; }
+    if (SALARY_Q.test(t) && !/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t)) return moneyAnswer(t, question, profile, ctx);
+    // "If you are a current employee, state which company / subsidiary": only
+    // for someone who works at the hiring company, which the user does not.
+    if (COND_EMP_Q.test(t)) {
+      const cur = workHistory(profile).find((w) => w.current);
+      let page = "";
+      try { page = norm(location.href + " " + document.title); } catch (e) {}
+      return cur && cur.name && (" " + page + " ").includes(" " + cur.name + " ") ? "" : "N/A";
     }
     if (HEARD_Q.test(t)) return STD.heardAbout || "Job board";
     // "Where in the UK are you based?": the user's own city and country.
@@ -932,6 +1018,21 @@
     return null;
   }
 
+  // The visible label of a form field (label[for], aria-labelledby, the label of its field box), or "".
+  function labelOf(el) {
+    try {
+      if (!el || !el.ownerDocument) return "";
+      const doc = el.ownerDocument;
+      const clean = (x) => String(x || "").replace(/\s+/g, " ").replace(/\s*\*\s*$/, "").trim();
+      if (el.id) { const l = doc.querySelector('label[for="' + (self.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + '"]'); if (l && clean(l.textContent)) return clean(l.textContent); }
+      const by = el.getAttribute && el.getAttribute("aria-labelledby");
+      if (by) { const t = by.split(/\s+/).map((i) => doc.getElementById(i)).filter(Boolean).map((n) => n.textContent).join(" "); if (clean(t)) return clean(t); }
+      const box = el.closest && el.closest('[class*="field-entry" i], [class*="fieldEntry" i], [class*="form-field" i], [class*="question" i], fieldset');
+      const l = box && box.querySelector('label, legend, [class*="label" i]');
+      return l ? clean(l.textContent) : "";
+    } catch (e) { return ""; }
+  }
+
   function jobPlaceOnPage() {
     try {
       const el = document.querySelector('.job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
@@ -977,6 +1078,7 @@
   function fix(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
+    const money = moneyContext(questions.map((q) => ({ question: (q && (q.question || q.label)) || "", label: labelOf(q && q.element) })));
     const dbg = (q, before, why) => {
       try {
         if (self.__lazyDbg && before !== q.answer) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(before == null ? null : String(before).slice(0, 80)) + " → " + JSON.stringify(q.answer == null ? null : String(q.answer).slice(0, 80)) + " (" + why + ")", { options: (q.options || []).slice(0, 15) });
@@ -1014,10 +1116,18 @@
             continue;
           }
           // Free text: the user's own salary / notice / start date, the current employer.
-          const own = textAnswer(q.question || q.label, profile);
+          let own = textAnswer(q.question || q.label, profile, money);
+          // Ashby and others put the help text where the question goes ("This
+          // additional information helps us..."): the field's own label says
+          // what it asks ("Please confirm your salary expectations").
+          const lab = labelOf(q.element);
+          if (lab && norm(lab) !== norm(q.question || q.label)) {
+            const nl = norm(lab);
+            if (!own && (SALARY_Q.test(nl) || UNIT_Q.test(nl) || CURRENCY_Q.test(nl))) { own = textAnswer(lab, profile, money); if (own) q.question = lab; }
+          }
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
-          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
+          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026)" : "")); } catch (e) {} }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
@@ -1069,6 +1179,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { moneyAnswer, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);

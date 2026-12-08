@@ -179,7 +179,14 @@
       github: norm(mi.githubUrl),
       website: norm(mi.portfolioUrl || mi.otherUrl),
       // No headline in the profile: the most recent job title from it.
-      headline: norm(pi.title || pi.headline || ((Array.isArray(rd.workExperience) && rd.workExperience.find((w) => w && w.jobTitle)) || {}).jobTitle || ""),
+      headline: norm(pi.title || pi.headline || (() => {
+        // No headline in the profile: the current (else latest) job, "Title at Company".
+        const list = Array.isArray(rd.workExperience) ? rd.workExperience.filter((w) => w && w.jobTitle) : [];
+        const w = list.find((x) => x.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(x.endDate || "").trim())) || list[0];
+        if (!w) return "";
+        const c = w.company && typeof w.company === "object" ? w.company.name || w.company.title : w.company;
+        return w.jobTitle + (c && w.currentlyWorkHere ? " at " + c : "");
+      })()),
       summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || (typeof rd.additionalContext === "string" ? rd.additionalContext : "") || ""),
     };
   }
