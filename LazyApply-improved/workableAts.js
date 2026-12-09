@@ -187,7 +187,9 @@
         const c = w.company && typeof w.company === "object" ? w.company.name || w.company.title : w.company;
         return w.jobTitle + (c && w.currentlyWorkHere ? " at " + c : "");
       })()),
-      summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || (typeof rd.additionalContext === "string" ? rd.additionalContext : "") || ""),
+      // Additional Context is notes for the AI ("Career goals: … Employment
+      // history: no gaps"), not text for a recruiter: it never goes in Summary.
+      summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || ""),
     };
   }
 
@@ -313,6 +315,10 @@
         continue;
       }
       if (key === "cover" && !required(el)) continue; // optional cover letter: left empty
+      // Optional Summary with no summary in the profile: left empty. The AI
+      // filled it with the private Additional Context notes on a live
+      // TetraScience form (9 Dec 2026).
+      if (key === "summary" && !required(el)) continue;
       if (el.getAttribute("role") === "combobox" && el.tagName === "INPUT") {
         qs.push({ id: id++, type: "select", combo: true, question: labelText(el), options: [], els: [el], required: required(el) });
         continue;
@@ -372,6 +378,33 @@
     try {
       if (self.__lazyAnswers) self.__lazyAnswers.fix(ask, { resume_data: p.resume_data });
     } catch (e) {}
+    // Additional Context is private notes for the AI. A text answer that
+    // copies it word for word is dropped (left for the profile or for Max).
+    const notes = privateNotes(p);
+    for (const q of ask)
+      if (typeof q.answer === "string" && copiesNotes(q.answer, notes)) {
+        log("warn", "AI answer for \"" + clean(q.question).slice(0, 60) + "\" copied the private Additional Context; left empty");
+        q.answer = null;
+      }
+  }
+
+  function privateNotes(p) {
+    const ac = p && p.resume_data && p.resume_data.additionalContext;
+    if (!ac) return "";
+    if (typeof ac === "string") return ac;
+    try { return Object.values(ac).filter((v) => typeof v === "string").join(" \n "); } catch (e) { return ""; }
+  }
+  // True when the answer shares a run of 8+ words with the notes, or carries
+  // their labels ("Career goals:", "Employment history:").
+  function copiesNotes(answer, notes) {
+    const a = clean(answer).toLowerCase();
+    if (!a) return false;
+    if (/\b(career goals|employment history|additional context)\s*:/.test(a)) return true;
+    const n = clean(notes).toLowerCase();
+    if (!n) return false;
+    const w = a.split(/\s+/);
+    for (let i = 0; i + 8 <= w.length; i++) if (n.includes(w.slice(i, i + 8).join(" "))) return true;
+    return false;
   }
 
   const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
@@ -386,10 +419,16 @@
     return -1;
   }
 
+  const PROFILE_WINS = /^(first|last|email|address|city|country|zip)$/;
   async function fillOne(q, b) {
     const el = q.els[0];
     if (q.type === "basic") {
       const v = b[q.key];
+      // Name, e-mail and location come from the profile even when the box
+      // already holds something: Workable fills Address from the visitor's
+      // IP ("Roubaix, France" on a live TetraScience form, 9 Dec) and its
+      // CV reader can guess wrong. Other boxes keep what is there.
+      if (v && PROFILE_WINS.test(q.key) && norm(el.value) !== norm(v)) { setValue(el, v); return true; }
       if (!v || norm(el.value)) return !!norm(el.value);
       setValue(el, v);
       return true;

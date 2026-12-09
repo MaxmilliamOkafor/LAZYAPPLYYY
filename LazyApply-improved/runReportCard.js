@@ -108,10 +108,16 @@
   // "Failed (108)" with 3 real failures, 3 time-outs and 102 skipped).
   function relabel(card, rep) {
     const notApplied = (rep.total || 0) - ((rep.counts && rep.counts.applied) || 0);
-    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      const m = /^\s*Failed\s*\((\d+)\)\s*$/.exec(n.nodeValue);
-      if (m && Number(m[1]) === notApplied && Number(m[1]) !== ((rep.counts && rep.counts.failed) || 0)) n.nodeValue = n.nodeValue.replace(/Failed/, "Not applied");
+    const failed = (rep.counts && rep.counts.failed) || 0;
+    // React writes "Failed ({n})" as three text nodes ("Failed (", "1", ")"):
+    // match on the element's whole text, change only the node holding the
+    // word so React keeps its own nodes.
+    for (const el of card.querySelectorAll("p, span, div, li, label")) {
+      if (el.childElementCount) continue;
+      const m = /^\s*Failed\s*\((\d+)\)\s*$/.exec(el.textContent || "");
+      if (!m || Number(m[1]) !== notApplied || Number(m[1]) === failed) continue;
+      const n = [...el.childNodes].find((x) => x.nodeType === 3 && /Failed/.test(x.nodeValue));
+      if (n) n.nodeValue = n.nodeValue.replace(/Failed/, "Not applied");
     }
   }
 
