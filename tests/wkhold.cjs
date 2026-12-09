@@ -39,7 +39,7 @@ function stub(store) {
 const baseStore = (url, o) => { o = o || {}; const st = {
   automationTabId: 7, token: 't', resumeMeta: { resumeId: 'r1' }, applicationSessionId: 's1',
   applicationState: { isAutomationActive: true, currentIndex: 0, links: [Object.assign({ url, title: 'Data Engineer', companyName: 'Acme' }, o.link || {}), { url: o.nextUrl || 'https://boards.greenhouse.io/x/jobs/1' }] } };
-  if (o.hold) st.lazyWorkableHold = o.hold; if (o.par) st.__par = true; return st; };
+  if (o.hold) st.lazyWorkableHoldBoard = o.hold; if (o.par) st.__par = true; return st; };
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 (async () => {
@@ -73,15 +73,15 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
   ]);
   const links = (r) => r.S.applicationState.links;
   const mine = (r, n) => links(r).find((l) => /ABC/.test(l.url));
-  ok(mine(A).status === 'completed' && A.clicks === 2 && !A.S.lazyWorkableHold, 'A refused then ok -> applied, no pause');
+  ok(mine(A).status === 'completed' && A.clicks === 2 && !A.S.lazyWorkableHoldBoard, 'A refused then ok -> applied, no pause');
   ok(C.clicks === 2 && links(C)[1] === mine(C) && mine(C).status === 'pending' && links(C)[0].url.includes('greenhouse'), 'C refused twice -> not failed, moved behind the next job: ' + JSON.stringify(links(C)));
-  ok(C.S.lazyWorkableHold && C.S.lazyWorkableHold.until > now + 14 * M && C.S.lazyWorkableHold.until < now + 16 * M, 'C pause is 15 min');
+  ok(C.S.lazyWorkableHoldBoard && C.S.lazyWorkableHoldBoard.until > now + 14 * M && C.S.lazyWorkableHoldBoard.until < now + 16 * M, 'C pause is 15 min');
   ok(!(C.S.applicationState.failedLinks || []).length && !(C.S.applicationState.skippedLinks || []).length, 'C not counted failed or skipped');
   ok(D.clicks === 2 && mine(D).status === 'completed', 'D silent then ok -> applied');
   ok(E.clicks === 0 && mine(E).status === 'pending' && links(E)[1] === mine(E) && E.msgs.includes('OPEN_NEXT_LINK'), 'E paused -> untried, moved to the end, next job opened');
   ok(F.clicks === 0 && mine(F).status === 'held', 'F multi-tab -> marked held for the list: ' + mine(F).status);
   ok(G.clicks === 1 && mine(G).status === 'completed' && G.loads === 2, 'G only Workable left -> waits for the pause, then applies: ' + mine(G).status + ' clicks ' + G.clicks + ' loads ' + G.loads);
-  ok(H.S.lazyWorkableHold && H.S.lazyWorkableHold.n === 1 && H.S.lazyWorkableHold.until > now + 29 * M, 'H refused again within an hour -> 30 min pause');
+  ok(H.S.lazyWorkableHoldBoard && H.S.lazyWorkableHoldBoard.n === 1 && H.S.lazyWorkableHoldBoard.until > now + 29 * M, 'H refused again within an hour -> 30 min pause');
   ok(I.clicks === 0 && mine(I).status === 'skipped' && /put back 4 times/.test(mine(I).error), 'I held 5th time -> skipped');
   await b.close();
   console.log('wkhold: ' + pass + ' passed, ' + fail + ' failed');

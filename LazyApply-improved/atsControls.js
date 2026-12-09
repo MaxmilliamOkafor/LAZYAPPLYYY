@@ -824,6 +824,11 @@
     }
     if (empty.length) return "Submit did not go through: required questions still empty: " + empty.slice(0, 4).join(" | ");
     if (errs.length) return "Submit did not go through: " + errs.slice(0, 3).join(" | ").slice(0, 180);
+    // A captcha challenge opened by Submit (Lever and others use hCaptcha):
+    // it is never solved by the automation, so the application was not sent.
+    const challenge = Array.from(doc.querySelectorAll('iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i], iframe[src*="challenges.cloudflare.com"]'))
+      .some((f) => { const r = f.getBoundingClientRect(), cs = getComputedStyle(f); return vis(f) && r.height > 70 && r.bottom > 0 && r.top > -1000 && cs.visibility !== "hidden" && Number(cs.opacity) > 0.1 && !/checkbox|anchor/i.test(f.getAttribute("src") || ""); });
+    if (challenge) return "Submit did not go through: the site showed a captcha challenge after Submit (not solved by the automation)";
     return "No confirmation after Submit (no error shown on the page; the application may or may not have been sent)";
   }
   // The site's own "application received" page or message, with no form left.

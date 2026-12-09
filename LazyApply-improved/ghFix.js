@@ -329,7 +329,12 @@
       const q = (lg && lg.textContent.trim()) || "";
       const on = radios.find((r) => r.checked), txt = (r) => ((r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label") || { textContent: r.value }).textContent.trim();
       if (on) { if (wrongSponsor(q, txt(on), radios.map(txt))) out.push({ kind: "radio", radios, q }); continue; }
-      if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || /\*\s*$/.test(q))) out.push({ kind: "radio", radios, q });
+      // Ashby marks a required question by its label's class, not "*".
+      const reqLabel = !!(lg && (/required/i.test(lg.className || "") || lg.querySelector('[class*="required" i]')));
+      // A lone "I agree" / "I acknowledge" choice under a notice: the notice is accepted.
+      const lone = radios.length === 1 && /^(yes,? )?(i )?(agree|acknowledge|accept|understand|confirm)\b/i.test(txt(radios[0])) && !NO_CONSENT.test(norm(q));
+      if (lone && q) { out.push({ kind: "agree", el: radios[0], q }); continue; }
+      if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || /\*\s*$/.test(q) || reqLabel)) out.push({ kind: "radio", radios, q });
     }
     // Ashby's Yes / No buttons with neither chosen.
     for (const wrap of document.querySelectorAll('[class*="_yesno"], [class*="yesno" i]')) {
@@ -369,6 +374,11 @@
       return it.el.checked;
     }
     if (it.kind === "date") return pickDate(it.el, q);
+    if (it.kind === "agree") {
+      it.el.click();
+      if (it.el.checked) log("info", 'accepted the notice "' + q.slice(0, 80) + '"');
+      return it.el.checked;
+    }
     if (it.kind === "radio" || it.kind === "buttons") {
       if (!A) return false;
       const items = it.kind === "radio"

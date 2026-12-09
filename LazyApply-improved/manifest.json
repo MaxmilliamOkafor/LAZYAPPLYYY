@@ -115,7 +115,12 @@
         "https://*.rippling.com/*",
         "https://*.smartrecruiters.com/*",
         "https://jobs.workable.com/*",
-        "https://apply.workable.com/*"
+        "https://apply.workable.com/*",
+        "https://jobs.eu.lever.co/*/*/*",
+        "https://jobs.eu.lever.co/*/*",
+        "https://job-boards.eu.greenhouse.io/*/jobs/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*"
       ],
       "js": [
         "panelKeeper.js"
@@ -289,7 +294,12 @@
         "https://*.hrmdirect.com/*",
         "https://careers.hostaway.com/*",
         "https://jobs.synera.ai/*",
-        "https://careers.aqemia.com/*"
+        "https://careers.aqemia.com/*",
+        "https://jobs.eu.lever.co/*/*/*",
+        "https://jobs.eu.lever.co/*/*",
+        "https://job-boards.eu.greenhouse.io/*/jobs/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*"
       ],
       "js": [
         "debugCore.js",
@@ -441,7 +451,12 @@
         "https://*.monster.com.vn/*",
         "https://*.seek.com.au/*",
         "https://*.seek.co.nz/*",
-        "https://www.dice.com/*"
+        "https://www.dice.com/*",
+        "https://jobs.eu.lever.co/*/*/*",
+        "https://jobs.eu.lever.co/*/*",
+        "https://job-boards.eu.greenhouse.io/*/jobs/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*"
       ],
       "js": [
         "awakeTimers.js",
@@ -519,7 +534,12 @@
         "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/autofillWithResume",
         "https://*.myworkdayjobs.com/en-US/*/job/*/*/apply/applyManually",
         "https://*.myworkdayjobs.com/en-US/*/login*",
-        "https://wellfound.com/jobs/*"
+        "https://wellfound.com/jobs/*",
+        "https://jobs.eu.lever.co/*/*/*",
+        "https://jobs.eu.lever.co/*/*",
+        "https://job-boards.eu.greenhouse.io/*/jobs/*",
+        "https://job-boards.eu.greenhouse.io/*",
+        "https://boards.eu.greenhouse.io/*"
       ],
       "js": [
         "awakeTimers.js",
@@ -1026,7 +1046,8 @@
     "https://*.bamboohr.com/*",
     "https://careers.hostaway.com/*",
     "https://jobs.synera.ai/*",
-    "https://careers.aqemia.com/*"
+    "https://careers.aqemia.com/*",
+    "https://boards.eu.greenhouse.io/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

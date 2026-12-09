@@ -551,7 +551,10 @@
   // Workable's own refusal after Submit. It comes after many applications in
   // a short time and then answers every job the same way for a while.
   const REFUSED_RE = /something went wrong\.?\s*we are working on (this|it)|please try again later/i;
-  const HOLD_KEY = "lazyWorkableHold";
+  // The job board (jobs.workable.com) and the companies' own pages
+  // (apply.workable.com) refuse separately: a refusal on the board pauses
+  // only board jobs.
+  const HOLD_KEY = /^jobs\./i.test(location.hostname) ? "lazyWorkableHoldBoard" : "lazyWorkableHold";
   // The pause starts at 15 min and grows (30, then 45) only when Workable
   // refuses again within an hour of the last pause ending.
   const HOLD_STEPS = [15, 30, 45].map((m) => m * 60 * 1000);
@@ -756,6 +759,23 @@
       const onceKey = "lazyWorkable:" + a.currentIndex + ":" + link.url;
       if (sessionStorage.getItem(onceKey)) return;
       sessionStorage.setItem(onceKey, "1");
+
+      // A job-board link goes to the company's own Workable form when it
+      // has one: the board refuses most applications with "please try again
+      // later" (8 Dec run: 0 of 77), the company page takes them.
+      const boardId = /^jobs\.workable\.com$/i.test(location.hostname) ? (/\/view\/([A-Za-z0-9]{8,40})/.exec(location.pathname) || [])[1] : "";
+      if (boardId && !link.wkResolved) {
+        await say("Applying Now...", "Finding the company's own Workable form");
+        const r = await send({ type: "LAZY_WORKABLE_RESOLVE", id: boardId });
+        link.wkResolved = (r && r.url) || "none";
+        await saveState(a);
+        if (r && r.url) {
+          log("info", "Job board link: applying on the company's own Workable form " + r.url, { from: location.href, to: r.url });
+          location.replace(r.url);
+          return;
+        }
+        log("info", "No company Workable form for this job (" + ((r && r.why) || "no answer") + "); applying on the job board");
+      }
 
       const held = await holdUntil();
       if (held) return deferHeld(held, "Workable kept refusing applications (its own \"please try again later\").");

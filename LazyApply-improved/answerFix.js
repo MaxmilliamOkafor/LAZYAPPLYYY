@@ -489,7 +489,7 @@
     return ctx;
   }
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
-  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|available to start|availability to start|date of joining|joining date|available start)\b/;
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start)\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
   // never the availability answer.
   const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
@@ -598,6 +598,7 @@
     return best && bd <= Math.max(2, Math.floor(w.length * 0.34)) ? best : "";
   }
   // Questions answered from the extra standard answers.
+  const PERMIT_HELD_Q = /\b(what|which) (type of |kind of )?(work |residence |residency )?(permit|visa|work authori[sz]ation)s?( (or |and )?(work |residence )?(permit|visa)s?)?( type)? (do|did) you (currently )?(hold|have)\b|\b(current|present) (visa|permit|immigration|residency|residence) (status|type)\b|^(visa|permit|immigration) status$/;
   const HEARD_Q = /\bhow (did|do) you (first )?(hear|find|learn|come across)\b|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
   const DOB_Q = /\bdate of birth\b|\bbirth ?date\b|\bbirthday\b|^dob$|\bdob\b/;
   const BIRTH_COUNTRY_Q = /\b(country|place) of birth\b|\bbirth ?(country|place)\b|\bborn in\b.{0,20}\bcountry\b/;
@@ -687,6 +688,16 @@
       return cur && cur.name && (" " + page + " ").includes(" " + cur.name + " ") ? "" : "N/A";
     }
     if (HEARD_Q.test(t)) return STD.heardAbout || "Job board";
+    // "What permit / visa do you currently hold?": none is needed where the
+    // profile says the user may work; nothing when the profile does not say.
+    if (PERMIT_HELD_Q.test(t)) {
+      const r = rights(profile);
+      if (!r.known) return "";
+      const title = (c) => (c === "united kingdom" || c === "united states" ? "the " : "") + c.replace(/\b\w/g, (x) => x.toUpperCase());
+      const list = [...r.countries].filter((c) => c && !EU_WORDS.test(c)).map(title);
+      if (r.euWide) list.push("the EU/EEA");
+      return list.length ? "None needed: I have the right to work in " + (list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list[0]) + " without a visa or permit." : "";
+    }
     // "Where in the UK are you based?": the user's own city and country.
     if (/\bwhere\b.{0,40}\b(are you|do you)\b.{0,12}\b(based|located|live|living|reside|residing)\b/.test(t)) {
       const me = personal(profile);
@@ -1262,8 +1273,13 @@
       } catch (e) {}
       const before = q && q.answer;
       let why = "AI answer kept";
+      let tmpOpts = false;
       try {
         if (q && !Array.isArray(q.options) && Array.isArray(q.optionsText)) q.options = q.optionsText;
+        // Radio and checkbox groups keep their choices in mainElement[1] (the
+        // list the AI is sent), not in options: read them there, so "how soon
+        // can you start?" gets "Within 1 month" and not a sentence no choice matches.
+        if (q && (q.type === "radio" || q.type === "checkbox") && (!Array.isArray(q.options) || !q.options.length) && Array.isArray(q.mainElement) && Array.isArray(q.mainElement[1]) && q.mainElement[1].length > 1 && q.mainElement[1].every((o) => typeof o === "string")) { q.options = q.mainElement[1].slice(); tmpOpts = true; }
         if (q && (!Array.isArray(q.options) || !q.options.length) && q.type !== "resumeFileInput") {
           const soc = socialAnswer(q, profile);
           if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
@@ -1306,7 +1322,7 @@
         const nq = norm(q.question);
         // A status the profile does not give is not left to the AI's guess.
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
-        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -1328,6 +1344,7 @@
       } catch (e) {
       } finally {
         if (q && Array.isArray(q.options) && q.options.length) dbg(q, before, why);
+        if (tmpOpts) try { delete q.options; } catch (e) {}
       }
     }
     return questions;

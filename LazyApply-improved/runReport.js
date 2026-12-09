@@ -13,6 +13,15 @@
  */
 (function (g) {
   "use strict";
+  // A reason line for the summary: whole sentences, never cut mid-word
+  // (the 8 Dec report showed "It usually does this after many a").
+  function shortReason(r) {
+    const t = String(r || "").replace(/\s*\(.*\)\.?$/, "").trim();
+    if (t.length <= 140) return t;
+    const m = /^(.{30,140}?[.!?])(\s|$)/.exec(t);
+    if (m) return m[1];
+    return t.slice(0, 137).replace(/\s+\S*$/, "") + "…";
+  }
   if (g.LazyRunReport) return;
 
   const OUTCOMES = {
@@ -69,7 +78,7 @@
       counts[c.outcome]++;
       if (c.reason) {
         const r = (reasons[c.outcome] = reasons[c.outcome] || {});
-        const key = c.reason.replace(/\s*\(.*\)\.?$/, "").slice(0, 120);
+        const key = shortReason(c.reason);
         r[key] = (r[key] || 0) + 1;
       }
       rows.push({ title: str(link.title, 120), company: str(link.companyName || link.company, 80), url: str(link.url, 400), board: str(link.jobBoard || link.platform, 30), ats: g.__lazyDbgCore ? g.__lazyDbgCore.atsOf(link.jobBoard || link.platform, link.url) : str(link.jobBoard || "", 30), outcome: c.outcome, reason: c.reason });

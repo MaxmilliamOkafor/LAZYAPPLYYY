@@ -77,6 +77,12 @@ try {
 } catch (error) {
   console.error("Awake timers failed to load", error);
 }
+// Workable board links -> the company's own Workable form (see workableResolve.js).
+try {
+  importScripts("workableResolve.js");
+} catch (error) {
+  console.error("Workable resolver failed to load", error);
+}
 try {
   importScripts("parallelApply.js");
 } catch (error) {
@@ -1009,6 +1015,10 @@ const allUrls = [
   "https://ats.rippling.com/*/jobs/*",
   "https://jobs.lever.co/*/*/*",
   "https://jobs.lever.co/*/*",
+  "https://jobs.eu.lever.co/*/*/*",
+  "https://jobs.eu.lever.co/*/*",
+  "https://job-boards.eu.greenhouse.io/*/jobs/*",
+  "https://job-boards.eu.greenhouse.io/*",
   "https://jobs.ashbyhq.com/*/*/*",
   "https://jobs.ashbyhq.com/*/*",
   "https://jobs.vivahr.com/*/*/*",
@@ -3038,10 +3048,10 @@ async function handleAutomationScanningInterrupted() {
 
 const JOB_BOARDS = {
   lever: {
-    urlPattern: "jobs.lever.co",
+    urlPatterns: ["jobs.lever.co", "jobs.eu.lever.co"],
   },
   greenhouse: {
-    urlPattern: "boards.greenhouse.io",
+    urlPatterns: ["boards.greenhouse.io", "boards.eu.greenhouse.io"],
   },
   icims: {
     urlPattern: "icims.com",

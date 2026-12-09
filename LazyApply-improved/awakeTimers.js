@@ -42,7 +42,8 @@
     }
     port.onMessage.addListener((m) => {
       const j = m && jobs.get(m.id);
-      if (j && !j.nativeId) fire(m.id, j);
+      // A late answer for a wait the backup timer already ran is ignored.
+      if (j && !j.nativeId && Date.now() >= j.due - 50) fire(m.id, j);
     });
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
@@ -61,6 +62,13 @@
     try {
       if (!p) throw new Error("no port");
       p.postMessage({ id, ms });
+      // Backup: if the background's answer never comes (9 Dec run: three
+      // Ashby jobs filled, then sat until the 5-minute timeout), the
+      // browser's own timer runs the wait. Slowed in a hidden tab, so it can
+      // be late, but the job never stops for good.
+      if (j.backupId) native.clearTimeout(j.backupId);
+      const due = j.due;
+      j.backupId = native.setTimeout(() => { if (jobs.get(id) === j && !j.nativeId && j.due === due) fire(id, j); }, ms + 2000);
     } catch (e) {
       // Extension reloaded or unreachable: fall back to the browser's timer.
       port = null;
@@ -74,6 +82,7 @@
   }
 
   function fire(id, j) {
+    if (j.backupId) { native.clearTimeout(j.backupId); j.backupId = 0; }
     if (j.every == null) jobs.delete(id);
     else {
       j.due = Date.now() + j.every;
@@ -108,6 +117,7 @@
       if (j) {
         jobs.delete(id);
         if (j.nativeId) native.clearTimeout(j.nativeId);
+        if (j.backupId) native.clearTimeout(j.backupId);
       }
       return;
     }
