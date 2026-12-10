@@ -393,11 +393,17 @@
     if (busy || !left("date", 3) || !A || !A.isStartQuestion) return;
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
       const lab = f.querySelector("label, legend");
-      if (!lab || !A.isStartQuestion(lab.textContent)) continue;
+      if (!lab) continue;
+      // Date of birth: the user's own saved date, never a guess.
+      const dob = !!(A.isDobQuestion && A.isDobQuestion(lab.textContent));
+      if (dob && !(A.dobDate && A.dobDate())) continue;
+      if (!dob && !A.isStartQuestion(lab.textContent)) continue;
+      if (dob && userFields.has(f)) continue;
       const m = f.querySelector('[data-automation-id="dateSectionMonth-input"]');
       const d = f.querySelector('[data-automation-id="dateSectionDay-input"]');
       const y = f.querySelector('[data-automation-id="dateSectionYear-input"]');
-      const when = A.startDate();
+      const when = dob ? A.dobDate() : A.startDate();
+      const why = dob ? " (your date of birth from Standard answers)" : " (one month from today)";
       const MM = String(when.getMonth() + 1).padStart(2, "0"), DD = String(when.getDate()).padStart(2, "0"), YYYY = String(when.getFullYear());
       const name = (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80);
       if (m || y) {
@@ -409,7 +415,7 @@
           const parts = [[m, MM], [d, DD], [y, YYYY]].filter((x) => x[0]);
           if (g.__lazyAts && g.__lazyAts.setDateParts) await g.__lazyAts.setDateParts(parts, true);
           else for (const [el, v] of parts) { await typeDigitsInto(el, v); if (String(el.value || "").replace(/^0+/, "") !== v.replace(/^0+/, "")) { pdv().set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); } el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); await sleep(100); }
-          log("info", '"' + name + '" set to ' + when.toDateString() + " (one month from today)");
+          log("info", '"' + name + '" set to ' + (dob ? "your date of birth" : when.toDateString()) + why);
         } catch (e) {} finally { busy = false; }
         continue;
       }
@@ -431,7 +437,7 @@
           box.dispatchEvent(new Event("change", { bubbles: true }));
         }
         box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-        log("info", '"' + name + '" set to ' + when.toDateString() + " (one month from today)");
+        log("info", '"' + name + '" set to ' + (dob ? "your date of birth" : when.toDateString()) + why);
       } catch (e) {} finally { busy = false; }
     }
   }

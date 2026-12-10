@@ -1244,6 +1244,19 @@
     return out;
   }
   const isStartQuestion = (q) => availQ(norm(q));
+  // Date of birth: only from the user's own Standard answers ("stdDob",
+  // kept in this browser), written day first (31/01/1990) or as 1990-01-31.
+  // Never guessed: with nothing saved the question is left for the user.
+  const isDobQuestion = (q) => { const t = norm(q); return DOB_Q.test(t) && !BIRTH_COUNTRY_Q.test(t); };
+  function dobDate(v) {
+    const s = String(v == null ? STD.dob : v).trim();
+    let m = /^(\d{1,2})[\/.\- ](\d{1,2})[\/.\- ](\d{4})$/.exec(s), d = null;
+    if (m) d = new Date(+m[3], +m[2] - 1, +m[1]);
+    else if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (!d || isNaN(d)) return null;
+    const ok = m && d.getDate() === +(m[3].length === 4 ? m[1] : m[3]) && d.getFullYear() > 1900 && d < new Date();
+    return ok ? d : null;
+  }
   // When the Standard answers (Credentials page) are empty, the profile's own
   // figures are used: expected salary + currency, notice period, citizenship.
   // Without them Workday's required "notice period" / "salary expectation" /
@@ -2012,6 +2025,16 @@
         if (q && (!Array.isArray(q.options) || !q.options.length) && q.type !== "resumeFileInput") {
           const soc = socialAnswer(q, profile);
           if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
+          if (q.type === "date" && isDobQuestion(q.question || q.label)) {
+            const b = dobDate();
+            if (b) {
+              const a = String(q.answer || "").trim(), p2 = (n) => String(n).padStart(2, "0");
+              const out = /^\d{4}-/.test(a) ? b.getFullYear() + "-" + p2(b.getMonth() + 1) + "-" + p2(b.getDate()) : p2(b.getMonth() + 1) + "/" + p2(b.getDate()) + "/" + b.getFullYear();
+              q.answer = out;
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your date of birth from Standard answers'); } catch (e) {}
+            }
+            continue;
+          }
           if (q.type === "date" && isStartQuestion(q.question || q.label)) {
             const w = startDate();
             const a = String(q.answer || "").trim();
@@ -2117,7 +2140,7 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf, careerYears };
+  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
 /*LAZY_ANSWER_FIX_END*/
