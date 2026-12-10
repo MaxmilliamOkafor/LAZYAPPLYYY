@@ -486,6 +486,19 @@
 
   async function setPaused(paused) {
     if (!run) return;
+    // Time spent paused does not count towards any tab's job timeout.
+    if (paused && !run.master.isPaused) run.master.pausedAt = Date.now();
+    if (!paused && run.master.pausedAt) {
+      const gap = Math.max(0, Date.now() - run.master.pausedAt);
+      delete run.master.pausedAt;
+      for (const id of workerIds()) {
+        const w = run.workers[id];
+        if (w && w.claimedAt) w.claimedAt += gap;
+        const key = wkey("jobTimeoutSet", id);
+        const jt = ((await store.get(key)) || {})[key];
+        if (jt && jt.time) await store.set({ [key]: { ...jt, time: jt.time + gap } });
+      }
+    }
     run.master.isPaused = paused;
     for (const id of workerIds()) {
       const key = wkey("applicationState", id);
@@ -756,6 +769,6 @@
     workerTabs: () => workerIds(),
     keysFor,
     siteKey,
-    _internal: { get run() { return run; }, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
+    _internal: { get run() { return run; }, setPaused, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
   };
 })();

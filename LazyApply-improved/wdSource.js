@@ -30,6 +30,9 @@
   const QUESTION = /how did you (hear|find|learn)|where did you (hear|find|see)|source of (this )?(application|referral)|how were you referred|^source$/i;
   const PREFER = [
     /career(s)? ?(site|web ?site|page|portal|section)|company (career|web ?site|site)|corporate (web ?site|site|career)|our (web ?site|career)|\bwebsite\b.*\bcompany\b|employer web ?site|careers$/,
+    // The employer's own site ("Northern Trust Web Site"): any web site that
+    // is not a job site.
+    /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?site\b/,
     /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?site\b|online/,
     /^other\b|^others\b/,
   ];
@@ -57,7 +60,13 @@
     return Array.from(requiredErrors()).some((n) => QUESTION.test(n));
   }
   function options() {
-    return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]')).filter(visible);
+    // A pick already made (the phone country code "Ireland (+353)") is a
+    // promptOption too, inside its selected pill: not an open list.
+    return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]'))
+      .filter((o) => visible(o) && !o.closest('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"]'))
+      // A row (role=option) wraps its promptOption: keep the inner one, the
+      // one Workday answers to (clicking the row does not open a category).
+      .filter((o, i, all) => !all.some((x) => x !== o && o.contains(x)));
   }
   // Options that appeared after `before` (a list left open by another
   // question must not be read as this one's).
@@ -81,13 +90,55 @@
     for (const t of ["mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
   }
 
-  let busy = false, tries = 0;
+  // A pick the application script made by typing "Job board" into the search
+  // and taking the first result (Northern Trust: "ACCA (Association of
+  // Chartered Certified Accountants)"): kept only when it is the user's own
+  // standard answer or a careers-site / job-board / Other option.
+  function pickedText(f) {
+    const it = f.querySelector('[data-automation-id="selectedItem"]');
+    return it ? String(it.getAttribute("title") || it.getAttribute("data-automation-label") || it.textContent || "").trim() : "";
+  }
+  function fairPick(t) {
+    const x = norm(t);
+    if (!x) return true;
+    let own = "";
+    try { own = norm(g.__lazyAnswers && g.__lazyAnswers.STD && g.__lazyAnswers.STD.heardAbout); } catch (e) {}
+    if (own && (x.includes(own) || own.includes(x))) return true;
+    return !NEVER.test(x) && PREFER.some((re) => re.test(x));
+  }
+  function unpick(f) {
+    const it = f.querySelector('[data-automation-id="selectedItem"]');
+    if (!it) return false;
+    const del = it.querySelector('[data-automation-id="DELETE_charm"], [data-automation-id*="delete" i], [aria-label*="delete" i], [aria-label*="remove" i]') ||
+      Array.from(it.querySelectorAll("*")).find((e) => /^[x×✕]$/i.test(String(e.textContent || "").trim()));
+    if (!del) return false;
+    press(del);
+    return true;
+  }
+
+  let busy = false;
+  const emptied = new WeakSet(); // source fields this script cleared
   async function check() {
-    if (busy || tries >= 3) return;
+    if (busy || !left("heardTry", 4)) return;
     const f = sourceField();
-    if (!f || chosen(f) || !errorShown()) return;
-    busy = true; tries++;
+    if (!f) return;
+    let wrong = "";
+    if (chosen(f)) {
+      const t = pickedText(f);
+      if (fairPick(t) || Date.now() - lastTyping < 4000 || !left("heardFix", 3)) return;
+      wrong = t;
+    } else if (!errorShown() && !emptied.has(f)) return;
+    busy = true; count("heardTry");
+    const mark = (m) => log("info", '"How Did You Hear About Us?": ' + m);
     try {
+      if (wrong) {
+        count("heardFix");
+        if (!unpick(f)) { mark("cannot-remove"); log("warn", '"How Did You Hear About Us?" is "' + wrong.slice(0, 60) + '" (not a careers site or job board) and could not be removed'); return; }
+        await sleep(700);
+        if (chosen(f)) return;
+        emptied.add(f); mark("removed");
+        log("info", '"How Did You Hear About Us?" was "' + wrong.slice(0, 60) + '" (the first search result, not how the job was found): picking again');
+      }
       const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector("input");
       // Clear what was typed (it matched nothing) and open the full list.
       if (box.value) {
@@ -95,19 +146,46 @@
         d.set.call(box, "");
         box.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      let before = new Set(options());
-      box.focus();
-      press(box);
-      for (let level = 0; level < 3 && !chosen(f); level++) {
-        const opts = await freshOptions(before, 3000);
-        before = new Set(opts);
-        const pick = best(opts);
-        if (!pick) { log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); break; }
-        const text = (pick.getAttribute("data-automation-label") || pick.textContent || "").trim();
-        press(pick);
-        await sleep(700);
-        if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
+      // Removing the old pick opens the list (Northern Trust): close it first,
+      // or its options are taken as "already there" and none looks new.
+      try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+      await sleep(500);
+      const esc = () => { try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} };
+      const label = (o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim();
+      // A two-level list (Northern Trust: Job Board > Indeed, Glassdoor, ...;
+      // Northern Trust Web Site > Careers Web Site): when a category holds
+      // nothing fair, go back and open the next fair category.
+      const doneCats = new Set();
+      for (let round = 0; round < 3 && !chosen(f); round++) {
+        if (round) {
+          // Back to the top level: close the category that held nothing fair.
+          esc(); await sleep(500);
+          if (options().length) { press(box); await sleep(600); }
+        }
+        // A list still open (Escape does not always close it) is used as it
+        // is: clicking the box again would close it.
+        let before = new Set();
+        if (!options().length) { box.focus(); press(box); }
+        let opened = false;
+        for (let level = 0; level < 3 && !chosen(f); level++) {
+          let opts = await freshOptions(before, 6000);
+          mark("r" + round + "L" + level + ": " + opts.map((o) => label(o).slice(0, 14)).join(","));
+          // The list stayed open through Escape: read it as it is.
+          if (!opts.length && level === 0) opts = options();
+          before = new Set(opts);
+          const pick = best(level === 0 ? opts.filter((o) => !doneCats.has(label(o))) : opts);
+          if (!pick) break;
+          const text = label(pick);
+          if (level === 0) doneCats.add(text);
+          opened = true;
+          press(pick);
+          await sleep(700);
+          if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
+        }
+        if (!opened) break;
       }
+      if (!chosen(f)) { mark("no-pick"); log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); }
+      else { emptied.delete(f); mark("picked"); }
       try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
     } catch (e) {
     } finally { busy = false; }
@@ -791,7 +869,7 @@
     }
   }
 
-  g.__lazyWdSource = { pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  g.__lazyWdSource = { fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {

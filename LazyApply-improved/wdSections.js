@@ -251,15 +251,26 @@
         return null; // not a field this entry decides
     }
   }
-  function eduValue(e, field) {
+  function eduValue(e, field, opts) {
     if (!e) return null;
     const s = parseDate(e.startDate);
     const en = parseDate(e.endDate);
     switch (field) {
       case "school":
         return nameOf(e.institution);
-      case "degree":
-        return degreeText(e);
+      case "degree": {
+        // A list: the option that is this school's degree ("Bachelor's
+        // (B.A., B.S., B.B.A.)" for "Bachelor of Science in ..."), never the
+        // raw text, which no option matches.
+        const d = degreeText(e);
+        const o = opts && opts.length ? opts : null;
+        if (o && d) {
+          const A = g.__lazyAnswers;
+          const hit = (A && A.degreePick && A.degreePick(d, o, "")) || o.find((x) => String(x).trim().toLowerCase() === d.toLowerCase());
+          return hit || "";
+        }
+        return d;
+      }
       case "field":
         return fieldOfStudy(e);
       case "gpa":
@@ -344,7 +355,8 @@
           if (!E.length) keep.push(q);
           continue;
         }
-        value = eduValue(E[at.index], field);
+        const opts = Array.isArray(q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : null;
+        value = eduValue(E[at.index], field, opts);
       } else if (at.kind === "lang") {
         // Each entry gets the next language of the profile, so none repeats
         // (Workday refuses duplicate languages). Proficiency stays as answered.

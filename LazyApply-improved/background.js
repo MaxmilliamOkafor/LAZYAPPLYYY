@@ -1195,6 +1195,24 @@ async function checkJobTimeout() {
     if (!timeoutInfo?.jobTimeoutSet) return;
 
     const { time, jobIndex, timeoutMs } = timeoutInfo.jobTimeoutSet;
+    // Time spent paused does not count: the job's clock stops at Pause and
+    // goes on from there at Resume (a paused job used to be closed as "took
+    // too long" while you were checking its answers).
+    {
+      const jt = timeoutInfo.jobTimeoutSet;
+      const st0 = (await chrome.storage.local.get("applicationState")).applicationState;
+      const paused = !!(st0 && st0.isAutomationActive && st0.isPaused);
+      if (paused) {
+        if (!jt.pausedAt) await chrome.storage.local.set({ jobTimeoutSet: { ...jt, pausedAt: Date.now() } });
+        return;
+      }
+      if (jt.pausedAt) {
+        const moved = { ...jt, time: (jt.time || Date.now()) + Math.max(0, Date.now() - jt.pausedAt) };
+        delete moved.pausedAt;
+        await chrome.storage.local.set({ jobTimeoutSet: moved });
+        return;
+      }
+    }
     if (!(Date.now() - time > timeoutMs)) return;
 
     console.log(
