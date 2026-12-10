@@ -1266,6 +1266,9 @@
     return Math.max(0, Math.floor((n - first) / (365.25 * 864e5)));
   }
   /** A free-text answer the user set themselves (or the profile's current employer), else "". */
+  // A box asking for the user's own email address ("What was your work email?").
+  const EMAIL_BOX_Q = /^(?:(?:what (?:is|was) |please (?:enter|provide|confirm|give) |enter |confirm |provide )?your )?(?:(?:personal|work|current|previous|former|preferred|contact|primary|business|professional|company|citi|old) )?e ?mail(?: address| id)?$/;
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
   function textAnswer(question, profile, ctx) {
     const t = norm(question).replace(/\s*\*$/, "");
     if (!t) return "";
@@ -2032,6 +2035,20 @@
                 q.answer = addr;
                 try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (addr ? JSON.stringify(addr) + " (your address in your profile)" : "left empty (your profile has nothing for it; the AI's " + JSON.stringify(String(was || "").slice(0, 40)) + " repeated another box)")); } catch (e) {}
               }
+              continue;
+            }
+          }
+          // A box that asks for an email address gets one: the profile's, when
+          // what is there is not an address (9 Dec, Citi "What was your work
+          // email?": the AI typed "NA" 12 times and Workday refused the format).
+          {
+            const qt = norm(q.question || q.label || labelOf(q.element)).replace(/\s*\*$/, "");
+            const isBox = q.type !== "resumeFileInput" && (EMAIL_BOX_Q.test(qt) || (q.element && q.element.type === "email" && !/\b(referr\w*|referee|reference|manager|recruiter|friend)\b/.test(qt)));
+            const mine = String(personal(profile).email || "").trim();
+            if (isBox && mine && !EMAIL_RE.test(String(q.answer == null ? "" : q.answer).trim())) {
+              const was = q.answer;
+              q.answer = mine;
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your email in your profile (the AI\'s ' + JSON.stringify(String(was || "").slice(0, 30)) + " is not an email address)"); } catch (e) {}
               continue;
             }
           }

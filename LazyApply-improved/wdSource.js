@@ -1048,10 +1048,33 @@
         d.set.call(box, own);
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-        const opts = await freshOptions(before, 5000);
+        await freshOptions(before, 3000);
         const txt = (o) => norm(o.getAttribute("data-automation-label") || o.textContent);
-        const hit = opts.find((o) => want.includes(txt(o))) || opts.find((o) => want.some((w) => txt(o).startsWith(w + " ") || txt(o).endsWith(" " + w)));
-        if (hit) { press(hit); await sleep(700); }
+        const match = (list) => list.find((o) => want.includes(txt(o))) || list.find((o) => want.some((w) => (txt(o).startsWith(w + " ") || txt(o).endsWith(" " + w)) && !/^northern /.test(txt(o))));
+        // The list opens on its first countries (Afghanistan..Benin) and is
+        // filtered a moment later (9 Dec: Thermo Fisher, Fresenius, Maersk,
+        // 18 times read before the filter came, so "no option"). It is read
+        // again until the country shows, then scrolled through, since Workday
+        // draws only the rows in view.
+        let hit = null;
+        for (let t = 0; t < 6000 && !hit; t += 300) { hit = match(options()); if (!hit) await sleep(300); }
+        if (!hit) {
+          const lb = options().map((o) => o.closest('[role="listbox"]')).find(Boolean) || Array.from(document.querySelectorAll('[role="listbox"]')).find(visible);
+          let sc = lb;
+          while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
+          if (sc && sc !== document.body) {
+            sc.scrollTop = 0;
+            for (let n = 0; n < 80 && !hit; n++) {
+              await sleep(150);
+              hit = match(options());
+              if (hit) break;
+              if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+              sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
+              sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+            }
+          }
+        }
+        if (hit) { try { hit.scrollIntoView({ block: "nearest" }); } catch (e) {} press(hit); await sleep(700); }
         try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
         if (hit && chosen(f)) log("info", '"' + name.slice(0, 60) + '" set to "' + (hit.textContent || "").trim().slice(0, 60) + '" (citizenship in your profile)');
         else log("warn", '"' + name.slice(0, 60) + '": no option names your citizenship (' + own + "): left for you");
@@ -1059,7 +1082,55 @@
     }
   }
 
-  g.__lazyWdSource = { fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  // ---------------------------------------------------- skills list --
+  // "Type to Add Skills" (State Street, 9 Dec: required, nothing filled, the
+  // job left after 25 s). Up to 5 skills of the profile are searched, and an
+  // option is picked only when it is that skill, word for word.
+  const SKILL_LABEL = /^(type to add skills|skills|add skills|key skills|your skills|skills and expertise)$/;
+  const skillKey = (s) => norm(s).replace(/\s+/g, " ").trim();
+  function profileSkills() {
+    const rd = (profile && profile.resume_data) || {};
+    const list = Array.isArray(rd.skills) ? rd.skills : Array.isArray(profile && profile.skills) ? profile.skills : [];
+    return list.map((x) => String((x && (x.skill || x.name)) || x || "").trim()).filter((x) => x && x.length < 40);
+  }
+  async function skills() {
+    if (busy || !left("skills", 2) || Date.now() - lastTyping < 2500) return;
+    const mine = profileSkills();
+    if (!mine.length) return;
+    for (const name of requiredErrors()) {
+      if (!SKILL_LABEL.test(labKey(name))) continue;
+      const lab = labelsFor(name)[0];
+      const f = lab && formFieldFor(lab);
+      if (!f || chosen(f)) continue;
+      const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector('input[type="text"], input:not([type])');
+      if (!box) continue;
+      busy = true; count("skills");
+      const got = [];
+      try {
+        const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        for (const sk of mine.slice(0, 12)) {
+          if (got.length >= 5) break;
+          const want = skillKey(sk);
+          const before = new Set(options());
+          box.focus();
+          press(box);
+          d.set.call(box, sk);
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+          await freshOptions(before, 2500);
+          let hit = null;
+          for (let t = 0; t < 3000 && !hit; t += 300) { hit = options().find((o) => skillKey(o.getAttribute("data-automation-label") || o.textContent) === want); if (!hit) await sleep(300); }
+          if (hit) { press(hit); got.push((hit.textContent || sk).trim()); await sleep(600); }
+          try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          await sleep(200);
+        }
+        if (got.length) log("info", '"' + name.slice(0, 60) + '": added ' + got.length + " skills from your profile (" + got.join(", ").slice(0, 120) + ")");
+        else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you');
+      } catch (e) {} finally { busy = false; }
+    }
+  }
+
+  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
@@ -1082,6 +1153,7 @@
   setInterval(traps, 1500);
   setInterval(staleErrors, 4000);
   setInterval(citizenship, 4000);
+  setInterval(skills, 4500);
   setInterval(resumeFile, 3500);
   setInterval(phoneExtension, 2000);
   setInterval(addressLine2, 2500);
