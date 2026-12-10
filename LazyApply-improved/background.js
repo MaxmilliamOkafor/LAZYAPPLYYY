@@ -1724,6 +1724,7 @@ async function notePanel(tabId, msg) {
   } catch (e) {}
 }
 
+const WD_RESET_PAGE = /^https:\/\/[^/]+\.myworkday(jobs|site)\.com\/([a-z]{2}-[A-Z]{2}\/)?[^/?#]+\/passwordreset\/[^/?#]+/i;
 function isUrlInAllowedPatterns(url) {
   // iCIMS: with no saved sign-in, the account is opened under the user's own e-mail
   // (atsControls icimsFallback); only with no e-mail known at all is it skipped.
@@ -1733,6 +1734,11 @@ function isUrlInAllowedPatterns(url) {
   if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(String(url || ""))) {
     return false;
   }
+  // Workday's password reset page (opened from the reset email on the job's
+  // own tab) has no language in its address: /<site>/passwordreset/<token>.
+  // It is part of the job: on 9 Dec 34 of 55 resets were dropped as a stray
+  // page a second after it opened, before the new password was typed.
+  if (WD_RESET_PAGE.test(String(url || ""))) return true;
   // Add your actual patterns from manifest
   const patterns = [
     "https://ats.rippling.com/*/*/jobs/*/*",

@@ -66,19 +66,12 @@
       if (none) break;
     }
     if (!list.length) return { state: "wait", mailbox };
-    const row = list[0];
-    const tidEl = row.querySelector("[data-legacy-thread-id]");
-    const tid = tidEl ? tidEl.getAttribute("data-legacy-thread-id") : "";
-    if (tid) location.hash = want + "/" + tid;
-    else ["mousedown", "mouseup", "click"].forEach((k) => row.dispatchEvent(new MouseEvent(k, { bubbles: true, cancelable: true, view: window })));
-    let bodies = [];
-    for (let t = 0; t < 12000 && !bodies.length; t += 400) {
-      await sleep(400);
-      bodies = Array.from(document.querySelectorAll("div.a3s")).filter((b) => b.offsetParent);
-    }
-    if (!bodies.length) return { state: "wait", mailbox };
-    const body = bodies[bodies.length - 1]; // the newest message of the conversation
-    const hrefs = Array.from(body.querySelectorAll("a[href]")).map((a) => a.getAttribute("href") || "").filter((h) => /^https:\/\//.test(h));
+    // With several tabs applying, Workday's "thank you for applying" emails
+    // arrive in the same minute as the reset email (9 Dec: Trend Micro's and
+    // Wellington's resets came 1 s after the ask, under a GSK and a WebBeds
+    // confirmation, and only the newest message was ever opened). Every
+    // recent message is read, the likeliest first, until one has this
+    // company's link or code.
     const onWorkday = (h) => { try { return /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(new URL(h).hostname); } catch (e) { return false; } };
     // This company's: its name first in the host (fmr.wd1.myworkdayjobs.com) or in the path (wd5.myworkday.com/fmr/...).
     const ofTenant = (h) => {
@@ -90,13 +83,42 @@
     // Account verification and password reset links (a reset can also come
     // as an /activate/ link: "a request for a new account or to reset your password").
     const verifies = (h) => /activat|verif|confirm|validat|reset|password/i.test(h);
-    const fresh = hrefs.filter((h) => onWorkday(h) && usedList.indexOf(h) < 0);
-    const link = fresh.find((h) => ofTenant(h) && verifies(h)) || "";
-    const text = body.innerText || "";
-    const code = link ? "" : ((/(?:code|passcode|pin)\b[^0-9]{0,40}?\b(?=[A-Z0-9]*\d)([A-Z0-9]{4,8})\b/i.exec(text) || [])[1] || "");
-    const company = tenant && new RegExp("\\b" + tenant.replace(/[^a-z0-9]/g, ".?"), "i").test(text + " " + hrefs.join(" "));
-    if (!link && !(code && company)) return { state: "wait", mailbox };
-    return { state: "found", link, code, mailbox };
+    const ACCOUNT_MAIL = /password|reset|verif|activat|candidate account|passcode|\bcode\b|passwort|mot de passe|contrase/i;
+    const rowInfo = list.slice(0, 8).map((r, i) => {
+      const el = r.querySelector("[data-legacy-thread-id]");
+      const text = r.innerText || r.textContent || "";
+      return { i, tid: el ? el.getAttribute("data-legacy-thread-id") : "", text, score: (ACCOUNT_MAIL.test(text) ? 2 : 0) + (new RegExp("\\b" + tenant.replace(/[^a-z0-9]/g, ".?"), "i").test(text) ? 1 : 0) };
+    });
+    rowInfo.sort((x, y) => y.score - x.score || x.i - y.i);
+    for (const info of rowInfo) {
+      if (info.tid) location.hash = want + "/" + info.tid;
+      else {
+        const row = rows()[info.i];
+        if (!row) continue;
+        ["mousedown", "mouseup", "click"].forEach((k) => row.dispatchEvent(new MouseEvent(k, { bubbles: true, cancelable: true, view: window })));
+      }
+      let bodies = [];
+      for (let t = 0; t < 12000 && !bodies.length; t += 400) {
+        await sleep(400);
+        bodies = Array.from(document.querySelectorAll("div.a3s")).filter((b) => b.offsetParent);
+      }
+      for (const body of bodies.slice().reverse()) { // the newest message of the conversation first
+        const hrefs = Array.from(body.querySelectorAll("a[href]")).map((a) => a.getAttribute("href") || "").filter((h) => /^https:\/\//.test(h));
+        const fresh = hrefs.filter((h) => onWorkday(h) && usedList.indexOf(h) < 0);
+        const link = fresh.find((h) => ofTenant(h) && verifies(h)) || "";
+        const text = body.innerText || "";
+        const code = link ? "" : ((/(?:code|passcode|pin)\b[^0-9]{0,40}?\b(?=[A-Z0-9]*\d)([A-Z0-9]{4,8})\b/i.exec(text) || [])[1] || "");
+        const company = tenant && new RegExp("\\b" + tenant.replace(/[^a-z0-9]/g, ".?"), "i").test(text + " " + hrefs.join(" "));
+        if (link || (code && company)) return { state: "found", link, code, mailbox };
+      }
+      // Back to the results before the next message.
+      location.hash = want;
+      for (let t = 0; t < 6000; t += 300) {
+        await sleep(300);
+        if (!Array.from(document.querySelectorAll("div.a3s")).some((b) => b.offsetParent) && rows().length) break;
+      }
+    }
+    return { state: "wait", mailbox };
   }
 
   async function verify(req) {
@@ -108,7 +130,9 @@
     // Workday sends "Verify your candidate account" (and reset links) from
     // <company>@otp.workday.com: on 7 Dec Nexperia's arrived while LazyApply
     // searched only myworkday.com and reported that none came.
-    const query = "from:(myworkday.com OR myworkdayjobs.com OR myworkdaysite.com OR otp.workday.com) after:" + since;
+    // Some companies send it from their own domain (Workday@regeneron.com,
+    // barclays@barclays.com): "Reset your password for your candidate account".
+    const query = "{from:(myworkday.com OR myworkdayjobs.com OR myworkdaysite.com OR otp.workday.com) subject:\"candidate account\"} after:" + since;
     const email = /^[^@\s]+@[^@\s]+$/.test(String(req.email || "")) ? String(req.email) : "";
     const url = "https://mail.google.com/mail/" + (email ? "?authuser=" + encodeURIComponent(email) : "u/0/");
     let gmail;
