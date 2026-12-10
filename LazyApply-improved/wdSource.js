@@ -196,6 +196,13 @@
   const typedAt = new WeakMap(); // search box -> when
   let profile = null;
   try { chrome.storage.local.get(["lazyAnswerProfile"], (r) => { profile = (r && r.lazyAnswerProfile) || null; }); } catch (e) {}
+  // The saved profile is renewed when a job loads the resume, or when you edit
+  // it: the copy used here follows, so an old job title or date is not put back.
+  try {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area === "local" && ch && ch.lazyAnswerProfile) profile = ch.lazyAnswerProfile.newValue || null;
+    });
+  } catch (e) {}
   function schoolNames() {
     const list = (profile && profile.resume_data && profile.resume_data.education) || [];
     return (Array.isArray(list) ? list : []).map((e) => { const i = e && e.institution; return String((i && typeof i === "object" ? i.name || i.title : i) || "").trim(); }).filter(Boolean);
@@ -258,6 +265,57 @@
       const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
       for (const f of list) { await pickSchool(f, Math.max(0, all.indexOf(f))); await sleep(500); }
     } catch (e) {} finally { busy = false; }
+  }
+
+
+  // ------------------------------------------------------- field of study --
+  // Workday's Field of Study list is searched by name. When the profile's field
+  // ("Artificial Intelligence and Machine Learning") is not listed, the search
+  // shows "No matches found" above the whole A-Z list, and the first entries
+  // got picked (NT 10 Dec: "Actuarial Science" for an AI/ML master's). A pick
+  // that is neither part of the profile's field nor holds all of it is removed
+  // (the field is then left empty, never guessed). A choice a person made in
+  // that box is never touched.
+  const FIELD_LABEL = /^\s*(field of study|major|discipline|area of study|course of study)\s*\*?\s*$/i;
+  const userFields = new WeakSet();
+  const FIELD_STOP = /^(and|the|for|with|studies|study|general)$/;
+  const fieldWords = (t) => norm(String(t || "").replace(/&/g, " and ")).split(" ").filter((w) => w.length > 2 && !FIELD_STOP.test(w));
+  function profileField(e) {
+    if (!e) return "";
+    const d = e.degree && typeof e.degree === "object" ? e.degree : {};
+    const sp = [].concat(d.specialization || d.fieldOfStudy || e.specialization || e.fieldOfStudy || []).map((x) => String((x && typeof x === "object" ? x.label || x.name || x.value : x) || "").trim()).filter(Boolean);
+    if (sp.length) return sp[0];
+    const name = String(d.degreeName || (typeof e.degree === "string" ? e.degree : "") || "").trim();
+    const m = /^(?:bachelor|master|doctor|associate|b\.?\s?sc|m\.?\s?sc|b\.?\s?a|m\.?\s?a|b\.?\s?s|m\.?\s?s|b\.?\s?eng|m\.?\s?eng|ph\.?\s?d|mba)[a-z.']*(?:\s+of\s+[a-z]+)?\.?\s+(?:in\s+|of\s+)?(.{3,})$/i.exec(name);
+    return m ? m[1].trim() : "";
+  }
+  function fieldFits(picked, want) {
+    const a = fieldWords(picked), b = fieldWords(want);
+    if (!a.length || !b.length) return true;
+    return a.every((w) => b.includes(w)) || b.every((w) => a.includes(w));
+  }
+  function fieldEntrySchool(f) {
+    for (let p = f.parentElement, k = 0; p && p !== document.body && k < 8; p = p.parentElement, k++) {
+      const sf = Array.from(p.querySelectorAll('[data-automation-id^="formField"]')).filter((x) => { const l = x.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
+      if (sf.length > 1) return "";
+      if (sf.length === 1) { const x = sf[0]; const i = x.querySelector("input"); return pickedText(x) || String((i && i.value) || "").trim(); }
+    }
+    return "";
+  }
+  function fieldsOfStudy() {
+    if (busy || !left("field", 4) || Date.now() - lastTyping < 2500) return;
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+    if (!ed.length) return;
+    const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && FIELD_LABEL.test(l.textContent || "") && f.querySelector('[data-automation-id="searchBox"], [data-automation-id="selectedItem"]'); });
+    all.forEach((f, i) => {
+      if (userFields.has(f) || !chosen(f)) return;
+      const school = fieldEntrySchool(f);
+      const e = (school && ed.find((x) => sameName(x.institution && typeof x.institution === "object" ? x.institution.name : x.institution, school))) || ed[i];
+      const want = profileField(e);
+      const got = pickedText(f);
+      if (!want || fieldFits(got, want)) return;
+      if (unpick(f)) { count("field"); log("warn", '"Field of Study" emptied: "' + got.slice(0, 60) + '" is not your field ("' + want.slice(0, 60) + '"), and Workday lists no match for it'); }
+    });
   }
 
   // ----------------------------------------------------- flagged dropdowns --
@@ -589,6 +647,35 @@
     return true;
   }
   let lastTyping = 0;
+  // Date boxes a person typed in or picked from the calendar (real key presses
+  // and clicks; this file and the application script only send made-up events).
+  // Their dates are never typed again from the profile: you corrected them.
+  const userDates = new Set();
+  const dateWrapOf = (t) => {
+    if (!t || !t.closest) return null;
+    let w = t.closest('div[id*="--startDate"][data-automation-id="dateInputWrapper"], div[id*="--endDate"][data-automation-id="dateInputWrapper"], div[id$="--startDate"], div[id$="--endDate"]');
+    if (!w) {
+      const f = t.closest('[data-automation-id^="formField"]');
+      w = f && f.querySelector('div[id*="--startDate"], div[id*="--endDate"]');
+    }
+    return w && w.id ? w : null;
+  };
+  let pickerFor = null;
+  const markUser = (e) => {
+    if (!e.isTrusted || busy) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('[data-automation-id="monthPicker"]')) { if (pickerFor) userDates.add(pickerFor); return; }
+    const w = dateWrapOf(t);
+    if (!w) return;
+    if (e.type === "keydown" && !/^(\d|Backspace|Delete|ArrowUp|ArrowDown)$/.test(e.key || "")) return;
+    if (e.type === "pointerdown") { pickerFor = w.id; return; }
+    userDates.add(w.id);
+  };
+  document.addEventListener("keydown", markUser, true);
+  document.addEventListener("input", markUser, true);
+  document.addEventListener("pointerdown", markUser, true);
+  document.addEventListener("click", (e) => { if (e.isTrusted && !busy && e.target && e.target.closest && e.target.closest('[data-automation-id="monthPicker"]') && pickerFor) userDates.add(pickerFor); }, true);
+  const byUser = (wrap) => !!(wrap && wrap.id && userDates.has(wrap.id));
   // Workday's error under a date ("From is required", "Invalid Date: /2023").
   const dateFlagged = (wrap) => {
     const f = wrap && (wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement);
@@ -615,15 +702,16 @@
       used.add(i);
       const p = P[i];
       const s = boxDate(e.sd), en = boxDate(e.ed);
-      const wrongStart = !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
+      const userStart = byUser(e.sd), userEnd = byUser(e.ed);
+      const wrongStart = !userStart && !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
       const endShown = !!(en && en.y && e.ed.offsetParent !== null);
-      const wrongEnd = !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
+      const wrongEnd = !userEnd && !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
       const cur = !p.end && p.start ? (document.querySelector('input[type="checkbox"][id^="' + e.pre + '--currentlyWorkHere"]') || Array.from(document.querySelectorAll('input[type="checkbox"][id^="' + e.pre + '--"]')).find((c) => /currently work/i.test((c.closest("[data-automation-id^='formField'], label, div") || c).textContent || ""))) : null;
       const tick = !!(cur && !cur.checked);
       // Shown as in the profile but flagged by Workday: typed again so it is taken.
       const order = orderFlagged(e);
-      const flagStart = !wrongStart && !!(p.start && s && (dateFlagged(e.sd) || order));
-      const flagEnd = !wrongEnd && !!(endShown && p.end && (dateFlagged(e.ed) || order));
+      const flagStart = !wrongStart && !userStart && !!(p.start && s && (dateFlagged(e.sd) || order));
+      const flagEnd = !wrongEnd && !userEnd && !!(endShown && p.end && (dateFlagged(e.ed) || order));
       const flagged = dateFlagged(e.sd) || (endShown && dateFlagged(e.ed));
       if ((wrongStart || wrongEnd || tick) && (early || flagged)) fixes.push({ e, p, wrongStart, wrongEnd, tick, cur, flagStart, flagEnd, flagged });
       else if ((flagStart || flagEnd) && late) fixes.push({ e, p, flagStart, flagEnd, flagged: true });
@@ -971,7 +1059,7 @@
     }
   }
 
-  g.__lazyWdSource = { addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  g.__lazyWdSource = { fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
@@ -983,6 +1071,12 @@
     }
   }, true);
   document.addEventListener("input", (e) => { if (!e.isTrusted) lastTyping = Date.now(); }, true);
+  // A box a person typed in or clicked: their choice there is kept.
+  for (const ev of ["keydown", "mousedown"]) document.addEventListener(ev, (e) => {
+    if (!e.isTrusted || !e.target || !e.target.closest) return;
+    const f = e.target.closest('[data-automation-id^="formField"]');
+    if (f) userFields.add(f);
+  }, true);
   // The robot trap is emptied the moment anything types into it, before the page reads it.
   document.addEventListener("input", (e) => { if (isTrap(e.target)) clearTrap(e.target); }, true);
   setInterval(traps, 1500);
@@ -998,4 +1092,5 @@
   setInterval(dropdowns, 5000);
   setInterval(dates, 4000);
   setInterval(languages, 4000);
+  setInterval(fieldsOfStudy, 4000);
 })();
