@@ -38,7 +38,7 @@
   const g = typeof globalThis !== "undefined" ? globalThis : window;
   if (g.__lazyStuck) return;
 
-  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000 };
+  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000 };
   const WD_HOST = /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i;
   const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
   const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
@@ -259,6 +259,7 @@
         }
       }
       if (s.sent) return;
+      if (wd && !s.early && blankAuth(Date.now())) return;
       let why = s.early || "";
       let p = null;
       if (!why)
@@ -336,6 +337,33 @@
       s.moved = now;
       try { if (self.__lazyDbg) self.__lazyDbg.log("stuck", "info", "Workday said \"Something went wrong\" when saving this step; pressing \"" + (next.textContent || "Next").trim().slice(0, 30) + "\" once more"); } catch (e) {}
       ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => next.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    }
+    // The "Create Account/Sign In" step with no box on it: Workday's account
+    // settings did not load (it answered 429 when this computer had sent many
+    // requests; 10 Dec live run, Johnson Controls). A reload draws the form,
+    // so the page is loaded again once per job before the job is given up.
+    function blankAuth(now) {
+      try {
+        if (!/\/apply/.test(location.pathname)) { s.blankSince = 0; return false; }
+        const act = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+        const auth = act && /create account|sign in/i.test(act.textContent || "");
+        const boxes = Array.from(document.querySelectorAll("input, textarea, select")).filter((e) => e.type !== "hidden" && e.getClientRects().length && !(e.closest && e.closest("#lazy-panel,[id^=lazy],[class*=lazyapply]")));
+        if (!auth || boxes.length) { s.blankSince = 0; return false; }
+        if (!s.blankSince) s.blankSince = now;
+        if (now - s.blankSince < STUCK.blank) return false;
+        const key = "lazyWdBlankReload:" + location.pathname.replace(/\/apply.*$/, "");
+        if (sessionStorage.getItem(key)) return false;
+        sessionStorage.setItem(key, "1");
+        Object.assign(s, fresh(now), { hands: s.hands, busy: s.busy, early: "", sent: true });
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.ok) { s.sent = false; return; }
+          try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "info", "Workday's sign-in step drew no form (its account settings did not load): loading the page again"); self.__lazyDbg.flush(); } } catch (e) {}
+          setTimeout(() => location.reload(), 1000);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
     }
     // Workday's error page says "Please refresh the page and then try again":
     // it is refreshed up to ERR_RELOADS times per job (the second time after a
@@ -669,21 +697,60 @@
       if (r.stage === "link") {
         if (!linkSince) linkSince = now;
         const boxes = passwordBoxes();
+        const onReset = /\/passwordreset\//i.test(location.pathname);
+        // The new password counts only once Workday says so: it leaves the
+        // reset page ("Password has been reset" on its Sign In page). Seen live
+        // (10 Dec): the page had loaded without its account settings (Workday
+        // answered 429), its Submit did nothing, and the old code went back to
+        // sign in with a password Workday never took. The link stays valid
+        // until used, so the page is loaded again and the password sent again.
+        if (r.pressedAt) {
+          const said = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
+          if (!onReset || /password has been (reset|changed|updated)|password (was|is) (reset|changed|updated)/i.test(said)) {
+            Object.assign(r, { stage: "done", at: now });
+            delete r.pressedAt;
+            saveReset(r);
+            dbg("info", "Workday confirmed the new password");
+            return;
+          }
+          const err = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | ");
+          if (err && /password|expired|invalid|used/i.test(err)) return endReset("Workday refused the new password (\"" + err.slice(0, 120) + "\")");
+          if (now - r.pressedAt < 10000) return;
+          r.tries = (r.tries || 0) + 1;
+          delete r.pressedAt;
+          if (r.tries >= 3) return endReset("Workday's reset page did not take the new password after 3 tries");
+          r.at = now;
+          saveReset(r);
+          dbg("warn", "Workday's reset page did not answer; loading it again (try " + (r.tries + 1) + " of 3)");
+          location.reload();
+          return;
+        }
         if (boxes.length) {
           const pw = await resetPasswordToUse();
           const box = emailBox();
           if (box && !(box.value || "").trim()) setValue(box, r.email);
           for (const b of boxes) setValue(b, pw);
-          const save = findButton(["resetPasswordSave", "resetPasswordSubmit", "changePasswordSubmitButton", "resetPasswordSubmitButton", "createAccountSubmitButton", "signInSubmitButton"], /^(reset( my)? password|change password|set password|save|submit|continue|confirm|update)\b/i);
+          const save = findButton(["resetPasswordButton", "resetPasswordSave", "resetPasswordSubmit", "changePasswordSubmitButton", "resetPasswordSubmitButton", "createAccountSubmitButton", "signInSubmitButton"], /^(reset( my)? password|change password|set password|save|submit|continue|confirm|update)\b/i);
           if (!save) { if (now - linkSince > 20000) endReset("the reset page had no button to save the new password"); return; }
           press(save);
-          Object.assign(r, { stage: "done", at: now });
+          // From the second try on, the button itself is pressed too.
+          if (r.tries) { try { save.click(); } catch (e) {} }
+          Object.assign(r, { pressedAt: now, at: now });
           saveReset(r);
-          dbg("info", "new password set on Workday's reset page");
+          dbg("info", "new password typed on Workday's reset page; waiting for Workday to confirm it");
+          return;
+        }
+        // The reset page drew no form (its settings did not load): load it again, once.
+        if (onReset && now - linkSince > 15000 && !r.blankReload) {
+          Object.assign(r, { blankReload: true, at: now });
+          saveReset(r);
+          dbg("warn", "Workday's reset page drew no form; loading it again");
+          location.reload();
           return;
         }
         // An activation-only link ("confirm your email"): nothing to type.
-        if (now - linkSince > 15000) { Object.assign(r, { stage: "done", at: now }); saveReset(r); }
+        if (!onReset && now - linkSince > 15000) { Object.assign(r, { stage: "done", at: now }); saveReset(r); }
+        else if (now - linkSince > 30000) endReset("Workday's reset page drew no form");
         return;
       }
       if (r.stage === "done") {

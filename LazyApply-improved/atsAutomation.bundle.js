@@ -1876,6 +1876,27 @@
         const oneSelectAll = q && Array.isArray(q.options) && q.options.length === 1 && /^select all$/i.test(String(q.options[0] && (q.options[0].label || q.options[0].text || q.options[0])).trim());
         if (foreign || (oneSelectAll && /^queue \(\d+\)$/i.test(String(q.question || "").trim()))) continue;
       } catch (e) {}
+      // Workday "My Experience": the boxes of each job / school entry
+      // (workExperience-15--jobTitle, --companyName, --roleDescription, the
+      // From / To month and year) are filled from the matching job in the
+      // profile by the entry filler (wdSections.js). The AI saw them as loose
+      // questions ("Job Title*") with no hint of which job, answered the
+      // current job for every entry and typed it over the right values
+      // (9 Dec run: Solim, Accenture and Citi became "Meta" with start
+      // 01/2023, and Workday refused the page: "Must end after start date").
+      // The value already in the box stays; an empty one is left to the filler.
+      try {
+        const el = q && q.element;
+        const id = String((el && el.id) || "");
+        if (/^(workExperience|education)-\d+--/i.test(id) && q.type !== "resumeFileInput") {
+          const has = String((el && el.value) || "").trim();
+          if (q.answer !== has && (has || q.answer)) {
+            try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 80) + '" in a work / education entry: ' + (has ? "kept the value from your profile" : "left to the entry filler") + " (the AI's " + JSON.stringify(String(q.answer || "").slice(0, 40)) + " was for another entry)"); } catch (e) {}
+          }
+          q.answer = has || null;
+          continue;
+        }
+      } catch (e) {}
       const before = q && q.answer;
       let why = "AI answer kept";
       let tmpOpts = false;
