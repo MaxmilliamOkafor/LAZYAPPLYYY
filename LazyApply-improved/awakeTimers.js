@@ -127,22 +127,37 @@
 
   window.setTimeout = function (fn, ms) {
     // Zero-delay ticks are not slowed in the same way: leave them native.
-    if (!hidden() || !(Number(ms) > 0)) return native.setTimeout.apply(null, arguments);
+    // Any other wait is kept here, so one still running when the tab is
+    // covered moves to the background instead of being slowed.
+    if (!(Number(ms) > 0)) return native.setTimeout.apply(null, arguments);
     return add(fn, ms, Array.prototype.slice.call(arguments, 2), false);
   };
+  // Repeating waits are always kept here, even when set while in view: a
+  // Workday page starts its checks at load (often in front), then the tab is
+  // covered and Chrome ran them once a minute (9 Dec: the "filled but
+  // required" salary fix never got a turn before the 25 s stuck check left
+  // Sanofi, AT&T, JLL and Harris). Each turn is timed by the browser while in
+  // view and by the background while hidden.
   window.setInterval = function (fn, ms) {
-    if (!hidden()) return native.setInterval.apply(null, arguments);
     return add(fn, ms, Array.prototype.slice.call(arguments, 2), true);
   };
   window.clearTimeout = clear;
   window.clearInterval = clear;
 
   // Back in view: hand the waits still running back to the browser.
-  // Going out of view: take over the browser's own timers set while in view
-  // is not possible, but every new wait from now on is kept awake.
   document.addEventListener("visibilitychange", () => {
-    if (hidden()) return;
     const now = Date.now();
+    if (hidden()) {
+      // Going out of view: waits this file holds on a browser timer move to
+      // the background, so they are not slowed from here on.
+      for (const [id, j] of jobs) {
+        if (!j.nativeId) continue;
+        native.clearTimeout(j.nativeId);
+        j.nativeId = 0;
+        send(id, Math.max(0, j.due - now));
+      }
+      return;
+    }
     for (const [id, j] of jobs) {
       if (j.nativeId) continue;
       j.nativeId = native.setTimeout(() => fire(id, j), Math.max(0, j.due - now));
