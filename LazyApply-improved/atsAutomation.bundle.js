@@ -1361,6 +1361,60 @@
     return "";
   }
 
+  // Address boxes of an application form (Workday "My Information": Address
+  // Line 1 / 2, City, Postal Code, Phone Extension). The AI put the whole
+  // address in Line 2 ("Lucan, Dublin, K78 Y940, Ireland") and the phone
+  // number in Phone Extension (NT, 9 Dec). Each box gets its own part of the
+  // profile's address; Line 2 and the extension stay empty when the profile
+  // has nothing for them. Returns null for any other question.
+  const ADDR1_Q = /^(street )?address( line)? ?1$|^street address( line 1)?$|^street( and (house )?number)?$/;
+  const ADDR_FULL_Q = /^(your |current |full |home |postal |residential |mailing |permanent )*address$|^(your |current )?(full |home )?address including (postcode|post code|zip|postal code|eircode)$/;
+  const ADDR2_Q = /^(street )?address( line)? ?2$|^address 2$|^(apartment|apt|suite|unit|flat)\b.{0,30}$|^address (line )?(two|continued)$/;
+  const ADDR3_Q = /^(street )?address( line)? ?3$/;
+  const POSTAL_Q = /^(postal|post|zip|postal zip|zip postal) ?code$|^postcode$|^zip$|^eircode$|^zip code postal code$|^postal code zip code$|^post code eircode$/;
+  const EXT_Q = /^(phone |telephone )?extension$|^(phone|telephone) ext$|^ext$/;
+  const ADDR_IDS = [[/addressline2|address-?line-?2|address2/i, "line2"], [/addressline3|address3/i, "line3"], [/addressline1|address-?line-?1|address1/i, "line1"], [/postalcode|postcode|zipcode/i, "postal"], [/phone.{0,20}extension|extension/i, "ext"]];
+  function addressKind(question, el) {
+    const id = String((el && (el.id || el.name || (el.getAttribute && el.getAttribute("data-automation-id")))) || "");
+    if (!/e-?mail|web|url|ip-?address/i.test(id)) for (const [re, k] of ADDR_IDS) if (re.test(id)) return k;
+    const t = norm(question).replace(/\s*\*$/, "");
+    if (ADDR2_Q.test(t)) return "line2";
+    if (ADDR3_Q.test(t)) return "line3";
+    if (ADDR1_Q.test(t)) return "line1";
+    if (ADDR_FULL_Q.test(t)) return "full";
+    if (POSTAL_Q.test(t)) return "postal";
+    if (EXT_Q.test(t)) return "ext";
+    return "";
+  }
+  function addressAnswer(question, profile, el) {
+    const k = addressKind(question, el);
+    if (!k) return null;
+    const p = personal(profile);
+    const s = (v) => String(v == null ? "" : v).trim();
+    if (k === "line1") return s(p.address) || null;
+    if (k === "full") { const parts = [p.address, p.city, p.state && !/^(co|county)\b/i.test(s(p.state)) && s(p.country).toLowerCase() === "ireland" ? "Co. " + s(p.state) : p.state, p.zipCode, p.country].map(s).filter(Boolean); return parts.length >= 2 ? Array.from(new Set(parts)).join(", ") : null; }
+    if (k === "line2") return s(p.address2 || p.addressLine2);
+    if (k === "line3") return s(p.address3 || p.addressLine3);
+    if (k === "postal") return s(p.zipCode || p.zip || p.postalCode || p.postcode) || null;
+    if (k === "ext") return s(p.phoneExtension);
+    return null;
+  }
+  // "Country" of the address (Workday's "Country" list) and the phone's
+  // country code: the profile's country. The AI chose France for Max.
+  const HOME_COUNTRY_Q = /^(country|country region|country territory|country of residence|residence country|country region of residence|home country)$/;
+  const PHONE_CODE_Q = /^(country )?(phone|telephone) (country )?code$|^country code$|^(phone|telephone) country$/;
+  function homeCountryAnswer(t, profile, opts) {
+    const p = personal(profile);
+    const home = canon(p.country || "");
+    if (!home) return null;
+    if (HOME_COUNTRY_Q.test(t)) return opts.find((o) => canon(o) === home) || opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home) || null;
+    if (PHONE_CODE_Q.test(t)) {
+      const dial = (/_(\d+)$/.exec(String(p.countryCode || "")) || [])[1];
+      return opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home && (!dial || new RegExp("\\+ ?" + dial + "\\b").test(String(o)))) || opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home) || null;
+    }
+    return null;
+  }
+
   /** Answer for one question, or null to leave it as it is. */
   const freeToWork = (profile, where) => {
     const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
@@ -1387,6 +1441,8 @@
     if (PREFIX.test(t)) return prefixAnswer(profile, real) || null;
     // 0. County / state of the user's address.
     if (REGION.test(t)) return regionAnswer(profile, real) || null;
+    // 0. Country of the address / phone country code.
+    if (HOME_COUNTRY_Q.test(t) || PHONE_CODE_Q.test(t)) return homeCountryAnswer(t, profile, real);
     // 0. Citizenship of an embargoed country: from the profile's citizenship.
     { const e = embargoAnswer(t, profile, real); if (e) return e; }
     // 0. Your own Standard answers: non-compete, government ties, driving licence.
@@ -1967,6 +2023,18 @@
             }
             continue;
           }
+          // Address boxes: each its own part of the profile's address.
+          {
+            const addr = q.type === "resumeFileInput" ? null : addressAnswer(q.question || q.label || labelOf(q.element), profile, q.element);
+            if (addr !== null) {
+              if (addr !== String(q.answer == null ? "" : q.answer)) {
+                const was = q.answer;
+                q.answer = addr;
+                try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (addr ? JSON.stringify(addr) + " (your address in your profile)" : "left empty (your profile has nothing for it; the AI's " + JSON.stringify(String(was || "").slice(0, 40)) + " repeated another box)")); } catch (e) {}
+              }
+              continue;
+            }
+          }
           // Free text: the user's own salary / notice / start date, the current employer.
           let own = textAnswer(q.question || q.label, profile, money);
           // Ashby and others put the help text where the question goes ("This
@@ -1992,7 +2060,7 @@
         const nq = norm(q.question);
         // A status the profile does not give is not left to the AI's guess.
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
-        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -2032,7 +2100,7 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf, careerYears };
+  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf, careerYears };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
 /*LAZY_ANSWER_FIX_END*/

@@ -307,7 +307,30 @@
   // -------------------------------------------------------- start dates --
   // Start-date / availability questions with Workday's date boxes: one month
   // from the day of applying (answerFix.js startDate()).
-  function dates() {
+  // A box left half-typed ("01/09/" with no year: "Invalid Date" at Regal
+  // Rexnord, 9 Dec) is cleared and typed again; Workday refuses a typed
+  // slash, so a one-box date gets its digits only (as Job Genie does).
+  const pdv = () => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  async function typeDigitsInto(el, digits) {
+    el.focus();
+    try { el.select(); } catch (e) {}
+    pdv().set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    let took = false;
+    try { took = document.execCommand("insertText", false, digits) && String(el.value || "").replace(/\D/g, "") === digits; } catch (e) {}
+    if (!took) {
+      for (const ch of digits) {
+        const kc = 48 + Number(ch);
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, code: "Digit" + ch, keyCode: kc, bubbles: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent("keypress", { key: ch, code: "Digit" + ch, keyCode: kc, charCode: kc, bubbles: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, code: "Digit" + ch, bubbles: true }));
+        await sleep(25);
+      }
+    }
+    return took;
+  }
+  const dateRefused = (f) => /invalid date|is required and must have a value|enter a valid (date|format)|must be (on or )?after|cannot be (in the past|before)/i.test(Array.from(f.querySelectorAll('[data-automation-id="errorMessage"], [id*="error" i], [role="alert"]')).map((e) => e.textContent || "").join(" "));
+  async function dates() {
     const A = g.__lazyAnswers;
     if (busy || !left("date", 3) || !A || !A.isStartQuestion) return;
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
@@ -316,14 +339,42 @@
       const m = f.querySelector('[data-automation-id="dateSectionMonth-input"]');
       const d = f.querySelector('[data-automation-id="dateSectionDay-input"]');
       const y = f.querySelector('[data-automation-id="dateSectionYear-input"]');
-      if (!m || !y || (m.value && y.value)) continue;
-      count("date");
       const when = A.startDate();
-      const set = (el, v) => { if (!el) return; const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); el.focus(); pd.set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); el.dispatchEvent(new Event("blur", { bubbles: true })); el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); };
-      set(m, String(when.getMonth() + 1).padStart(2, "0"));
-      set(d, String(when.getDate()).padStart(2, "0"));
-      set(y, String(when.getFullYear()));
-      log("info", '"' + (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80) + '" set to ' + when.toDateString() + " (one month from today)");
+      const MM = String(when.getMonth() + 1).padStart(2, "0"), DD = String(when.getDate()).padStart(2, "0"), YYYY = String(when.getFullYear());
+      const name = (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80);
+      if (m || y) {
+        const full = (!m || /^\d{1,2}$/.test(m.value || "")) && (!d || /^\d{1,2}$/.test(d.value || "")) && (!y || /^\d{4}$/.test(y.value || ""));
+        if (full && !dateRefused(f)) continue;
+        if (document.activeElement && [m, d, y].includes(document.activeElement) && document.hasFocus() && Date.now() - lastTyping < 3000) continue;
+        busy = true; count("date");
+        try {
+          const parts = [[m, MM], [d, DD], [y, YYYY]].filter((x) => x[0]);
+          if (g.__lazyAts && g.__lazyAts.setDateParts) await g.__lazyAts.setDateParts(parts, true);
+          else for (const [el, v] of parts) { await typeDigitsInto(el, v); if (String(el.value || "").replace(/^0+/, "") !== v.replace(/^0+/, "")) { pdv().set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); } el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); await sleep(100); }
+          log("info", '"' + name + '" set to ' + when.toDateString() + " (one month from today)");
+        } catch (e) {} finally { busy = false; }
+        continue;
+      }
+      // One box ("MM/DD/YYYY" typed as text).
+      const box = f.querySelector('input[data-automation-id="dateWidgetInputBox"], input[placeholder*="MM" i], input[placeholder*="YYYY" i], input[type="text"][id*="date" i]');
+      if (!box || box.disabled || box.readOnly) continue;
+      const digits = MM + DD + YYYY;
+      const now = String(box.value || "").replace(/\D/g, "");
+      const ph = String(box.getAttribute("placeholder") || "").toUpperCase();
+      const want = /^DD/.test(ph) ? DD + MM + YYYY : /^YYYY/.test(ph) ? YYYY + MM + DD : digits;
+      if (now.length === 8 && !dateRefused(f)) continue;
+      busy = true; count("date");
+      try {
+        await typeDigitsInto(box, want);
+        if (String(box.value || "").replace(/\D/g, "") !== want) {
+          const shown = /^DD/.test(ph) ? DD + "/" + MM + "/" + YYYY : /^YYYY/.test(ph) ? YYYY + "-" + MM + "-" + DD : MM + "/" + DD + "/" + YYYY;
+          pdv().set.call(box, shown);
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          box.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        log("info", '"' + name + '" set to ' + when.toDateString() + " (one month from today)");
+      } catch (e) {} finally { busy = false; }
     }
   }
 
@@ -807,6 +858,57 @@
     }
   }
 
+  // "Address Line 2" holding what is already in the other boxes (NT, 9 Dec:
+  // "Lucan, Dublin, K78 Y940, Ireland"): emptied. A real second line (a flat
+  // number the profile gives) is kept.
+  function addressLine2() {
+    const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+    const own = norm(pi.address2 || pi.addressLine2 || "");
+    const parts = [pi.address, pi.city, pi.state, pi.zipCode, pi.country].map(norm).filter((x) => x && x.length > 1);
+    for (const el of document.querySelectorAll('input[id*="addressLine2" i], input[name*="addressLine2" i], input[data-automation-id*="addressLine2" i]')) {
+      const v = norm(el.value);
+      if (!v || (own && v === own) || (document.activeElement === el && document.hasFocus())) continue;
+      const line1 = document.querySelector('input[id*="addressLine1" i], input[name*="addressLine1" i], input[data-automation-id*="addressLine1" i]');
+      const known = parts.concat(line1 ? [norm(line1.value)] : []).filter(Boolean);
+      const words = v.split(" ");
+      const covered = words.filter((w) => known.some((k) => (" " + k + " ").includes(" " + w + " "))).length;
+      if (!own && covered < Math.max(1, Math.ceil(words.length * 0.6))) continue;
+      pdv().set.call(el, "");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      log("info", "Address Line 2 repeated your address (" + JSON.stringify(String(el.value || v).slice(0, 50)) + "): emptied");
+    }
+  }
+
+  // "Country" of the address set to another country than the profile's
+  // (NT, 9 Dec: France, which then offered no Irish counties): the
+  // profile's country is picked. Twice a step at most.
+  async function homeCountry() {
+    const A = g.__lazyAnswers;
+    if (busy || !A || !A.homeCountryAnswer || Date.now() - lastTyping < 2500 || !left("home", 2)) return;
+    const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+    if (!pi.country) return;
+    const btn = document.querySelector('button[id="country--country"], [data-automation-id="formField-country"] button[aria-haspopup="listbox"], [data-automation-id="countryDropdown"]');
+    if (!btn) return;
+    const shown = (btn.textContent || "").trim();
+    if (!shown || /^(select one|select|choose one)$/i.test(shown)) return;
+    if (A.homeCountryAnswer("country", profile, [shown]) === shown) return;
+    busy = true; count("home");
+    try {
+      const before = new Set(options());
+      press(btn);
+      const opts = await freshOptions(before, 3000);
+      const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+      const ans = A.homeCountryAnswer("country", profile, texts);
+      const i = ans ? texts.indexOf(ans) : -1;
+      if (i < 0) { try { btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} return; }
+      press(opts[i]);
+      await sleep(800);
+      log("info", '"Country" was ' + JSON.stringify(shown.slice(0, 40)) + ": set to " + JSON.stringify(texts[i]) + " (your profile)");
+    } catch (e) {} finally { busy = false; }
+  }
+
   // ------------------------------------------------------- robot trap --
   // Workday's sign-in and create-account forms carry a hidden text box,
   // `beecatcher` (name "website", "This input is for robots only"). Anything
@@ -869,7 +971,7 @@
     }
   }
 
-  g.__lazyWdSource = { fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  g.__lazyWdSource = { addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
@@ -888,6 +990,8 @@
   setInterval(citizenship, 4000);
   setInterval(resumeFile, 3500);
   setInterval(phoneExtension, 2000);
+  setInterval(addressLine2, 2500);
+  setInterval(homeCountry, 4000);
   setInterval(workDates, 4000);
   setInterval(check, 3000);
   setInterval(schools, 4000);
