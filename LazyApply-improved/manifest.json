@@ -791,6 +791,18 @@
         "https://*.myworkday.com/*"
       ],
       "js": [
+        "wdNetWatch.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.myworkdayjobs.com/*",
+        "https://*.myworkdaysite.com/*",
+        "https://*.myworkday.com/*"
+      ],
+      "js": [
         "awakeTimers.js",
         "workdayStuck.js",
         "wdSource.js",

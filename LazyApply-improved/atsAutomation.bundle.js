@@ -737,7 +737,7 @@
   const SPONSOR = /\b(sponsor|sponsorship|require a visa|need a visa|visa support)\b/;
   // "Do you hold an ADDITIONAL / dual / second citizenship, nationality or
   // permanent residency (of any other country)?"
-  const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b/;
+  const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b|\b(citizen|national) (of|in) (any )?(an ?other|more than one|a second|another) (country|nation|state)\b/;
   // Answers the user confirmed themselves (23 Nov 2026). They win over the
   // AI and over the profile's visa setting.
   const CONFIRMED = {
@@ -1107,10 +1107,15 @@
     return ctx;
   }
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
-  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start)\b/;
+  // "Incorporation date" alone is the Spanish "fecha de incorporación": the
+  // day you can join (Air Liquide, 9 Dec, after the notice period question).
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
   // never the availability answer.
-  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
+  // A past position only ("position held", "your current position"): a
+  // question about the job applied for ("if you were offered the position",
+  // JLL / Pfizer 9 Dec) is still an availability question.
+  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position held|(current|present|previous|last|former|most recent) (position|role|job)|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
   const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(t);
   const CUR_TITLE_Q = /^(what is )?(your )?(current|present|most recent|latest) (job title|title|position|role|designation|job)( title)?$/;
   // ---- Questions answered from the user's own Standard answers (Yes / No).
@@ -1269,6 +1274,24 @@
   }
   function ownNotice(profile) { return String(misc(profile).noticePeriod || "").trim(); }
   const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
+  // "How many years of (relevant / total) experience do you have?" with no
+  // skill or tool named.
+  const TOTAL_YEARS_Q = /^(how many )?(total )?years( of)? (total |overall |professional |relevant |work |working |industry )?experience( (do|have) you (have|got))?( in total| overall)?$/;
+  const TOTAL_YEARS_Q2 = /^(total|overall) (years of )?(work |professional )?experience( in years)?$/;
+  // The range option holding a number of years ("7-10 years", "10+ years",
+  // "More than 10", "Less than 1 year"), else null.
+  function yearsOption(y, real) {
+    for (const o of real) {
+      const t = String(o).toLowerCase().replace(/\s+/g, " ").trim();
+      let m;
+      if ((m = /^(\d+)\s*(?:-|to)\s*(\d+)\b/.exec(t)) && y >= +m[1] && y < +m[2]) return o;
+      if ((m = /^(\d+)\s*\+|^(?:more than|over|above|at least)\s*(\d+)/.exec(t)) && y >= +(m[1] || m[2]) + (m[2] && !/at least/.test(t) ? 1 : 0)) return o;
+      if ((m = /^(?:less than|under|below|fewer than)\s*(\d+)/.exec(t)) && y < +m[1]) return o;
+    }
+    // "7-10" holding 10 exactly, when no "10+" is offered.
+    for (const o of real) { const m = /^(\d+)\s*(?:-|to)\s*(\d+)\b/.exec(String(o).toLowerCase().trim()); if (m && y === +m[2]) return o; }
+    return null;
+  }
   // Whole years since the first job in the profile (internships included).
   function careerYears(profile, now) {
     const list = ((profile && profile.resume_data && profile.resume_data.workExperience) || []).filter(Boolean);
@@ -1343,7 +1366,7 @@
       if (/^(current |your )?country( of residence)?$|^(which )?country (do you|are you) (live|living|based) in$/.test(t) && me.country) return cap(me.country);
       if (/^(your |current )?(location|current location|where are you located|city and country|city country|location city country)$/.test(t) && (me.city || me.country)) return [me.city, me.country].filter(Boolean).map(cap).join(", "); }
     // Total years of experience, only when no skill or tool is named.
-    if (/^(how many )?(total )?years( of)? (total |overall |professional |relevant |work |working |industry )?experience( (do|have) you (have|got))?( in total| overall)?$/.test(t) || /^(total|overall) (years of )?(work |professional )?experience( in years)?$/.test(t)) {
+    if (TOTAL_YEARS_Q.test(t) || TOTAL_YEARS_Q2.test(t)) {
       const y = careerYears(profile);
       if (y) return String(y);
     }
@@ -1453,6 +1476,9 @@
     const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
     // 0. Voluntary diversity questions.
     if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
+    // 0. Total years of experience as ranges (Medtronic 9 Dec "0-1 / 1-4 /
+    // 4-7 / 7-10 / 10+ years"): from the profile's first job, as typed boxes are.
+    if (TOTAL_YEARS_Q.test(t.replace(/\s*\?$/, "")) || TOTAL_YEARS_Q2.test(t)) { const y = careerYears(profile); const a = y ? yearsOption(y, real) : null; if (a) return a; }
     // 0. Name prefix, from the profile's gender.
     if (PREFIX.test(t)) return prefixAnswer(profile, real) || null;
     // 0. County / state of the user's address.
@@ -2140,7 +2166,7 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears };
+  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
 /*LAZY_ANSWER_FIX_END*/
