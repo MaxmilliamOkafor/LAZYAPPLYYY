@@ -208,57 +208,176 @@
     return (Array.isArray(list) ? list : []).map((e) => { const i = e && e.institution; return String((i && typeof i === "object" ? i.name || i.title : i) || "").trim(); }).filter(Boolean);
   }
   const SCHOOL = /\b(school|university|college|institution)\b/i;
+  // The school search box. Most sites mark it searchBox; some (Novartis, 9 Dec)
+  // give it only the id "education-N--school". A plain text box
+  // ("schoolName") is typed, not searched, and is left alone here.
+  const SEARCH_INPUT = '[data-automation-id="searchBox"], input[id$="--school"], input[id$="--fieldOfStudy"]';
+  function isSearchInput(el) {
+    if (!el || !el.matches) return false;
+    if (/schoolname/i.test((el.name || "") + " " + (el.id || ""))) return false;
+    return el.matches(SEARCH_INPUT) || !!el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]');
+  }
+  function schoolBox(f) {
+    return Array.from(f.querySelectorAll('[data-automation-id="searchBox"], input[id$="--school"], input:not([type]), input[type="text"]')).find(isSearchInput) || null;
+  }
   function schoolFields() {
     return Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => {
       const lab = f.querySelector("label, legend");
-      return lab && SCHOOL.test(lab.textContent || "") && f.querySelector('[data-automation-id="searchBox"]') && !chosen(f);
+      return lab && SCHOOL.test(lab.textContent || "") && schoolBox(f) && !chosen(f);
     });
   }
-  const OTHER_SCHOOL = /^(other|others|not listed|school not listed|other (school|institution|university|college)|none of the above)(\s*[-(,/:].*)?$/i;
+  // "Other", "Not listed", and the per-country ones ("Others – Spain" at
+  // Novartis, with a long dash).
+  const OTHER_SCHOOL = /^(other|others|not listed|school not listed|institution not listed|my school is not listed|other (school|institution|university|college)|none of the above)(\s*[-–—(,/:].*)?$/i;
   const sameName = (a, b) => { const x = norm(a).replace(/\bthe\b/g, "").trim(), y = norm(b).replace(/\bthe\b/g, "").trim(); return x && y && (x === y || x.startsWith(y + " ") || y.startsWith(x + " ")); };
-  async function pickSchool(f, idx) {
-    const box = f.querySelector('[data-automation-id="searchBox"]');
-    const name = typedSchool.get(box) || box.value.trim() || schoolNames()[idx] || "";
-    if (!name) return false;
+  // The country of a school: from the profile entry when it says, else from
+  // the town in its name. Only used to pick "Others – <country>".
+  const COUNTRY_OF = [
+    [/\b(united kingdom|uk|england|scotland|wales|great britain|britain|london|derby|manchester|oxford|cambridge|edinburgh|glasgow|birmingham|leeds|bristol|nottingham|sheffield|liverpool|warwick|leicester|coventry|southampton|imperial college)\b/, ["united kingdom", "uk", "great britain", "britain", "england"]],
+    [/\b(ireland|dublin|cork|galway|limerick|maynooth|trinity college|ucd)\b/, ["ireland", "republic of ireland"]],
+  ];
+  function schoolCountry(entry, name) {
+    const parts = [];
+    if (entry) for (const v of [entry.location, entry.country, entry.institution && entry.institution.location, entry.institution && entry.institution.country]) {
+      if (v && typeof v === "object") parts.push(v.country || v.name || v.city || ""); else if (v) parts.push(v);
+    }
+    const t = norm(parts.join(" ") + " " + name);
+    for (const [re, names] of COUNTRY_OF) if (re.test(t)) return names;
+    return [];
+  }
+  // The "Other" option to take: one for the school's own country, else a
+  // plain "Other". An "Others – Spain" is never taken for a UK school.
+  function otherOption(texts, country) {
+    let plain = -1;
+    for (let i = 0; i < texts.length; i++) {
+      const m = OTHER_SCHOOL.exec(texts[i].trim());
+      if (!m) continue;
+      const rest = norm(m[3] || "");
+      if (!rest || /\b(school|listed|specify|please|institution|university|college|e g)\b/.test(rest)) { if (plain < 0) plain = i; continue; }
+      if (country.some((c) => rest === c || rest.endsWith(" " + c) || rest.startsWith(c + " "))) return i;
+    }
+    return plain;
+  }
+  // The profile school a box is for: the one its typed text names (the text
+  // may hold leftovers, "OtherImperial College London"), else by position.
+  function wantedSchool(box, idx) {
+    const names = schoolNames();
+    const typed = [typedSchool.get(box), box.value].map((x) => String(x || "").trim()).filter(Boolean);
+    for (const t of typed) { const n = names.find((x) => sameName(x, t)); if (n) return n; }
+    for (const t of typed) { const n = names.find((x) => norm(t).includes(norm(x))); if (n) return n; }
+    return names[idx] || "";
+  }
+  let selfTyping = 0, otherTyping = 0;
+  const gaveUp = new WeakMap(); // search box -> school not in its list (searched once is enough)
+  const label = (o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim();
+  function noItems() {
+    return Array.from(document.querySelectorAll('[data-automation-id="noItemsMessage"], [data-automation-id="promptNoItems"], [role="listbox"], [data-automation-id="activeListContainer"]'))
+      .some((el) => visible(el) && /^\s*no (items|matches|results)( found)?\.?\s*$/i.test(el.textContent || ""));
+  }
+  function enterKey(box) {
+    for (const t of ["keydown", "keypress", "keyup"]) box.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  }
+  function escKey(box) { try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true })); } catch (e) {} }
+  // Search a list box and read it until a row `want` accepts shows. Workday
+  // first shows the list's unfiltered rows and filters a moment later (9 Dec,
+  // Visa: read before the filter came, so "no result"), reuses the same rows
+  // for the new results, and draws only the rows in view.
+  async function searchFor(box, text, want) {
     const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    const before = new Set(options());
-    box.focus();
-    d.set.call(box, name);
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-    let opts = await freshOptions(before, 5000);
-    let texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+    selfTyping++;
+    try {
+      escKey(box);
+      await sleep(250);
+      box.focus();
+      d.set.call(box, "");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      d.set.call(box, text);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      enterKey(box);
+    } finally { selfTyping--; }
+    let sig = "", since = Date.now();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 6000) {
+      await sleep(250);
+      const o = options();
+      const hit = want(o);
+      if (hit) return hit;
+      const s = o.map(label).join("|");
+      if (s !== sig) { sig = s; since = Date.now(); }
+      if (Date.now() - t0 > 1500 && (noItems() || (Date.now() - since > 1500 && s))) break;
+    }
+    const lb = options().map((o) => o.closest('[role="listbox"]')).find(Boolean);
+    let sc = lb;
+    while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
+    if (sc && sc !== document.body) {
+      sc.scrollTop = 0;
+      for (let n = 0; n < 60; n++) {
+        await sleep(150);
+        const hit = want(options());
+        if (hit) return hit;
+        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+        sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
+        sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+      }
+    }
+    return null;
+  }
+  async function pickSchool(f, idx) {
+    const box = schoolBox(f);
+    if (!box) return false;
+    const name = wantedSchool(box, idx);
+    if (!name || gaveUp.get(box) === name) return false;
+    const ed = (profile && profile.resume_data && profile.resume_data.education) || [];
+    const entry = (Array.isArray(ed) ? ed : []).find((e) => { const i = e && e.institution; return sameName(String((i && typeof i === "object" ? i.name || i.title : i) || ""), name); });
+    const country = schoolCountry(entry, name);
+    const started = Date.now();
     // Not found under its full name ("Imperial College London" is listed as
     // "Imperial College of Science, Technology and Medicine" on some sites):
-    // take a result holding its distinctive words, else search again with a
-    // shorter name. Never a different school.
+    // a result holding its distinctive words, else a shorter search. Never a
+    // different school.
     const words = norm(name).split(" ").filter((w) => w.length > 2 && !/^(the|of|and|for|university|college|school|institute|london)$/.test(w));
     const holds = (x) => { const t = " " + norm(x) + " "; return words.length > 0 && words.every((w) => t.includes(" " + w + " ")); };
-    let i = texts.findIndex((x) => sameName(x, name));
-    if (i < 0) i = texts.findIndex(holds);
-    for (const alt of [name.split(/\s+/).slice(0, 2).join(" "), words[0] || "", "Other"]) {
-      if (alt === "Other" && texts.some((x) => OTHER_SCHOOL.test(x))) continue;
-      if (i >= 0 || !alt || alt.length < 4 || norm(alt) === norm(name)) continue;
-      const b2 = new Set(options());
-      d.set.call(box, alt);
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-      opts = await freshOptions(b2, 5000);
-      texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
-      i = texts.findIndex((x) => sameName(x, name));
-      if (i < 0) i = texts.findIndex(holds);
+    const byName = (opts) => opts.find((o) => sameName(label(o), name)) || opts.find((o) => holds(label(o))) || null;
+    const byOther = (opts) => { const i = otherOption(opts.map(label), country); return i >= 0 ? opts[i] : null; };
+    let hit = null, other = null;
+    const tries = [name, name.split(/\s+/).slice(0, 2).join(" "), words[0] || ""].filter((x, i, a) => x && x.length >= 4 && a.findIndex((y) => norm(y) === norm(x)) === i);
+    for (const q of tries) {
+      if (otherTyping > started) break; // the application script is typing here: try again later
+      hit = await searchFor(box, q, (o) => { const h = byName(o); if (!h && !other) other = byOther(o); return h; });
+      if (hit) break;
     }
-    if (i < 0) i = texts.findIndex((x) => OTHER_SCHOOL.test(x));
-    if (i < 0) { log("warn", '"School or University": no search result matched "' + name.slice(0, 60) + '"'); return false; }
-    press(opts[i]);
-    await sleep(700);
-    if (chosen(f)) { log("info", '"School or University" set to "' + texts[i].slice(0, 60) + '"'); return true; }
+    if (!hit && !other && otherTyping <= started) {
+      for (const q of ["Other", "Others"]) {
+        other = await searchFor(box, q, byOther);
+        if (other) break;
+      }
+    }
+    const pick = hit || other;
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    if (pick && otherTyping <= started) {
+      const text = label(pick);
+      try { pick.scrollIntoView({ block: "nearest" }); } catch (e) {}
+      press(pick);
+      await sleep(700);
+      if (chosen(f)) {
+        log("info", '"School or University" set to "' + text.slice(0, 60) + '"' + (hit ? "" : " (" + name.slice(0, 50) + " is not in this list)"));
+        escKey(box);
+        return true;
+      }
+    }
+    // Nothing picked: the search text is taken out of the box, so the next
+    // typing does not run into it ("OtherImperial College London").
+    selfTyping++;
+    try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
+    if (otherTyping <= started) gaveUp.set(box, name);
+    if (otherTyping <= started) log("warn", '"School or University": neither "' + name.slice(0, 60) + '" nor an "Other" option is in this list');
     return false;
   }
   async function schools() {
     if (busy || !left("school", 4)) return;
     // Only once the script has moved on (typed over 6 s ago, box not focused).
-    const list = schoolFields().filter((f) => { const b = f.querySelector('[data-automation-id="searchBox"]'); return typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
+    if (Date.now() - otherTyping < 3000) return;
+    const list = schoolFields().filter((f) => { const b = schoolBox(f); return b && typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
     if (!list.length) return;
     busy = true; count("school");
     try {
@@ -787,6 +906,7 @@
     let empty = 0;
     const hold = (el) => {
       if (filled.some((x) => x[0] === el)) return;
+      if (isSearchInput(el)) { empty++; return; }
       const v = String(el.value || "").trim();
       if (v) filled.push([el, v]);
       else empty++;
@@ -800,6 +920,9 @@
       if (!visible(el)) continue;
       if (el.matches("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea")) {
         if (filled.some((x) => x[0] === el)) continue;
+        // Text left in a search box (school, field of study) is not a choice:
+        // typing it again only adds to it ("OtherImperial College London").
+        if (isSearchInput(el)) { if (!(el.closest('[data-automation-id^="formField"]') || el).querySelector('[data-automation-id="selectedItem"]')) empty++; continue; }
         const v = String(el.value || "").trim();
         if (v) filled.push([el, v]);
         else empty++;
@@ -1136,18 +1259,18 @@
     }
   }
 
-  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
     const t = e.target;
-    if (!e.isTrusted && t && t.getAttribute && t.getAttribute("data-automation-id") === "searchBox" && t.value && t.value.trim().length > 2) {
+    if (!e.isTrusted && !selfTyping && t && isSearchInput(t) && t.value && t.value.trim().length > 2) {
       const f = t.closest('[data-automation-id^="formField"]');
       const l = f && f.querySelector("label, legend");
       if (l && SCHOOL.test(l.textContent || "")) { typedSchool.set(t, t.value.trim()); typedAt.set(t, Date.now()); }
     }
   }, true);
-  document.addEventListener("input", (e) => { if (!e.isTrusted) lastTyping = Date.now(); }, true);
+  document.addEventListener("input", (e) => { if (!e.isTrusted) { lastTyping = Date.now(); if (!selfTyping) otherTyping = lastTyping; } }, true);
   // A box a person typed in or clicked: their choice there is kept.
   for (const ev of ["keydown", "mousedown"]) document.addEventListener(ev, (e) => {
     if (!e.isTrusted || !e.target || !e.target.closest) return;
