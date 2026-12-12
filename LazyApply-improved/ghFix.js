@@ -680,6 +680,41 @@
   if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(ashbyLocation, 3000);
   // Before LazyApply's Submit: fill what is still empty, once per page, then press it again.
   let waiting = false, held = "", pressedAt = 0, pressed = null, running = false, again = 0;
+  // A held Submit not pressed again yet, or pressed again in the last 25 s:
+  // the run's "no confirmation" check waits for it (Clera on Ashby, 12 Dec
+  // 2026: the run left the page while the corrected form was being sent).
+  let holding = false, repressAt = 0;
+  // ASHBY SAVES EACH ANSWER TO ITS SERVER (ApiSetFormValue, about 2 s after
+  // the last change) and ignores Submit while those saves are under way:
+  // pressed 0.4 s after the form was finished, nothing was sent (Clera, 12 Dec
+  // 2026; proven live: 0.1 s ignored, 3 s accepted). Submit is pressed again
+  // once the saves have finished, and once more if the site did nothing.
+  const ASHBY = /(^|\.)ashbyhq\.com$/i.test(location.hostname);
+  const lastSave = () => { try { return Math.max(0, ...performance.getEntriesByType("resource").filter((r) => /ApiSetFormValue/.test(r.name)).map((r) => r.responseEnd || r.startTime)); } catch (e) { return 0; } };
+  const ashbyBusy = (b) => !!(b && (b.disabled || b.getAttribute("aria-busy") === "true" || b.querySelector('[class*="spinner" i], [class*="loading" i], [role="progressbar"]')));
+  async function ashbySettled() {
+    const t0 = performance.now();
+    while (performance.now() - t0 < 12000) {
+      await sleep(250);
+      const ls = lastSave(), now = performance.now();
+      if (now - t0 >= 3000 && (!ls || ls < t0 ? now - t0 >= 3500 : now - ls >= 800)) return;
+    }
+  }
+  async function ashbyPress(b, press) {
+    holding = true;
+    await ashbySettled();
+    const btn = () => (b.isConnected ? b : Array.from(document.querySelectorAll("button")).find((x) => visible(x) && SUBMIT.test((x.textContent || "").replace(/\s+/g, " ").trim())));
+    press();
+    log("info", "Ashby saved the answers: Submit pressed again");
+    await sleep(5000);
+    const x = btn();
+    if (x && x.isConnected && visible(x) && !ashbyBusy(x) && !errorsShown() && !(g.__lazyPick && g.__lazyPick.captcha() === "pending")) {
+      await ashbySettled();
+      const y = btn();
+      if (y && !ashbyBusy(y)) { log("info", "Ashby did not react to Submit: pressed once more"); press(); }
+    }
+  }
+  g.__lazyGhFix.submitPending = () => holding || waiting || (!!repressAt && Date.now() - repressAt < 25000);
   const startedAt = Date.now();
   // Is this the tab of a running run? (asked again as the run moves on)
   function readRun() {
@@ -719,7 +754,9 @@
     held = location.href;
     e.preventDefault();
     e.stopImmediatePropagation();
-    const go = () => { try { b.click(); } catch (x) {} };
+    holding = true;
+    const press = () => { holding = false; repressAt = Date.now(); try { b.click(); } catch (x) {} };
+    const go = () => { if (ASHBY) ashbyPress(b, press); else press(); };
     const timer = setTimeout(go, 15000);
     assist("before Submit").then(() => { clearTimeout(timer); setTimeout(go, 400); }, () => { clearTimeout(timer); go(); });
   }, true);
