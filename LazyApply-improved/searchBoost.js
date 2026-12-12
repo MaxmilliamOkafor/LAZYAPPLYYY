@@ -80,6 +80,16 @@
       .replace(/front[\s-]?end/g, "frontend")
       .replace(/back[\s-]?end/g, "backend")
       .replace(/full[\s-]?stack/g, "fullstack")
+      // One spelling for the same thing: "Pre-Sales" = "Presales", "Cyber
+      // Security" = "Cybersecurity", "Co-ordinator" = "Coordinator"; and
+      // standards kept whole, so "SOC 2" is not an "SoC" chip job and the
+      // "2" is not read as a level.
+      .replace(/\bpre[\s-]?sales\b/g, "presales")
+      .replace(/\bcyber[\s-]?security\b/g, "cybersecurity")
+      .replace(/\bco[\s-]ordinat/g, "coordinat")
+      .replace(/\bsoc[\s-]?(?:2|ii)\b/g, " soc2 ")
+      .replace(/\biso[\s/-]?(?:iec[\s-]?)?(\d{4,5})\b/g, " iso$1 ")
+      .replace(/\bnis[\s-]?2\b/g, " nis2 ")
       .replace(/<[^>]+>/g, " ")
       .replace(/&[a-z#0-9]+;/g, " ")
       .replace(/[^a-z0-9]+/g, " ")
@@ -88,7 +98,46 @@
   const words = (s) => norm(s).split(" ").filter(Boolean);
   // "Machine Learning Engineer" and "ML Engineer" are the same job: titles
   // (searched and found) read "machine learning" as "ML".
-  const titleText = (t) => String(t || "").replace(/\bmachine[\s-]+learning\b/gi, "ML");
+  // German job words: "Projektleiter:in", "Projektmanager/in", "Projektleiterin"
+  // = "Projektleiter"; compounds are split after a known first part, so
+  // "Datenschutz" also finds "Datenschutzbeauftragter" and
+  // "Informationssicherheit" finds "Informationssicherheitsbeauftragte(r)".
+  const DE_FIRST = "datenschutz|informationssicherheit|it-sicherheit|cybersicherheit|sicherheit|risiko|compliance|projekt|prozess|anforderungs|kunden|revisions|governance|management";
+  const DE_LAST = /([a-zäöü]{4,}?)(regulatorik|revision|sicherheit|compliance)\b/gi;
+  const DE_SPLIT = new RegExp("\\b(" + DE_FIRST + ")s?(?=[a-zäöü]{4,})", "gi");
+  const titleText = (t) =>
+    String(t || "")
+      .replace(/\bmachine[\s-]+learning\b/gi, "ML")
+      .replace(/([a-zäöüß]{3})(?:[:*_/]|\(|\s?\/\s?)in(?:nen)?\)?(?=[\s,;)(-]|$)/gi, "$1")
+      .replace(/\b([a-zäöüß]{4,}(?:er|or|ent|ant))in(?:nen)?\b/gi, "$1")
+      .replace(DE_SPLIT, "$1 ").replace(DE_SPLIT, "$1 ").replace(DE_SPLIT, "$1 ")
+      .replace(DE_LAST, (m, a, b) => (/s$/i.test(a) && a.length > 5 ? a.slice(0, -1) : a) + " " + b);
+  // Acronyms and their long forms are the same job: a job title gets the
+  // other form added, so "GRC" finds "Governance, Risk & Compliance Analyst"
+  // and "Third Party Risk" finds "TPRM Analyst". Job titles only.
+  const ACRONYMS = [
+    ["GRC", /\bgovernance,?\s*risk,?\s*(?:and|&|\+)?\s*compliance\b/i],
+    ["TPRM", /\bthird[\s-]party\s+risk(?:\s+management)?\b/i],
+    ["DPO", /\bdata\s+protection\s+officer\b/i],
+    ["AML", /\banti[\s-]?money[\s-]?laundering\b/i],
+    ["KYC", /\bknow\s+your\s+(?:customer|client)\b/i],
+    ["SOX", /\bsarbanes[\s-]?oxley\b/i],
+    ["PMO", /\bproject\s+management\s+office\b/i],
+    ["ISMS", /\binformation\s+security\s+management\s+system/i],
+    ["MLOps", /\bmachine\s+learning\s+operations\b/i],
+    ["BCM", /\bbusiness\s+continuity\s+management\b/i],
+  ];
+  const LONG_FORM = { GRC: "Governance Risk Compliance", TPRM: "Third Party Risk Management", DPO: "Data Protection Officer", AML: "Anti Money Laundering", KYC: "Know Your Customer", SOX: "Sarbanes Oxley", PMO: "Project Management Office", ISMS: "Information Security Management System", MLOps: "MLOps", BCM: "Business Continuity Management" };
+  function jobTitleText(t) {
+    let x = titleText(t);
+    const add = [];
+    for (const [a, re] of ACRONYMS) {
+      const hasShort = new RegExp("\\b" + a + "\\b", "i").test(x);
+      if (re.test(x) && !hasShort) add.push(a);
+      else if (hasShort && !re.test(x) && a !== "MLOps") add.push(LONG_FORM[a]);
+    }
+    return add.length ? x + add.map((a) => " (" + a + ")").join("") : x;
+  }
 
   const SENIORITY = new Set(["senior","sr","junior","jr","lead","staff","principal","mid","level","entry","graduate","grad","intern","internship","associate","head","i","ii","iii","iv","1","2","3"]);
   const FILLER = new Set(["a","an","the","of","and","or","for","in","at","to","with","remote","hybrid","onsite","job","jobs","role"]);
@@ -117,10 +166,26 @@
     analyst: ["analyst","specialist","associate"],
     specialist: ["specialist","analyst"],
     officer: ["officer","analyst","specialist"],
-    consultant: ["consultant","advisor","adviser","specialist"],
+    consultant: ["consultant","consultante","advisor","adviser","specialist"],
     manager: ["manager","lead","leader"],
     audit: ["audit","auditor","auditing","audits"],
-    auditor: ["auditor","audit","auditing"],
+    auditor: ["auditor","auditing"],
+    program: ["program","programme"],
+    solutions: ["solutions","solution"],
+    solution: ["solution","solutions"],
+    project: ["project","projects"],
+    fonctionnel: ["fonctionnel","fonctionnelle"],
+    sales: ["sales","presales"],
+    programme: ["programme","program"],
+    cyber: ["cyber","cybersecurity"],
+    cybersecurity: ["cybersecurity","cyber"],
+    risk: ["risk","risks"],
+    // French and German plurals / spellings.
+    projet: ["projet","projets"],
+    risques: ["risques","risque"],
+    risque: ["risque","risques"],
+    analyste: ["analyste","analyst"],
+    beauftragter: ["beauftragter","beauftragte"],
   };
   // Skills worth spotting inside job descriptions. A searched skill from this
   // list may match the description when the job title is technical.
@@ -156,6 +221,12 @@
   }
 
   const hasAny = (set, list) => list.some((a) => set.has(a));
+  // Selling jobs: left out unless their words were searched or the title
+  // holds the searched phrase exactly ("SDR Enablement Manager").
+  const SELLING_RE = /\b(account executive|sales (?:representative|rep|executive|development|associate|consultant|advisor)|business development (?:representative|executive))\b/;
+  const SELLING_TEAM_RE = /\b(inside sales|sdr|bdr)\b/;
+  // Driving, care and shop-floor jobs: always left out unless searched.
+  const NOT_OFFICE_RE = /\b(cdl|(?:truck|delivery|van|bus|route|courier|class a|forklift) drivers?|forklift|warehouse associate|cashier|caregiver|nurse|rn|lpn|cna)\b/;
 
   // Extra points for jobs most likely to turn into a finished application
   // and a reply: forms that need no account, and recent postings.
@@ -174,7 +245,7 @@
   // 0 = no match. Title matches score higher than description matches.
   // A job's title words, worked out once (jobs are cached between searches).
   const titleWords = (job) =>
-    job._tw && job._twFor === job.title ? job._tw : ((job._twFor = job.title), (job._nt = norm(titleText(job.title))), (job._tw = new Set(job._nt.split(" ").filter(Boolean))));
+    job._tw && job._twFor === job.title ? job._tw : ((job._twFor = job.title), (job._nt = norm(jobTitleText(job.title))), (job._tw = new Set(job._nt.split(" ").filter(Boolean))));
 
   // Searched titles grouped by a word the job title must contain, so each job
   // is only checked against the few titles it could match (156 titles x 50,000
@@ -210,11 +281,23 @@
     const technical = [...tw].some((w) => TECHNICAL_TITLE.has(w));
     if (m.wantsRole && ![...tw].some((w) => ROLE.has(w) || w === "architect" || w === "scientist")) return 0;
     if (m.levels && m.levels.some((alts) => !hasAny(tw, alts))) return 0;
+    // The searched words, side by side, exactly: "Sales & Solutions Engineer",
+    // "VP, Data Engineer" (a bank's title for an engineer), "Machine Learning
+    // Operations (MLOps) Engineer" are what was searched.
+    const exact = !!(m.nraw && (" " + job._nt + " ").includes(" " + m.nraw + " "));
+    // A sales, driving or shop-floor job is not an analyst / engineer job of
+    // the searched field ("Account Executive – Compliance Specialist", "CDL
+    // driver (Operations Specialist)"), unless those words were searched.
+    const searchedAny = (x) => x && x[0].split(" ").some((w) => m.core.includes(w));
+    const nm = NOT_OFFICE_RE.exec(job._nt);
+    if (nm && !searchedAny(nm)) return 0;
+    const sm = SELLING_RE.exec(job._nt) || (!exact && SELLING_TEAM_RE.exec(job._nt));
+    if (sm && !searchedAny(sm)) return 0;
     // "Software Engineer" / "Python Developer" searched: people-manager roles
     // ("Senior Manager, Software Engineering") only when a manager was searched.
-    if (m.wantsRole && !m.managerial && hasAny(tw, PEOPLE_MANAGER)) return 0;
+    if (m.wantsRole && !m.managerial && hasAny(tw, exact ? PEOPLE_MANAGER.filter((w) => w !== "vp" && w !== "president") : PEOPLE_MANAGER)) return 0;
     // "Data Engineer" searched: not "Data Center Engineer, Sales" (unless sales was searched).
-    if (m.wantsRole && ["sales","account","marketing","recruiter"].some((w) => tw.has(w) && !m.core.includes(w))) return 0;
+    if (m.wantsRole && !exact && ["sales","account","marketing","recruiter"].some((w) => tw.has(w) && !m.core.includes(w))) return 0;
     const kw = new Set(job.kw || []);
     const skillOnly = (!m.wantsRole && m.core.length === 1) || (m.wantsRole && softwareTitle(tw));
     let score = 20;
@@ -235,7 +318,7 @@
     // The last searched word must be followed by a role word in the same part
     // of the title, at most two words later ("Data Platform Engineer"), or the
     // title reads "Engineer, Data".
-    if (m.wantsRole && m.core.length && m.core.every((c) => hasAny(tw, SYNONYMS[c] || [c])) && !roleNear(job.title, m.core)) return 0;
+    if (!exact && m.wantsRole && m.core.length && m.core.every((c) => hasAny(tw, SYNONYMS[c] || [c])) && !roleNear(job.title, m.core)) return 0;
     titleWords(job);
     if (job._nt.includes(m.nraw != null ? m.nraw : norm(titleText(m.raw)))) score += 10;
     score -= Math.min(5, Math.max(0, tw.size - 5));
@@ -288,10 +371,32 @@
     }
     return true;
   }
+  // Which searched keywords may be found in a job's text rather than its
+  // title: a skill ("Python"), a role with its field ("Data Engineer"), or a
+  // standard / regulation ("ISO 27001", "SOC 2", "DORA", "AML", "EU AI Act").
+  // Ordinary words and job names ("Technology", "Onboarding", "Compliance
+  // Analyst") are in almost every job's text, so only the title counts.
+  const TEXT_TERM_NOT = new Set(["pmo", "dpo"]);
+  function textWorthy(m) {
+    const raw = String(m.raw || "").trim();
+    if (m.core.length === 1 && SKILLS.has(m.core[0])) return true;
+    if (m.wantsRole && m.core.length) return true;
+    if (TEXT_TERM_NOT.has(norm(raw))) return false;
+    return /\d/.test(raw) || /^[A-Z][A-Z&/-]{1,5}$/.test(raw) || /^eu ai act$|^regtech$/i.test(raw);
+  }
   function textFits(job, titles) {
     const tw = titleWords(job);
-    return titles.some((m) => !m.wantsRole || ([...tw].some((w) => ROLE.has(w)) && !hasAny(tw, MANAGER_WORDS) && (m.managerial || !hasAny(tw, PEOPLE_MANAGER)) && fieldFits(tw, m)));
+    // A sales, driving or care job is not found by its text.
+    if (NOT_OFFICE_RE.test(job._nt) || SELLING_RE.test(job._nt)) return false;
+    return titles.some((m) =>
+      m.wantsRole
+        ? [...tw].some((w) => ROLE.has(w)) && !hasAny(tw, MANAGER_WORDS) && (m.managerial || !hasAny(tw, PEOPLE_MANAGER)) && fieldFits(tw, m)
+        : m.core.length === 1 && SKILLS.has(m.core[0])
+          ? true
+          // A standard / regulation in the text: only for a job in a related field.
+          : [...tw].some((w) => TECHNICAL_TITLE.has(w) || TERM_FIELD.has(w)));
   }
+  const TERM_FIELD = new Set(["compliance","risk","risks","audit","auditor","governance","grc","privacy","legal","counsel","regulatory","regulation","assurance","controls","control","cybersecurity","cyber","it","technology","information","isms","quality","consultant","consulting","analyst","officer","program","programme","project","sustainability","esg","reporting","fraud","aml","kyc","financial","crime","sanctions","trust","safety","resilience","continuity","vendor","supplier","tprm","solutions","presales","implementation"]);
   function softwareTitle(tw) {
     return hasAny(tw, SOFTWARE_WORDS) && !hasAny(tw, MANAGER_WORDS);
   }
@@ -299,7 +404,7 @@
   function roleNear(title, core) {
     const last = SYNONYMS[core[core.length - 1]] || [core[core.length - 1]];
     const first = SYNONYMS[core[0]] || [core[0]];
-    const parts = titleText(title).split(/,|\s[-–|/]\s|\(|\)|\bfor\b|\bof\b|:/i).map((x) => words(x).filter((w) => !FILLER.has(w)));
+    const parts = jobTitleText(title).split(/,|\s[-–|/]\s|\(|\)|\bfor\b|\bof\b|:/i).map((x) => words(x).filter((w) => !FILLER.has(w)));
     for (let a = 0; a < parts.length; a++) {
       const ws = parts[a];
       for (let i = 0; i < ws.length; i++) {
@@ -341,7 +446,7 @@
       return ws.filter((w, i) => keep(w, i, ws));
     };
     // French gender forms: "Consultant(e) Fonctionnel(le)", "Chargé·e".
-    const clean = titleText(title).replace(/\((?:e|le|ne|se|re|ère|euse|rice|trice|in|nnes?)\)|[·.](?:e|le|ne)\b/gi, "");
+    const clean = jobTitleText(title).replace(/\((?:e|le|ne|se|re|ère|euse|rice|trice|in|nnes?)\)|[·.](?:e|le|ne)\b/gi, "");
     const parts = clean.split(/,|\s[-–|/]\s|\(|\)|\bof\b|\bfor\b|:/i);
     const raw = parts
       .map((x) => ({ ws: kept(x), head: kept(x.split(/\s(?:&|and)\s/i)[0]) }))
@@ -776,6 +881,7 @@
   // step, up to a week (the dashboard says how far).
   const HOUR = DAY / 24;
   const WIDEN_STEPS = [5, 10, 15, 20, 30, 45, 60, 180, 360, 720, 1440, 2880, 4320, 10080].map((m) => m * 60000);
+  const STRICT_WINDOWS = true; // never show jobs older than the Date Posted choice
   const MIN_IN_WINDOW = 10; // widen an hour window only when it has fewer jobs than this
   // A minute window (under an hour) is what was asked for: it widens only when
   // it holds no job at all, and then in small steps (20, 30, 45 minutes...).
@@ -2652,10 +2758,11 @@
   function filterTitles(keywordList, jobTitles, texts) {
     const compiled = splitKeywords(keywordList).map(compileTitle).filter((m) => m.core.length || m.wantsRole);
     if (!compiled.length) return (jobTitles || []).map(() => true);
-    const idx = Array.isArray(texts) ? textIndex(splitKeywords(keywordList)) : null;
+    const textTitles = compiled.filter(textWorthy);
+    const idx = Array.isArray(texts) && textTitles.length ? textIndex(textTitles.map((m) => m.raw)) : null;
     return (jobTitles || []).map((t, i) => {
       const job = { title: String(t || ""), kw: [] };
-      return compiled.some((m) => matchScore(job, m) > 0) || !!(idx && textFits(job, compiled) && textHit(plainText(t + " " + (texts[i] || "")), idx));
+      return compiled.some((m) => matchScore(job, m) > 0) || !!(idx && textFits(job, textTitles) && textHit(plainText(t + " " + (texts[i] || "")), idx));
     });
   }
 
@@ -2873,7 +2980,7 @@
     // Minute / hour windows read further back, to widen only if nothing is found.
     const asked = windowMs(q.timeFilter);
     const subDay = !!(asked && asked < DAY);
-    const win = subDay ? WIDEN_STEPS[WIDEN_STEPS.length - 1] : asked;
+    const win = subDay && !STRICT_WINDOWS ? WIDEN_STEPS[WIDEN_STEPS.length - 1] : asked;
     // A week or month search does not need a copy from the last half hour:
     // re-reading every board each time used Greenhouse's whole allowance.
     const maxAge = subDay ? (asked <= HOUR ? Math.max(2 * 60000, Math.round(asked / 3)) : 10 * 60000)
@@ -2945,6 +3052,7 @@
       }
     };
     const skillTitles = titles.filter((m) => m.core.length === 1 && SKILLS.has(m.core[0]));
+    const textTitles = titles.filter(textWorthy);
     // ---- keyword in the text
     let textOn = false, tnow = textNow;
     const textWait = []; // jobs whose page is to be read, newest first
@@ -2961,7 +3069,7 @@
     };
     // Not matched by its title: by its text, if that is known or can be read.
     const byText = (j) => {
-      if (!textOn || !recent(j) || !textFits(j, titles)) return;
+      if (!textOn || !recent(j) || !textFits(j, textTitles)) return;
       const hit = j.tx && j.txv === tnow.key ? j.tx : textHit(norm([j.title, j.company, j.department].join(" ")), tnow.idx);
       if (hit) return cheap(j) ? keepText(j, hit) : undefined;
       if (j.txv != null || !/^(greenhouse|workday|lever)$/.test(j.platform) || textSeen.size >= TEXT_LIMIT * 2) return;
@@ -3057,8 +3165,8 @@
     const work = async () => {
       const learned = await getLearned();
       const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
-      const raw = titles.map((m) => m.raw);
-      textOn = !off.has("fulltext");
+      const raw = textTitles.map((m) => m.raw);
+      textOn = !off.has("fulltext") && raw.length > 0;
       tnow = useText(textOn ? raw : []);
       const boardWork = [];
       const mark = (name) => { st.timing[name] = Date.now() - started; };
@@ -3175,7 +3283,9 @@
     if (!st.done) work().catch(() => {}).then(() => { st.done = true; st.ms = Date.now() - started; wake(); });
 
     const inside = (p, w) => !p.j.dayPrecision && p.j.posted && Date.now() - p.j.posted <= w && !(w < HOUR && p.j.editedOnly);
-    const dayInside = (p, w) => p.j.dayPrecision && (p.j.ageDays || 0) <= Math.max(0, Math.floor(w / DAY) - 1);
+    // A day-only date ("Posted Today") cannot be placed inside a window of
+    // minutes or hours: such jobs count only once the window is a whole day.
+    const dayInside = (p, w) => w >= DAY && p.j.dayPrecision && (p.j.ageDays || 0) <= Math.max(0, Math.floor(w / DAY) - 1);
     /** Jobs found since the last call; waits up to waitMs for some. */
     st.take = async (waitMs) => {
       st.touched = Date.now();
@@ -3197,7 +3307,9 @@
         // holds too few jobs, one step wider at a time (the page says so).
         if (st.done && st.taken == null) {
           const have = (w) => handed + ready.filter((p) => inside(p, w)).length;
-          used = [asked, ...WIDEN_STEPS.filter((w) => w > asked)].find((w) => have(w) >= minInWindow(asked, limit)) || WIDEN_STEPS[WIDEN_STEPS.length - 1];
+          // Max, 12 Dec 2026: the window chosen is the window shown. A quiet
+          // hour gives few (or no) jobs, never older ones.
+          used = STRICT_WINDOWS ? asked : [asked, ...WIDEN_STEPS.filter((w) => w > asked)].find((w) => have(w) >= minInWindow(asked, limit)) || WIDEN_STEPS[WIDEN_STEPS.length - 1];
           st.taken = used;
         }
         batch = ready.filter((p) => inside(p, used) || (st.done && dayInside(p, used)));
@@ -3279,6 +3391,7 @@
   const api = {
     _aaJob: (h) => aaJob(h), _aaCountry: (l) => aaCountry(l), _searchAiApply: (k, l, d, w) => searchAiApply(k, l, d, w), _compileLocation: (x) => compileLocation(x),
     searchJobs,
+    windowMs,
     // Country code of a job's place text ("Galway, Ireland", "IRL - Galway", "Limerick"), or null.
     countryOf: (text) => {
       const t = " " + norm(text).replace(/\birl\b/g, "ireland").replace(/\bgbr\b/g, "uk") + " ";
