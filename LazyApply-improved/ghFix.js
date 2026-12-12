@@ -207,9 +207,72 @@
   const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || /\*\s*$/.test(q);
   function answers() { return g.__lazyAnswers || null; }
   function profile() { return g.__lazyAnsProfile || { resume_data: {} }; }
+  // The job's place from the page's own job data (schema.org JobPosting):
+  // "New York City, New York, United States".
+  function ldPlace() {
+    for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const d = JSON.parse(s.textContent);
+        for (const x of [].concat((d && d["@graph"]) || d)) {
+          if (!x || !/JobPosting/.test([].concat(x["@type"] || "").join(" "))) continue;
+          const parts = [].concat(x.jobLocation || []).map((l) => {
+            const a = (l && l.address) || {};
+            const c = a.addressCountry && typeof a.addressCountry === "object" ? a.addressCountry.name : a.addressCountry;
+            return [a.addressLocality, a.addressRegion, c].filter(Boolean).join(", ");
+          }).filter(Boolean);
+          if (parts.length) return parts.join("; ");
+        }
+      } catch (e) {}
+    }
+    return "";
+  }
   function jobPlace() {
+    // Ashby (12 Dec 2026, Clera): no location box the selectors below know,
+    // so "work authorization to work in that country?" had no country.
+    if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) { const p = ldPlace(); if (p) return p; }
     const el = document.querySelector('.job__location, .location, [class*="job-location"], .posting-categories .location, [class*="_location"]');
-    return el ? el.textContent : "";
+    return (el && el.textContent.trim()) ? el.textContent : ldPlace();
+  }
+
+  // ------------------------------------------------- your contact details --
+  // Ashby (12 Dec 2026, Clera): LazyApply attached the CV and pressed Submit
+  // with Name, Email and LinkedIn empty, and the job was skipped. A box that
+  // asks for your own name, email, phone or profile link is filled from your
+  // LazyApply profile. Anyone else's details (a referrer, a reference) are not.
+  const CONTACT = [
+    ["first", /^(legal |preferred )?first name$|^given name$|^forename$/],
+    ["last", /^(legal )?(last name|surname|family name)$/],
+    ["name", /^(your )?(full |legal )?name$|^name and surname$|^first and last name$/],
+    ["email", /^(your )?e ?mail( address)?$/],
+    ["phone", /^(your )?(mobile |cell |contact )?(phone|telephone)( number)?$|^mobile( number)?$/],
+    ["linkedin", /^(your )?linked ?in( profile)?( url| link)?$/],
+    ["github", /^(your )?git ?hub( profile)?( url| link)?$/],
+    ["website", /^(your )?(personal )?(website|portfolio)( url| link| website)?$/],
+  ];
+  function contactKind(q) {
+    const n = norm(q).replace(/\s+(required|optional)$/, "");
+    const hit = CONTACT.find(([, re]) => re.test(n));
+    return hit ? hit[0] : "";
+  }
+  function contactValue(kind) {
+    const r = profile().resume_data || {};
+    const me = r.personalInformation || {}, m = r.miscellaneous || {};
+    const first = String(me.firstName || "").trim(), last = String(me.lastName || "").trim();
+    if (kind === "first") return first;
+    if (kind === "last") return last;
+    if (kind === "name") return first && last ? first + " " + last : "";
+    if (kind === "email") return String(me.email || "").trim();
+    if (kind === "phone") {
+      const digits = String(me.phoneNumber || "").replace(/\D/g, "");
+      if (!digits) return "";
+      if (/^\+/.test(String(me.phoneNumber).trim())) return "+" + digits;
+      const dial = (/_(\d{1,4})$/.exec(String(me.countryCode || "")) || [])[1];
+      return dial ? "+" + dial + digits.replace(/^0/, "") : digits;
+    }
+    if (kind === "linkedin") return String(m.linkedinUrl || "").trim();
+    if (kind === "github") return String(m.githubUrl || "").trim();
+    if (kind === "website") return String(m.portfolioUrl || m.otherUrl || "").trim();
+    return "";
   }
   // A number box takes digits only: "60000 EUR" left it empty.
   const numberOnly = (v) => { const m = /\d[\d,. ]*/.exec(String(v)); return m ? m[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, "") : ""; };
@@ -355,6 +418,13 @@
         if (q && A.isStartQuestion(q)) out.push({ kind: "date", el, q });
       }
     }
+    for (const el of document.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"], input[type="url"], input:not([type])')) {
+      if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox" || out.some((x) => x.el === el)) continue;
+      const q = questionOf(el);
+      const kind = q && contactKind(q);
+      const v = kind && contactValue(kind);
+      if (v) out.push({ kind: "contact", el, q, v });
+    }
     if (A && A.textAnswer) {
       for (const el of document.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) {
         if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
@@ -374,6 +444,11 @@
       return it.el.checked;
     }
     if (it.kind === "date") return pickDate(it.el, q);
+    if (it.kind === "contact") {
+      setText(it.el, it.v);
+      log("info", '"' + q.slice(0, 80) + '": from your profile');
+      return it.el.value.trim() !== "";
+    }
     if (it.kind === "agree") {
       it.el.click();
       if (it.el.checked) log("info", 'accepted the notice "' + q.slice(0, 80) + '"');
@@ -593,7 +668,7 @@
     } catch (e) {} finally { assisting = false; }
   }
 
-  g.__lazyGhFix = { restoreTyped, typed, cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation };
+  g.__lazyGhFix = { restoreTyped, typed, cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation, jobPlace, contactKind, contactValue };
   if (!ATS_HOST.test(location.hostname)) return;
   if (/(^|\.)lever\.co$/i.test(location.hostname)) {
     document.addEventListener("input", (e) => {
