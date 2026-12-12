@@ -844,7 +844,47 @@
       return false;
     }
   }
+  // A captcha that opened only AFTER Submit (Ashby's reCAPTCHA picture
+  // challenge, 12 Dec 2026): the job used to be dropped as "no confirmation"
+  // while the challenge waited. Now the run waits up to 3 minutes for you to
+  // solve it, then looks for the confirmation again. Never solved for you.
+  async function afterSubmitCaptcha() {
+    const P = self.__lazyPick;
+    if (!P || P.captcha() !== "pending") return false;
+    try { if (self.__lazyDbg) self.__lazyDbg.log("job", "info", "The site showed a captcha after Submit: waiting for you to solve it"); } catch (e) {}
+    const say = (m) => { try { chrome.storage.local.get("automationTabId", (r) => { if (r && r.automationTabId) chrome.runtime.sendMessage({ type: "AUTOMATION_CONTROL_TAB", tabId: r.automationTabId, message: Object.assign({ atsForm: true }, m) }, () => void chrome.runtime.lastError); }); } catch (e) {} };
+    // The job's clock does not run while it waits for you.
+    const hold = () => { try { chrome.runtime.sendMessage({ type: "LAZY_TAILOR_HOLD" }, () => void chrome.runtime.lastError); } catch (e) {} };
+    hold();
+    const beat = setInterval(hold, 10000);
+    let solved = false;
+    try { solved = await P.waitCaptcha(say, 180000); } finally { clearInterval(beat); hold(); }
+    if (!solved) return false;
+    for (let t = 0; t < 30000; t += 1000) {
+      await new Promise((r) => setTimeout(r, 1000));
+      if (confirmedPage(document)) return true;
+    }
+    return false;
+  }
+  // The page's own second pass (ghFix.js) held Submit to finish the form and
+  // has not sent it yet, or sent it only seconds ago: wait for it (at most
+  // 45 s) before judging the page.
+  async function heldSubmit() {
+    const G = self.__lazyGhFix;
+    if (!G || !G.submitPending || !G.submitPending()) return;
+    try { if (self.__lazyDbg) self.__lazyDbg.log("job", "info", "Submit is being pressed again after the form was finished: waiting for the site's answer"); } catch (e) {}
+    for (let t = 0; t < 45000 && G.submitPending() && !confirmedPage(document); t += 500) await new Promise((r) => setTimeout(r, 500));
+  }
   function noConfirm(fallback) {
+    const G = self.__lazyGhFix;
+    if (G && G.submitPending && G.submitPending() && !noConfirm.heldWait) {
+      noConfirm.heldWait = true;
+      return heldSubmit().then(() => noConfirm(fallback), () => noConfirm(fallback));
+    }
+    if (self.__lazyPick && self.__lazyPick.captcha && self.__lazyPick.captcha() === "pending" && !noConfirm.waited) {
+      noConfirm.waited = true;
+      return afterSubmitCaptcha().then(() => noConfirm(fallback), () => noConfirm(fallback));
+    }
     if (confirmedPage(document)) {
       try { if (self.__lazyDbg) { self.__lazyDbg.log("job", "info", "The site confirmed the application after Submit: recorded as applied"); self.__lazyDbg.flush(); } } catch (e) {}
       return new Promise((done) => {
