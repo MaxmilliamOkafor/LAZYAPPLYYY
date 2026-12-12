@@ -36,7 +36,7 @@
   // open: what opens the form (in the page, or a link to the form's page).
   // form: the application form once open. stop: a wall the run cannot pass.
   const SITES = [
-    { id: "teamtailor", host: /(^|\.)teamtailor\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
+    { id: "teamtailor", host: /(^|\.)teamtailor\.com$|^careers\.aqemia\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
     { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "form", "spl-form"] },
     { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'] },
     { id: "talemetry", host: /^apply\.(app\.jobvite|talemetry)\.com$/i, open: [], form: ["form"] },
@@ -44,7 +44,7 @@
     { id: "pinpoint", host: /(^|\.)pinpointhq\.com$/i, open: ['a.external-button[href$="/applications/new"]', 'a[href$="/applications/new"]'], form: ["form#application-form"] },
     { id: "personio", host: /(^|\.)jobs\.personio\.(de|com)$/i, open: ['a.action-form-toggle[href*="/apply"]', 'a.action-btn-wrapper[href*="/apply"]', 'a[href$="/apply"]'], form: ['form[class*="DynamicForm_formContainer"]', 'form:has(input[name="first_name"])'] },
     { id: "softgarden", host: /(^|\.)softgarden\.(io|de)$/i, open: ['a[href*="applyonline/click?jp="]', "a#applynow", "a.bewerben-btn"], form: ['form:has(button.btn-submit)', "form"] },
-    { id: "recruitee", host: /(^|\.)recruitee\.com$/i, open: ['button[data-testid="header-tab-apply-button"]', 'button[data-cy="apply-button"]'], form: ["form#offer-application-form"] },
+    { id: "recruitee", host: /(^|\.)recruitee\.com$|^careers\.hostaway\.com$|^jobs\.synera\.ai$/i, open: ['button[data-testid="header-tab-apply-button"]', 'button[data-cy="apply-button"]'], form: ["form#offer-application-form"] },
     { id: "breezy", host: /(^|\.)breezy\.hr$/i, open: ['a.button.apply[href$="/apply"]', 'a.button[href$="/apply"]'], form: ['form:has(input[name="cName"])', 'form:has(input[name="cEmail"])'] },
     { id: "bamboohr", host: /(^|\.)bamboohr\.com$/i, open: ['[data-bi-id="careers-site-apply-button"]'], form: ["form#job-application-form"] },
     { id: "hibob", host: /(^|\.)careers\.hibob\.com$/i, open: ["a.mat-mdc-tab-link.application", 'button.primary[type="button"]:not([id])'], form: ["form.form-root"], multiForm: true },
@@ -514,6 +514,10 @@
       if (el.id === "lazyapply-ats-status" || el.closest("#lazyapply-ats-status")) continue;
       // Honeypots ("leave this empty", off-screen, name website with "for robots").
       if (/robot|honeypot|leave (this )?(field )?(blank|empty)/i.test(labelText(el) + " " + (el.className || "")) || el.getAttribute("tabindex") === "-1" && !visible(el)) continue;
+      // Breezy's hidden spam traps: an answer there marks the application as spam.
+      if (/^hp_/i.test(el.name || "") || el.closest(".apply-field-extra")) continue;
+      // Breezy's work history / education rows are filled from the profile (breezyExtras), never by the AI.
+      if (SITE && SITE.id === "breezy" && el.closest('li[ng-repeat*="work_history"], li[ng-repeat*="education"]')) continue;
       if (type === "file") {
         done.add(el);
         const what = labelText(el) + " " + (el.name || "") + " " + (el.id || "") + " " + (el.accept || "");
@@ -735,6 +739,8 @@
     }
     return null;
   }
+  // A Submit button that still says "Submitting..." / "Sending...": the send is not finished.
+  const submitBusy = () => deepAll(document, "button, input[type='submit']").some((e) => visible(e) && /^(submitting|sending|processing|please wait|uploading)/i.test(norm(e.innerText || e.value || "")));
   function submitButton(root) {
     if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s) return s; }
     const inForm = buttons(root).filter((x) => T.submit.test(textOf(x)) || (x.type === "submit" && !T.next.test(textOf(x)) && !/search|filter|subscribe|sign ?in|log ?in/i.test(textOf(x))));
@@ -743,6 +749,56 @@
   function nextButton(root) {
     if (SITE && SITE.next) { const s = firstOf(document, SITE.next); if (s) return s; }
     return buttons(root).find((x) => T.next.test(textOf(x))) || buttons(document).find((x) => T.next.test(textOf(x)) && x.closest("form, main, [role=main], [class*='apply' i]")) || null;
+  }
+
+  // ------------------------------------------------------------ Breezy --
+  // Work history and education are rows added with "add position" / "add
+  // education" (up to 3 each, from the profile), and the salary is asked per
+  // year. Rows Breezy already filled from the CV are left as they are.
+  const ymd = (d) => { const m = String(d || "").match(/^(\d{4})-(\d{2})(?:-(\d{2}))?/); return m ? m[1] + "-" + m[2] + "-" + (m[3] || "01") : ""; };
+  async function breezyRows(button, rowSel, items, fill) {
+    let done = 0;
+    for (const it of items.slice(0, 3)) {
+      let rows = document.querySelectorAll(rowSel);
+      if (rows.length <= done) {
+        const add = [...document.querySelectorAll("a, button")].find((x) => visible(x) && norm(x.textContent).toLowerCase() === button);
+        if (!add) break;
+        const n = rows.length;
+        add.click();
+        await waitFor(() => document.querySelectorAll(rowSel).length > n, 2000, 200);
+        rows = document.querySelectorAll(rowSel);
+        if (rows.length <= n) break;
+      }
+      const row = rows[done];
+      const box = (k) => row.querySelector('[ng-model$=".' + k + '"]');
+      const put = (k, v) => { const e = box(k); if (e && v && !norm(e.value)) setNative(e, String(v)); };
+      fill(put, it);
+      done++;
+      await sleep(300);
+    }
+    return done;
+  }
+  async function breezyExtras(p) {
+    if (!SITE || SITE.id !== "breezy") return;
+    const rd = (p && p.resume_data) || {};
+    try {
+      const per = document.querySelector('select[ng-model="candidate.salary.period"]');
+      const yearly = per && [...per.options].find((o) => /yearly$/i.test(String(o.value)));
+      if (yearly && per.value !== yearly.value) setNative(per, yearly.value);
+      const jobs = (rd.workExperience || []).filter((w) => w && (w.company || w.jobTitle));
+      const n1 = await breezyRows("add position", 'li[ng-repeat*="work_history"]', jobs, (put, w) => {
+        put("company_name", w.company); put("title", w.jobTitle); put("summary", w.description);
+        put("date_start", ymd(w.startDate)); if (!w.currentlyWorkHere) put("date_end", ymd(w.endDate));
+      });
+      const eds = (rd.education || []).filter((e) => e && e.institution && e.institution.name);
+      const n2 = await breezyRows("add education", 'li[ng-repeat*="education"]', eds, (put, e) => {
+        const dg = e.degree || {};
+        const spec = Array.isArray(dg.specialization) ? dg.specialization.join(", ") : dg.specialization;
+        put("school_name", e.institution.name); put("field_of_study", spec || dg.degreeName); put("summary", dg.degreeName);
+        put("date_start", ymd(e.startDate)); put("date_end", ymd(e.endDate));
+      });
+      if (n1 || n2) log("info", "Breezy: " + n1 + " work history and " + n2 + " education rows filled from the profile");
+    } catch (e) { log("warn", "Breezy rows: " + e.message); }
   }
 
   // Fill every visible question of one step. Returns the required ones left empty.
@@ -847,6 +903,7 @@
       } catch (e) {}
 
       const beforeText = pageText();
+      await breezyExtras(p);
       let missing = [];
       for (let step = 1; step <= 10; step++) {
         const root = formRoot() || document.body;
@@ -899,7 +956,18 @@
         if (f && flagged(f).length) return "errors";
         return null;
       }, 30000, 500);
-      if (outcome === "ok") {
+      // Still "Submitting..." after 30 s: the send is slow, not failed. Wait
+      // up to 20 s more for the button to change, then read the page again.
+      let late = null;
+      if (!outcome && submitBusy()) {
+        log("info", "Submit button still busy after 30 s; waiting up to 20 s more");
+        await say("Waiting for the application to finish submitting...", "");
+        await waitFor(() => !submitBusy(), 20000, 500);
+        await sleep(1500);
+        const now = pageText();
+        if ((T.success.test(now) && (!T.success.test(beforeText) || !formRoot())) || (/thank|confirmation|success|submitted|applied|danke|merci/i.test(location.pathname + location.search) && !formRoot())) late = "ok";
+      }
+      if (outcome === "ok" || late === "ok") {
         await markCompleted(p);
         log("info", "Applied");
         await say("Application submitted", "Moving to the next job...", false);

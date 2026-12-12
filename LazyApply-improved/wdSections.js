@@ -121,7 +121,7 @@
   // Workday labels each entry panel "Work-Experience-2-...", "Education-1-...",
   // "Websites-3-..." (aria-labelledby) inside a "...-section" group.
   const KIND_RE = [
-    ["work", /^work-?experience/i],
+    ["work", /^(work-?(experience|history)|professional-?(experience|history)|employment(-?history)?|previous-?employment|career-?history|experience)/i],
     ["edu", /^education/i],
     ["web", /^web-?sites?|^web-?address/i],
     ["lang", /^languages?\b/i],
@@ -130,11 +130,35 @@
     for (const [k, re] of KIND_RE) if (re.test(label)) return k;
     return "";
   };
+  // Workday's own ids name the entry: "workExperience-6--startDate".
+  const ID_KIND = { workexperience: "work", education: "edu", webaddress: "web", language: "lang", languages: "lang" };
+  function entryById(el) {
+    const own = el.id ? el : el.closest && el.closest('[id*="--"]');
+    const m = own && /^([A-Za-z]+)-(\d+)--/.exec(own.id || "");
+    const kind = m && ID_KIND[m[1].toLowerCase()];
+    if (!kind) return null;
+    const doc = el.ownerDocument || document;
+    const pre = m[1] + "-" + m[2];
+    const pres = [];
+    for (const x of doc.querySelectorAll('[id^="' + m[1] + '-"]')) {
+      const k = /^([A-Za-z]+-\d+)--/.exec(x.id);
+      if (k && pres.indexOf(k[1]) < 0) pres.push(k[1]);
+    }
+    const index = pres.indexOf(pre);
+    if (index < 0) return null;
+    // The entry's own panel: the largest part of the page holding no other entry.
+    let group = own;
+    for (let p = own.parentElement; p && p !== doc.body; p = p.parentElement) {
+      if (pres.some((q) => q !== pre && p.querySelector('[id^="' + q + '--"]'))) break;
+      group = p;
+    }
+    return { kind, index, group, section: null, byId: true };
+  }
   function entryOf(el) {
     if (!el || !el.closest) return null;
     for (let n = el.closest('[role="group"][aria-labelledby]'); n; n = n.parentElement && n.parentElement.closest('[role="group"][aria-labelledby]')) {
       const label = n.getAttribute("aria-labelledby") || "";
-      if (/-section$/i.test(label)) return null; // in a section but not in an entry
+      if (/-section$/i.test(label)) return entryById(el); // in a section but not in an entry the labels tell
       const kind = kindOf(label);
       if (!kind) continue;
       // A group inside the entry (its dates, say) can carry the same kind:
@@ -157,7 +181,7 @@
       }
       return { kind, index, group: n, section };
     }
-    return null;
+    return entryById(el);
   }
   function groupsIn(section, kind) {
     return Array.from(section.querySelectorAll('[role="group"][aria-labelledby]')).filter((x) => {
@@ -227,15 +251,26 @@
         return null; // not a field this entry decides
     }
   }
-  function eduValue(e, field) {
+  function eduValue(e, field, opts) {
     if (!e) return null;
     const s = parseDate(e.startDate);
     const en = parseDate(e.endDate);
     switch (field) {
       case "school":
         return nameOf(e.institution);
-      case "degree":
-        return degreeText(e);
+      case "degree": {
+        // A list: the option that is this school's degree ("Bachelor's
+        // (B.A., B.S., B.B.A.)" for "Bachelor of Science in ..."), never the
+        // raw text, which no option matches.
+        const d = degreeText(e);
+        const o = opts && opts.length ? opts : null;
+        if (o && d) {
+          const A = g.__lazyAnswers;
+          const hit = (A && A.degreePick && A.degreePick(d, o, "")) || o.find((x) => String(x).trim().toLowerCase() === d.toLowerCase());
+          return hit || "";
+        }
+        return d;
+      }
       case "field":
         return fieldOfStudy(e);
       case "gpa":
@@ -320,7 +355,8 @@
           if (!E.length) keep.push(q);
           continue;
         }
-        value = eduValue(E[at.index], field);
+        const opts = Array.isArray(q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : null;
+        value = eduValue(E[at.index], field, opts);
       } else if (at.kind === "lang") {
         // Each entry gets the next language of the profile, so none repeats
         // (Workday refuses duplicate languages). Proficiency stays as answered.

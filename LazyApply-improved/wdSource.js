@@ -30,6 +30,9 @@
   const QUESTION = /how did you (hear|find|learn)|where did you (hear|find|see)|source of (this )?(application|referral)|how were you referred|^source$/i;
   const PREFER = [
     /career(s)? ?(site|web ?site|page|portal|section)|company (career|web ?site|site)|corporate (web ?site|site|career)|our (web ?site|career)|\bwebsite\b.*\bcompany\b|employer web ?site|careers$/,
+    // The employer's own site ("Northern Trust Web Site"): any web site that
+    // is not a job site.
+    /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?site\b/,
     /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?site\b|online/,
     /^other\b|^others\b/,
   ];
@@ -57,7 +60,13 @@
     return Array.from(requiredErrors()).some((n) => QUESTION.test(n));
   }
   function options() {
-    return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]')).filter(visible);
+    // A pick already made (the phone country code "Ireland (+353)") is a
+    // promptOption too, inside its selected pill: not an open list.
+    return Array.from(document.querySelectorAll('[data-automation-id="promptOption"], [role="listbox"] [role="option"]'))
+      .filter((o) => visible(o) && !o.closest('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"]'))
+      // A row (role=option) wraps its promptOption: keep the inner one, the
+      // one Workday answers to (clicking the row does not open a category).
+      .filter((o, i, all) => !all.some((x) => x !== o && o.contains(x)));
   }
   // Options that appeared after `before` (a list left open by another
   // question must not be read as this one's).
@@ -81,13 +90,55 @@
     for (const t of ["mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
   }
 
-  let busy = false, tries = 0;
+  // A pick the application script made by typing "Job board" into the search
+  // and taking the first result (Northern Trust: "ACCA (Association of
+  // Chartered Certified Accountants)"): kept only when it is the user's own
+  // standard answer or a careers-site / job-board / Other option.
+  function pickedText(f) {
+    const it = f.querySelector('[data-automation-id="selectedItem"]');
+    return it ? String(it.getAttribute("title") || it.getAttribute("data-automation-label") || it.textContent || "").trim() : "";
+  }
+  function fairPick(t) {
+    const x = norm(t);
+    if (!x) return true;
+    let own = "";
+    try { own = norm(g.__lazyAnswers && g.__lazyAnswers.STD && g.__lazyAnswers.STD.heardAbout); } catch (e) {}
+    if (own && (x.includes(own) || own.includes(x))) return true;
+    return !NEVER.test(x) && PREFER.some((re) => re.test(x));
+  }
+  function unpick(f) {
+    const it = f.querySelector('[data-automation-id="selectedItem"]');
+    if (!it) return false;
+    const del = it.querySelector('[data-automation-id="DELETE_charm"], [data-automation-id*="delete" i], [aria-label*="delete" i], [aria-label*="remove" i]') ||
+      Array.from(it.querySelectorAll("*")).find((e) => /^[x×✕]$/i.test(String(e.textContent || "").trim()));
+    if (!del) return false;
+    press(del);
+    return true;
+  }
+
+  let busy = false;
+  const emptied = new WeakSet(); // source fields this script cleared
   async function check() {
-    if (busy || tries >= 3) return;
+    if (busy || !left("heardTry", 4)) return;
     const f = sourceField();
-    if (!f || chosen(f) || !errorShown()) return;
-    busy = true; tries++;
+    if (!f) return;
+    let wrong = "";
+    if (chosen(f)) {
+      const t = pickedText(f);
+      if (fairPick(t) || Date.now() - lastTyping < 4000 || !left("heardFix", 3)) return;
+      wrong = t;
+    } else if (!errorShown() && !emptied.has(f)) return;
+    busy = true; count("heardTry");
+    const mark = (m) => log("info", '"How Did You Hear About Us?": ' + m);
     try {
+      if (wrong) {
+        count("heardFix");
+        if (!unpick(f)) { mark("cannot-remove"); log("warn", '"How Did You Hear About Us?" is "' + wrong.slice(0, 60) + '" (not a careers site or job board) and could not be removed'); return; }
+        await sleep(700);
+        if (chosen(f)) return;
+        emptied.add(f); mark("removed");
+        log("info", '"How Did You Hear About Us?" was "' + wrong.slice(0, 60) + '" (the first search result, not how the job was found): picking again');
+      }
       const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector("input");
       // Clear what was typed (it matched nothing) and open the full list.
       if (box.value) {
@@ -95,19 +146,46 @@
         d.set.call(box, "");
         box.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      let before = new Set(options());
-      box.focus();
-      press(box);
-      for (let level = 0; level < 3 && !chosen(f); level++) {
-        const opts = await freshOptions(before, 3000);
-        before = new Set(opts);
-        const pick = best(opts);
-        if (!pick) { log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); break; }
-        const text = (pick.getAttribute("data-automation-label") || pick.textContent || "").trim();
-        press(pick);
-        await sleep(700);
-        if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
+      // Removing the old pick opens the list (Northern Trust): close it first,
+      // or its options are taken as "already there" and none looks new.
+      try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+      await sleep(500);
+      const esc = () => { try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} };
+      const label = (o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim();
+      // A two-level list (Northern Trust: Job Board > Indeed, Glassdoor, ...;
+      // Northern Trust Web Site > Careers Web Site): when a category holds
+      // nothing fair, go back and open the next fair category.
+      const doneCats = new Set();
+      for (let round = 0; round < 3 && !chosen(f); round++) {
+        if (round) {
+          // Back to the top level: close the category that held nothing fair.
+          esc(); await sleep(500);
+          if (options().length) { press(box); await sleep(600); }
+        }
+        // A list still open (Escape does not always close it) is used as it
+        // is: clicking the box again would close it.
+        let before = new Set();
+        if (!options().length) { box.focus(); press(box); }
+        let opened = false;
+        for (let level = 0; level < 3 && !chosen(f); level++) {
+          let opts = await freshOptions(before, 6000);
+          mark("r" + round + "L" + level + ": " + opts.map((o) => label(o).slice(0, 14)).join(","));
+          // The list stayed open through Escape: read it as it is.
+          if (!opts.length && level === 0) opts = options();
+          before = new Set(opts);
+          const pick = best(level === 0 ? opts.filter((o) => !doneCats.has(label(o))) : opts);
+          if (!pick) break;
+          const text = label(pick);
+          if (level === 0) doneCats.add(text);
+          opened = true;
+          press(pick);
+          await sleep(700);
+          if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
+        }
+        if (!opened) break;
       }
+      if (!chosen(f)) { mark("no-pick"); log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); }
+      else { emptied.delete(f); mark("picked"); }
       try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
     } catch (e) {
     } finally { busy = false; }
@@ -118,67 +196,383 @@
   const typedAt = new WeakMap(); // search box -> when
   let profile = null;
   try { chrome.storage.local.get(["lazyAnswerProfile"], (r) => { profile = (r && r.lazyAnswerProfile) || null; }); } catch (e) {}
+  // The saved profile is renewed when a job loads the resume, or when you edit
+  // it: the copy used here follows, so an old job title or date is not put back.
+  try {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area === "local" && ch && ch.lazyAnswerProfile) profile = ch.lazyAnswerProfile.newValue || null;
+    });
+  } catch (e) {}
   function schoolNames() {
     const list = (profile && profile.resume_data && profile.resume_data.education) || [];
     return (Array.isArray(list) ? list : []).map((e) => { const i = e && e.institution; return String((i && typeof i === "object" ? i.name || i.title : i) || "").trim(); }).filter(Boolean);
   }
   const SCHOOL = /\b(school|university|college|institution)\b/i;
+  // The school search box. Most sites mark it searchBox; some (Novartis, 9 Dec)
+  // give it only the id "education-N--school". A plain text box
+  // ("schoolName") is typed, not searched, and is left alone here.
+  const SEARCH_INPUT = '[data-automation-id="searchBox"], input[id$="--school"], input[id$="--fieldOfStudy"]';
+  function isSearchInput(el) {
+    if (!el || !el.matches) return false;
+    if (/schoolname/i.test((el.name || "") + " " + (el.id || ""))) return false;
+    return el.matches(SEARCH_INPUT) || !!el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]');
+  }
+  function schoolBox(f) {
+    return Array.from(f.querySelectorAll('[data-automation-id="searchBox"], input[id$="--school"], input:not([type]), input[type="text"]')).find(isSearchInput) || null;
+  }
   function schoolFields() {
     return Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => {
       const lab = f.querySelector("label, legend");
-      return lab && SCHOOL.test(lab.textContent || "") && f.querySelector('[data-automation-id="searchBox"]') && !chosen(f);
+      return lab && SCHOOL.test(lab.textContent || "") && schoolBox(f) && !chosen(f);
     });
   }
-  const OTHER_SCHOOL = /^(other|others|not listed|school not listed|other (school|institution|university|college)|none of the above)(\s*[-(,/:].*)?$/i;
+  // "Other", "Not listed", and the per-country ones ("Others – Spain" at
+  // Novartis, with a long dash).
+  const OTHER_SCHOOL = /^(other|others|not listed|school not listed|institution not listed|my school is not listed|other (school|institution|university|college)|none of the above)(\s*[-–—(,/:].*)?$/i;
   const sameName = (a, b) => { const x = norm(a).replace(/\bthe\b/g, "").trim(), y = norm(b).replace(/\bthe\b/g, "").trim(); return x && y && (x === y || x.startsWith(y + " ") || y.startsWith(x + " ")); };
-  async function pickSchool(f, idx) {
-    const box = f.querySelector('[data-automation-id="searchBox"]');
-    const name = typedSchool.get(box) || box.value.trim() || schoolNames()[idx] || "";
-    if (!name) return false;
+  // The country of a school: from the profile entry when it says, else from
+  // the town in its name. Only used to pick "Others – <country>".
+  const COUNTRY_OF = [
+    [/\b(united kingdom|uk|england|scotland|wales|great britain|britain|london|derby|manchester|oxford|cambridge|edinburgh|glasgow|birmingham|leeds|bristol|nottingham|sheffield|liverpool|warwick|leicester|coventry|southampton|imperial college)\b/, ["united kingdom", "uk", "great britain", "britain", "england"]],
+    [/\b(ireland|dublin|cork|galway|limerick|maynooth|trinity college|ucd)\b/, ["ireland", "republic of ireland"]],
+  ];
+  function schoolCountry(entry, name) {
+    const parts = [];
+    if (entry) for (const v of [entry.location, entry.country, entry.institution && entry.institution.location, entry.institution && entry.institution.country]) {
+      if (v && typeof v === "object") parts.push(v.country || v.name || v.city || ""); else if (v) parts.push(v);
+    }
+    const t = norm(parts.join(" ") + " " + name);
+    for (const [re, names] of COUNTRY_OF) if (re.test(t)) return names;
+    return [];
+  }
+  // The "Other" option to take: one for the school's own country, else a
+  // plain "Other". An "Others – Spain" is never taken for a UK school.
+  function otherOption(texts, country) {
+    let plain = -1;
+    for (let i = 0; i < texts.length; i++) {
+      const m = OTHER_SCHOOL.exec(texts[i].trim());
+      if (!m) continue;
+      const rest = norm(m[3] || "");
+      if (!rest || /\b(school|listed|specify|please|institution|university|college|e g)\b/.test(rest)) { if (plain < 0) plain = i; continue; }
+      if (country.some((c) => rest === c || rest.endsWith(" " + c) || rest.startsWith(c + " "))) return i;
+    }
+    return plain;
+  }
+  // The profile school a box is for: the one its typed text names (the text
+  // may hold leftovers, "OtherImperial College London"), else by position.
+  function wantedSchool(box, idx) {
+    const names = schoolNames();
+    const typed = [typedSchool.get(box), box.value].map((x) => String(x || "").trim()).filter(Boolean);
+    for (const t of typed) { const n = names.find((x) => sameName(x, t)); if (n) return n; }
+    for (const t of typed) { const n = names.find((x) => norm(t).includes(norm(x))); if (n) return n; }
+    return names[idx] || "";
+  }
+  let selfTyping = 0, otherTyping = 0;
+  const gaveUp = new WeakMap(); // search box -> school not in its list (searched once is enough)
+  const label = (o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim();
+  function noItems() {
+    return Array.from(document.querySelectorAll('[data-automation-id="noItemsMessage"], [data-automation-id="promptNoItems"], [role="listbox"], [data-automation-id="activeListContainer"]'))
+      .some((el) => visible(el) && /^\s*no (items|matches|results)( found)?\.?\s*$/i.test(el.textContent || ""));
+  }
+  function enterKey(box) {
+    for (const t of ["keydown", "keypress", "keyup"]) box.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  }
+  function escKey(box) { try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true })); } catch (e) {} }
+  // Search a list box and read it until a row `want` accepts shows. Workday
+  // first shows the list's unfiltered rows and filters a moment later (9 Dec,
+  // Visa: read before the filter came, so "no result"), reuses the same rows
+  // for the new results, and draws only the rows in view.
+  async function searchFor(box, text, want) {
     const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    const before = new Set(options());
-    box.focus();
-    d.set.call(box, name);
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-    let opts = await freshOptions(before, 5000);
-    let texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+    selfTyping++;
+    try {
+      escKey(box);
+      await sleep(250);
+      box.focus();
+      d.set.call(box, "");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      d.set.call(box, text);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      enterKey(box);
+    } finally { selfTyping--; }
+    let sig = "", since = Date.now();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 6000) {
+      await sleep(250);
+      const o = options();
+      const hit = want(o);
+      if (hit) return hit;
+      const s = o.map(label).join("|");
+      if (s !== sig) { sig = s; since = Date.now(); }
+      if (Date.now() - t0 > 1500 && (noItems() || (Date.now() - since > 1500 && s))) break;
+    }
+    const lb = options().map((o) => o.closest('[role="listbox"]')).find(Boolean);
+    let sc = lb;
+    while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
+    if (sc && sc !== document.body) {
+      sc.scrollTop = 0;
+      for (let n = 0; n < 60; n++) {
+        await sleep(150);
+        const hit = want(options());
+        if (hit) return hit;
+        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+        sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
+        sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+      }
+    }
+    return null;
+  }
+  async function pickSchool(f, idx) {
+    const box = schoolBox(f);
+    if (!box) return false;
+    const name = wantedSchool(box, idx);
+    if (!name || gaveUp.get(box) === name) return false;
+    const ed = (profile && profile.resume_data && profile.resume_data.education) || [];
+    const entry = (Array.isArray(ed) ? ed : []).find((e) => { const i = e && e.institution; return sameName(String((i && typeof i === "object" ? i.name || i.title : i) || ""), name); });
+    const country = schoolCountry(entry, name);
+    const started = Date.now();
     // Not found under its full name ("Imperial College London" is listed as
     // "Imperial College of Science, Technology and Medicine" on some sites):
-    // take a result holding its distinctive words, else search again with a
-    // shorter name. Never a different school.
+    // a result holding its distinctive words, else a shorter search. Never a
+    // different school.
     const words = norm(name).split(" ").filter((w) => w.length > 2 && !/^(the|of|and|for|university|college|school|institute|london)$/.test(w));
     const holds = (x) => { const t = " " + norm(x) + " "; return words.length > 0 && words.every((w) => t.includes(" " + w + " ")); };
-    let i = texts.findIndex((x) => sameName(x, name));
-    if (i < 0) i = texts.findIndex(holds);
-    for (const alt of [name.split(/\s+/).slice(0, 2).join(" "), words[0] || "", "Other"]) {
-      if (alt === "Other" && texts.some((x) => OTHER_SCHOOL.test(x))) continue;
-      if (i >= 0 || !alt || alt.length < 4 || norm(alt) === norm(name)) continue;
-      const b2 = new Set(options());
-      d.set.call(box, alt);
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-      opts = await freshOptions(b2, 5000);
-      texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
-      i = texts.findIndex((x) => sameName(x, name));
-      if (i < 0) i = texts.findIndex(holds);
+    const byName = (opts) => opts.find((o) => sameName(label(o), name)) || opts.find((o) => holds(label(o))) || null;
+    const byOther = (opts) => { const i = otherOption(opts.map(label), country); return i >= 0 ? opts[i] : null; };
+    let hit = null, other = null;
+    const tries = [name, name.split(/\s+/).slice(0, 2).join(" "), words[0] || ""].filter((x, i, a) => x && x.length >= 4 && a.findIndex((y) => norm(y) === norm(x)) === i);
+    for (const q of tries) {
+      if (otherTyping > started) break; // the application script is typing here: try again later
+      hit = await searchFor(box, q, (o) => { const h = byName(o); if (!h && !other) other = byOther(o); return h; });
+      if (hit) break;
     }
-    if (i < 0) i = texts.findIndex((x) => OTHER_SCHOOL.test(x));
-    if (i < 0) { log("warn", '"School or University": no search result matched "' + name.slice(0, 60) + '"'); return false; }
-    press(opts[i]);
-    await sleep(700);
-    if (chosen(f)) { log("info", '"School or University" set to "' + texts[i].slice(0, 60) + '"'); return true; }
+    if (!hit && !other && otherTyping <= started) {
+      for (const q of ["Other", "Others"]) {
+        other = await searchFor(box, q, byOther);
+        if (other) break;
+      }
+    }
+    const pick = hit || other;
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    if (pick && otherTyping <= started) {
+      const text = label(pick);
+      try { pick.scrollIntoView({ block: "nearest" }); } catch (e) {}
+      press(pick);
+      await sleep(700);
+      if (chosen(f)) {
+        log("info", '"School or University" set to "' + text.slice(0, 60) + '"' + (hit ? "" : " (" + name.slice(0, 50) + " is not in this list)"));
+        escKey(box);
+        return true;
+      }
+    }
+    // Nothing picked: the search text is taken out of the box, so the next
+    // typing does not run into it ("OtherImperial College London").
+    selfTyping++;
+    try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
+    if (otherTyping <= started) gaveUp.set(box, name);
+    if (otherTyping <= started) log("warn", '"School or University": neither "' + name.slice(0, 60) + '" nor an "Other" option is in this list');
     return false;
   }
   async function schools() {
     if (busy || !left("school", 4)) return;
     // Only once the script has moved on (typed over 6 s ago, box not focused).
-    const list = schoolFields().filter((f) => { const b = f.querySelector('[data-automation-id="searchBox"]'); return typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
+    if (Date.now() - otherTyping < 3000) return;
+    const list = schoolFields().filter((f) => { const b = schoolBox(f); return b && typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
     if (!list.length) return;
     busy = true; count("school");
     try {
       const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
       for (const f of list) { await pickSchool(f, Math.max(0, all.indexOf(f))); await sleep(500); }
+    } catch (e) {} finally { busy = false; }
+  }
+
+
+  // ------------------------------------------------------- field of study --
+  // Workday's Field of Study list is searched by name. When the profile's field
+  // ("Artificial Intelligence and Machine Learning") is not listed, the search
+  // shows "No matches found" above the whole A-Z list, and the first entries
+  // got picked (NT 10 Dec: "Actuarial Science" for an AI/ML master's). A pick
+  // that is neither part of the profile's field nor holds all of it is removed
+  // (the field is then left empty, never guessed). A choice a person made in
+  // that box is never touched.
+  const FIELD_LABEL = /^\s*(field of study|major|discipline|area of study|course of study)\s*\*?\s*$/i;
+  const userFields = new WeakSet();
+  const FIELD_STOP = /^(and|the|for|with|studies|study|general)$/;
+  const fieldWords = (t) => norm(String(t || "").replace(/&/g, " and ")).split(" ").filter((w) => w.length > 2 && !FIELD_STOP.test(w));
+  function profileField(e) {
+    if (!e) return "";
+    const d = e.degree && typeof e.degree === "object" ? e.degree : {};
+    const sp = [].concat(d.specialization || d.fieldOfStudy || e.specialization || e.fieldOfStudy || []).map((x) => String((x && typeof x === "object" ? x.label || x.name || x.value : x) || "").trim()).filter(Boolean);
+    if (sp.length) return sp[0];
+    const name = String(d.degreeName || (typeof e.degree === "string" ? e.degree : "") || "").trim();
+    const m = /^(?:bachelor|master|doctor|associate|b\.?\s?sc|m\.?\s?sc|b\.?\s?a|m\.?\s?a|b\.?\s?s|m\.?\s?s|b\.?\s?eng|m\.?\s?eng|ph\.?\s?d|mba)[a-z.']*(?:\s+of\s+[a-z]+)?\.?\s+(?:in\s+|of\s+)?(.{3,})$/i.exec(name);
+    return m ? m[1].trim() : "";
+  }
+  function fieldFits(picked, want) {
+    const a = fieldWords(picked), b = fieldWords(want);
+    if (!a.length || !b.length) return true;
+    return a.every((w) => b.includes(w)) || b.every((w) => a.includes(w));
+  }
+  function fieldEntrySchool(f) {
+    for (let p = f.parentElement, k = 0; p && p !== document.body && k < 8; p = p.parentElement, k++) {
+      const sf = Array.from(p.querySelectorAll('[data-automation-id^="formField"]')).filter((x) => { const l = x.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
+      if (sf.length > 1) return "";
+      if (sf.length === 1) { const x = sf[0]; const i = x.querySelector("input"); return pickedText(x) || String((i && i.value) || "").trim(); }
+    }
+    return "";
+  }
+  function fieldsOfStudy() {
+    if (busy || !left("field", 4) || Date.now() - lastTyping < 2500) return;
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+    if (!ed.length) return;
+    const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && FIELD_LABEL.test(l.textContent || "") && f.querySelector('[data-automation-id="searchBox"], [data-automation-id="selectedItem"]'); });
+    all.forEach((f, i) => {
+      if (userFields.has(f) || !chosen(f)) return;
+      const school = fieldEntrySchool(f);
+      const e = (school && ed.find((x) => sameName(x.institution && typeof x.institution === "object" ? x.institution.name : x.institution, school))) || ed[i];
+      const want = profileField(e);
+      const got = pickedText(f);
+      if (!want || fieldFits(got, want)) return;
+      if (unpick(f)) { count("field"); log("warn", '"Field of Study" emptied: "' + got.slice(0, 60) + '" is not your field ("' + want.slice(0, 60) + '"), and Workday lists no match for it'); }
+    });
+  }
+
+  // ------------------------------------------- diversity search boxes --
+  // Ethnicity asked in a search-and-pick box ("0 items selected"), not a
+  // dropdown (9 Dec: Sky "Please specify your ethnic origin", Capital One
+  // "Ethnicity"): never answered, so the job stopped there. The same answer
+  // as the diversity dropdowns (answerFix eeoAnswer): the form's own "Prefer
+  // not to say" option, never a guess. Searched for when the list does not
+  // show it at once; left for you when the list has none.
+  const EEO_LABEL = /\b(race|racial|ethnic|ethnicity|veteran|disabilit\w*|sexual orientation)\b/i;
+  const eeoTried = new WeakSet();
+  function eeoFields() {
+    return Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => {
+      const lab = f.querySelector("label, legend");
+      if (!lab || !EEO_LABEL.test(lab.textContent || "") || chosen(f) || userFields.has(f) || eeoTried.has(f)) return false;
+      const box = Array.from(f.querySelectorAll("input")).find(isSearchInput);
+      if (!box || document.activeElement === box) return false;
+      const flagged = /\*\s*$/.test((lab.textContent || "").trim()) || !!f.querySelector('[data-automation-id="errorMessage"], [aria-invalid="true"]');
+      return flagged;
+    });
+  }
+  async function eeoBoxes() {
+    const A = g.__lazyAnswers;
+    if (busy || !A || !A.answerFor || Date.now() - lastTyping < 2500 || !left("eeo", 4)) return;
+    const list = eeoFields();
+    if (!list.length) return;
+    busy = true; count("eeo");
+    try {
+      for (const f of list) {
+        eeoTried.add(f);
+        const lab = f.querySelector("label, legend");
+        const q = (lab.textContent || "").replace(/\*\s*$/, "").trim();
+        const box = Array.from(f.querySelectorAll("input")).find(isSearchInput);
+        const pickOf = (opts) => {
+          const texts = opts.map(label);
+          const ans = texts.length ? A.answerFor({ question: q, options: texts, element: f }, profile || { resume_data: {} }, "") : null;
+          const i = ans ? texts.indexOf(ans) : -1;
+          return i >= 0 ? opts[i] : null;
+        };
+        // The list as it opens, then searches for the usual wordings.
+        const before = new Set(options());
+        selfTyping++;
+        try { box.focus(); press(box); } finally { selfTyping--; }
+        let hit = pickOf(await freshOptions(before, 2500));
+        for (const term of ["prefer not", "not to say", "decline", "do not wish", "rather not"]) {
+          if (hit) break;
+          hit = await searchFor(box, term, pickOf);
+        }
+        if (hit) {
+          const text = label(hit);
+          try { hit.scrollIntoView({ block: "nearest" }); } catch (e) {}
+          press(hit);
+          await sleep(700);
+          escKey(box);
+          if (chosen(f)) { log("info", '"' + q.slice(0, 80) + '" set to "' + text.slice(0, 60) + '" (diversity questions: never guessed)'); continue; }
+        }
+        const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        selfTyping++;
+        try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
+        log("warn", '"' + q.slice(0, 80) + '": left for you (this list has no "prefer not to say" option)');
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // ------------------------------------------ field of study: picking --
+  // The application script types the field into Workday's search box and
+  // moves on without picking a row, so the box stays empty ("Field of Study
+  // is required", 9 Dec: MSD, Pfizer, webtravelgroup). The profile's field is
+  // searched and picked; when the list does not hold it, a row that is part
+  // of it ("Artificial Intelligence" for "Artificial Intelligence and Machine
+  // Learning"), else the list's "Other". Never a different field.
+  const typedField = new WeakMap();
+  const fieldGaveUp = new WeakMap();
+  const fieldBox = (f) => Array.from(f.querySelectorAll("input")).find(isSearchInput) || null;
+  function fieldRowFits(t, want) {
+    const a = fieldWords(t), b = fieldWords(want);
+    if (!a.length || !b.length) return false;
+    if (norm(t) === norm(want)) return true;
+    if (b.every((w) => a.includes(w))) return true; // a row holding the whole field
+    return a.length >= 2 && a.every((w) => b.includes(w)); // a named part of it, never one loose word
+  }
+  async function pickField(f, want) {
+    const box = fieldBox(f);
+    if (!box || !want || fieldGaveUp.get(box) === want) return false;
+    const started = Date.now();
+    const exact = (opts) => opts.find((o) => norm(label(o)) === norm(want)) || null;
+    const byFit = (opts) => exact(opts) || opts.find((o) => fieldRowFits(label(o), want)) || null;
+    const byOther = (opts) => { const i = otherOption(opts.map(label), []); return i >= 0 ? opts[i] : null; };
+    const tries = [want].concat(want.split(/\s+(?:and|&)\s+|[;,/]/i).map((x) => x.trim()).filter((x) => x.length >= 4));
+    const seen = new Set();
+    let hit = null, other = null;
+    for (const q of tries) {
+      if (seen.has(norm(q))) continue;
+      seen.add(norm(q));
+      if (otherTyping > started) break;
+      hit = await searchFor(box, q, (o) => { const h = byFit(o); if (!h && !other) other = byOther(o); return h; });
+      if (hit) break;
+    }
+    if (!hit && !other && otherTyping <= started) other = await searchFor(box, "Other", byOther);
+    const pick = hit || other;
+    if (pick && otherTyping <= started) {
+      const text = label(pick);
+      try { pick.scrollIntoView({ block: "nearest" }); } catch (e) {}
+      press(pick);
+      await sleep(700);
+      if (chosen(f)) {
+        log("info", '"Field of Study" set to "' + text.slice(0, 60) + '"' + (hit ? "" : " (" + want.slice(0, 50) + " is not in this list)"));
+        escKey(box);
+        return true;
+      }
+    }
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    selfTyping++;
+    try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
+    if (otherTyping <= started) { fieldGaveUp.set(box, want); log("warn", '"Field of Study": neither "' + want.slice(0, 60) + '" nor an "Other" option is in this list'); }
+    return false;
+  }
+  async function fieldPicks() {
+    if (busy || !left("fieldpick", 4) || Date.now() - otherTyping < 3000) return;
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+    if (!ed.length) return;
+    const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && FIELD_LABEL.test(l.textContent || "") && fieldBox(f); });
+    const list = all.filter((f) => {
+      const b = fieldBox(f);
+      if (chosen(f) || userFields.has(f) || document.activeElement === b) return false;
+      const typed = typedField.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000;
+      const flagged = !!f.querySelector('[data-automation-id="errorMessage"], [aria-invalid="true"]');
+      return typed || flagged;
+    });
+    if (!list.length) return;
+    busy = true; count("fieldpick");
+    try {
+      for (const f of list) {
+        const school = fieldEntrySchool(f);
+        const e = (school && ed.find((x) => sameName(x.institution && typeof x.institution === "object" ? x.institution.name : x.institution, school))) || ed[all.indexOf(f)];
+        await pickField(f, profileField(e));
+        await sleep(500);
+      }
     } catch (e) {} finally { busy = false; }
   }
 
@@ -229,23 +623,88 @@
   // -------------------------------------------------------- start dates --
   // Start-date / availability questions with Workday's date boxes: one month
   // from the day of applying (answerFix.js startDate()).
-  function dates() {
+  // A box left half-typed ("01/09/" with no year: "Invalid Date" at Regal
+  // Rexnord, 9 Dec) is cleared and typed again; Workday refuses a typed
+  // slash, so a one-box date gets its digits only (as Job Genie does).
+  const pdv = () => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  async function typeDigitsInto(el, digits) {
+    el.focus();
+    try { el.select(); } catch (e) {}
+    pdv().set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    let took = false;
+    try { took = document.execCommand("insertText", false, digits) && String(el.value || "").replace(/\D/g, "") === digits; } catch (e) {}
+    if (!took) {
+      for (const ch of digits) {
+        const kc = 48 + Number(ch);
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, code: "Digit" + ch, keyCode: kc, bubbles: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent("keypress", { key: ch, code: "Digit" + ch, keyCode: kc, charCode: kc, bubbles: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, code: "Digit" + ch, bubbles: true }));
+        await sleep(25);
+      }
+    }
+    return took;
+  }
+  const dateRefused = (f) => /invalid date|is required and must have a value|enter a valid (date|format)|enter today'?s date|must be (on or )?after|cannot be (in the past|before)/i.test(Array.from(f.querySelectorAll('[data-automation-id="errorMessage"], [id*="error" i], [role="alert"]')).map((e) => e.textContent || "").join(" "));
+  // The date a form is signed (Self Identify "Date", 9 Dec at Marsh:
+  // "Enter today's date" after a start date, "Invalid Date: 09//2026" with
+  // no day): today.
+  const SIGNED = /\b(today'?s date|date signed|signed (on|date)|signature date|date of signature|date of signing)\b/i;
+  const isSignedDate = (f, label) => !!f.querySelector('[id*="dateSignedOn" i], [id*="signedDate" i], [id*="signatureDate" i]') || SIGNED.test(String(label || ""));
+  async function dates() {
     const A = g.__lazyAnswers;
     if (busy || !left("date", 3) || !A || !A.isStartQuestion) return;
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
       const lab = f.querySelector("label, legend");
-      if (!lab || !A.isStartQuestion(lab.textContent)) continue;
+      if (!lab) continue;
+      // Date of birth: the user's own saved date, never a guess.
+      const dob = !!(A.isDobQuestion && A.isDobQuestion(lab.textContent));
+      if (dob && !(A.dobDate && A.dobDate())) continue;
+      const signed = !dob && isSignedDate(f, lab.textContent);
+      if (!dob && !signed && !A.isStartQuestion(lab.textContent)) continue;
+      if ((dob || signed) && userFields.has(f)) continue;
       const m = f.querySelector('[data-automation-id="dateSectionMonth-input"]');
       const d = f.querySelector('[data-automation-id="dateSectionDay-input"]');
       const y = f.querySelector('[data-automation-id="dateSectionYear-input"]');
-      if (!m || !y || (m.value && y.value)) continue;
-      count("date");
-      const when = A.startDate();
-      const set = (el, v) => { if (!el) return; const pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value"); el.focus(); pd.set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); el.dispatchEvent(new Event("blur", { bubbles: true })); el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); };
-      set(m, String(when.getMonth() + 1).padStart(2, "0"));
-      set(d, String(when.getDate()).padStart(2, "0"));
-      set(y, String(when.getFullYear()));
-      log("info", '"' + (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80) + '" set to ' + when.toDateString() + " (one month from today)");
+      const when = dob ? A.dobDate() : signed ? new Date() : A.startDate();
+      const why = dob ? " (your date of birth from Standard answers)" : signed ? " (today: the day the form is signed)" : " (one month from today)";
+      const MM = String(when.getMonth() + 1).padStart(2, "0"), DD = String(when.getDate()).padStart(2, "0"), YYYY = String(when.getFullYear());
+      const name = (lab.textContent || "").replace(/\*\s*$/, "").trim().slice(0, 80);
+      if (m || y) {
+        let full = (!m || /^\d{1,2}$/.test(m.value || "")) && (!d || /^\d{1,2}$/.test(d.value || "")) && (!y || /^\d{4}$/.test(y.value || ""));
+        // A signed date holding another day (a start date typed there) is not done.
+        if (full && signed && ((m && +m.value !== +MM) || (d && +d.value !== +DD) || (y && +y.value !== +YYYY))) full = false;
+        if (full && !dateRefused(f)) continue;
+        if (document.activeElement && [m, d, y].includes(document.activeElement) && document.hasFocus() && Date.now() - lastTyping < 3000) continue;
+        busy = true; count("date");
+        try {
+          const parts = [[m, MM], [d, DD], [y, YYYY]].filter((x) => x[0]);
+          if (g.__lazyAts && g.__lazyAts.setDateParts) await g.__lazyAts.setDateParts(parts, true);
+          else for (const [el, v] of parts) { await typeDigitsInto(el, v); if (String(el.value || "").replace(/^0+/, "") !== v.replace(/^0+/, "")) { pdv().set.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); } el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); await sleep(100); }
+          log("info", '"' + name + '" set to ' + (dob ? "your date of birth" : when.toDateString()) + why);
+        } catch (e) {} finally { busy = false; }
+        continue;
+      }
+      // One box ("MM/DD/YYYY" typed as text).
+      const box = f.querySelector('input[data-automation-id="dateWidgetInputBox"], input[placeholder*="MM" i], input[placeholder*="YYYY" i], input[type="text"][id*="date" i]');
+      if (!box || box.disabled || box.readOnly) continue;
+      const digits = MM + DD + YYYY;
+      const now = String(box.value || "").replace(/\D/g, "");
+      const ph = String(box.getAttribute("placeholder") || "").toUpperCase();
+      const want = /^DD/.test(ph) ? DD + MM + YYYY : /^YYYY/.test(ph) ? YYYY + MM + DD : digits;
+      if (now.length === 8 && !dateRefused(f) && !(signed && now !== want)) continue;
+      busy = true; count("date");
+      try {
+        await typeDigitsInto(box, want);
+        if (String(box.value || "").replace(/\D/g, "") !== want) {
+          const shown = /^DD/.test(ph) ? DD + "/" + MM + "/" + YYYY : /^YYYY/.test(ph) ? YYYY + "-" + MM + "-" + DD : MM + "/" + DD + "/" + YYYY;
+          pdv().set.call(box, shown);
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          box.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        box.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        log("info", '"' + name + '" set to ' + (dob ? "your date of birth" : when.toDateString()) + why);
+      } catch (e) {} finally { busy = false; }
     }
   }
 
@@ -345,7 +804,7 @@
   // ---------------------------------------------------- work-history dates --
   // "My Experience": the From / To boxes of the jobs were filled one entry out
   // of step (a current job has no To box, and the later values moved up one:
-  // a "from" date after its "to" date), so Workday
+  // SolimHealth 08/2022 - 04/2021, Accenture 07/2022 - 07/2022), so Workday
   // refused the page ("Must end after start date", "From is required").
   // Each entry is matched to the profile job by its own Company / Job Title
   // and its dates are typed again from that job when they differ.
@@ -387,9 +846,70 @@
     const y = wrap.querySelector('[data-automation-id="dateSectionYear-input"]');
     return { m, y, mv: parseInt(inputVal(m), 10) || 0, yv: parseInt(inputVal(y), 10) || 0 };
   }
+  // Workday's own calendar: open it, go to the year, click the month tile.
+  const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  async function pickMonth(wrap, d) {
+    if (!wrap || !d || !d.m || !d.y) return false;
+    const f = wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement;
+    const icon = f && f.querySelector('[data-automation-id="dateIcon"]');
+    if (!icon) return false;
+    const pickers = () => Array.from(document.querySelectorAll('[data-automation-id="monthPicker"]')).filter(visible);
+    const close = () => { try { document.activeElement && document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} };
+    const open = async () => {
+      const before = new Set(pickers());
+      icon.click();
+      for (let t = 0; t < 2500; t += 100) {
+        await sleep(100);
+        const now = pickers();
+        const fresh = now.filter((x) => !before.has(x));
+        if (fresh.length) return fresh[fresh.length - 1];
+        if (now.length && t >= 600) return now[now.length - 1];
+      }
+      return null;
+    };
+    const tileText = (x) => norm(x.textContent || x.getAttribute("aria-label")).replace(/^selected /, "");
+    const goTo = async (pk, y) => {
+      for (let k = 0; k < 80; k++) {
+        const lab = pk.querySelector('[data-automation-id="monthPickerSpinnerLabel"]');
+        const cur = parseInt((lab && lab.textContent) || "", 10);
+        if (!cur || cur === y) return true;
+        const b = pk.querySelector(cur > y ? '[data-automation-id="monthPickerLeftSpinner"]' : '[data-automation-id="monthPickerRightSpinner"]');
+        if (!b) return false;
+        b.click();
+        await sleep(120);
+      }
+      return false;
+    };
+    const tiles = (pk) => Array.from(pk.querySelectorAll('[data-automation-id="monthPickerTileLabel"]'));
+    try {
+      const want = MONTH_NAMES[d.m - 1] + " " + d.y;
+      let pk = await open();
+      if (!pk || !(await goTo(pk, d.y))) { close(); return false; }
+      let tile = tiles(pk).find((x) => tileText(x) === want);
+      if (!tile) { close(); return false; }
+      if (/^selected/i.test(norm(tile.textContent || tile.getAttribute("aria-label")))) {
+        // Already shown as chosen but not taken: another month first, then this one.
+        const other = tiles(pk).find((x) => x !== tile);
+        if (!other) { close(); return false; }
+        other.click();
+        await sleep(400);
+        pk = await open();
+        if (!pk || !(await goTo(pk, d.y))) { close(); return false; }
+        tile = tiles(pk).find((x) => tileText(x) === want);
+        if (!tile) { close(); return false; }
+      }
+      tile.click();
+      await sleep(500);
+      const b = boxDate(wrap);
+      return !!b && b.mv === d.m && b.yv === d.y;
+    } catch (e) {
+      return false;
+    }
+  }
   async function typeDate(wrap, d, force) {
     const b = boxDate(wrap);
     if (!b || !b.y || !d) return false;
+    if (b.m && d.m && (await pickMonth(wrap, d))) return true;
     const parts = [];
     if (b.m && d.m) parts.push([b.m, String(d.m).padStart(2, "0")]);
     parts.push([b.y, String(d.y)]);
@@ -399,11 +919,43 @@
     return true;
   }
   let lastTyping = 0;
+  // Date boxes a person typed in or picked from the calendar (real key presses
+  // and clicks; this file and the application script only send made-up events).
+  // Their dates are never typed again from the profile: you corrected them.
+  const userDates = new Set();
+  const dateWrapOf = (t) => {
+    if (!t || !t.closest) return null;
+    let w = t.closest('div[id*="--startDate"][data-automation-id="dateInputWrapper"], div[id*="--endDate"][data-automation-id="dateInputWrapper"], div[id$="--startDate"], div[id$="--endDate"]');
+    if (!w) {
+      const f = t.closest('[data-automation-id^="formField"]');
+      w = f && f.querySelector('div[id*="--startDate"], div[id*="--endDate"]');
+    }
+    return w && w.id ? w : null;
+  };
+  let pickerFor = null;
+  const markUser = (e) => {
+    if (!e.isTrusted || busy) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('[data-automation-id="monthPicker"]')) { if (pickerFor) userDates.add(pickerFor); return; }
+    const w = dateWrapOf(t);
+    if (!w) return;
+    if (e.type === "keydown" && !/^(\d|Backspace|Delete|ArrowUp|ArrowDown)$/.test(e.key || "")) return;
+    if (e.type === "pointerdown") { pickerFor = w.id; return; }
+    userDates.add(w.id);
+  };
+  document.addEventListener("keydown", markUser, true);
+  document.addEventListener("input", markUser, true);
+  document.addEventListener("pointerdown", markUser, true);
+  document.addEventListener("click", (e) => { if (e.isTrusted && !busy && e.target && e.target.closest && e.target.closest('[data-automation-id="monthPicker"]') && pickerFor) userDates.add(pickerFor); }, true);
+  const byUser = (wrap) => !!(wrap && wrap.id && userDates.has(wrap.id));
   // Workday's error under a date ("From is required", "Invalid Date: /2023").
   const dateFlagged = (wrap) => {
     const f = wrap && (wrap.closest('[data-automation-id^="formField"]') || wrap.parentElement);
-    return !!f && /is required and must have a value|invalid date/i.test(f.textContent || "");
+    return !!f && /is required and must have a value|invalid date|must (end|be) after (the )?start date|must (start|be) before (the )?end date/i.test(f.textContent || "");
   };
+  // "To: Must end after start date": the pair is wrong as a whole, so both
+  // dates are typed again from the profile, whichever one Workday flags.
+  const orderFlagged = (e) => [e.sd, e.ed].some((w) => { const f = w && (w.closest('[data-automation-id^="formField"]') || w.parentElement); return !!f && /must (end|be) after (the )?start date|must (start|be) before (the )?end date/i.test(f.textContent || ""); });
   async function workDates() {
     if (busy || Date.now() - lastTyping < 6000) return;
     const early = left("work", 3), late = left("workflag", 4);
@@ -422,14 +974,16 @@
       used.add(i);
       const p = P[i];
       const s = boxDate(e.sd), en = boxDate(e.ed);
-      const wrongStart = !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
+      const userStart = byUser(e.sd), userEnd = byUser(e.ed);
+      const wrongStart = !userStart && !!(p.start && s && (s.yv !== p.start.y || (p.start.m && s.mv !== p.start.m)));
       const endShown = !!(en && en.y && e.ed.offsetParent !== null);
-      const wrongEnd = !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
+      const wrongEnd = !userEnd && !!(endShown && p.end && (en.yv !== p.end.y || (p.end.m && en.mv !== p.end.m)));
       const cur = !p.end && p.start ? (document.querySelector('input[type="checkbox"][id^="' + e.pre + '--currentlyWorkHere"]') || Array.from(document.querySelectorAll('input[type="checkbox"][id^="' + e.pre + '--"]')).find((c) => /currently work/i.test((c.closest("[data-automation-id^='formField'], label, div") || c).textContent || ""))) : null;
       const tick = !!(cur && !cur.checked);
       // Shown as in the profile but flagged by Workday: typed again so it is taken.
-      const flagStart = !wrongStart && !!(p.start && s && dateFlagged(e.sd));
-      const flagEnd = !wrongEnd && !!(endShown && p.end && dateFlagged(e.ed));
+      const order = orderFlagged(e);
+      const flagStart = !wrongStart && !userStart && !!(p.start && s && (dateFlagged(e.sd) || order));
+      const flagEnd = !wrongEnd && !userEnd && !!(endShown && p.end && (dateFlagged(e.ed) || order));
       const flagged = dateFlagged(e.sd) || (endShown && dateFlagged(e.ed));
       if ((wrongStart || wrongEnd || tick) && (early || flagged)) fixes.push({ e, p, wrongStart, wrongEnd, tick, cur, flagStart, flagEnd, flagged });
       else if ((flagStart || flagEnd) && late) fixes.push({ e, p, flagStart, flagEnd, flagged: true });
@@ -499,6 +1053,7 @@
     let empty = 0;
     const hold = (el) => {
       if (filled.some((x) => x[0] === el)) return;
+      if (isSearchInput(el)) { empty++; return; }
       const v = String(el.value || "").trim();
       if (v) filled.push([el, v]);
       else empty++;
@@ -512,6 +1067,9 @@
       if (!visible(el)) continue;
       if (el.matches("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea")) {
         if (filled.some((x) => x[0] === el)) continue;
+        // Text left in a search box (school, field of study) is not a choice:
+        // typing it again only adds to it ("OtherImperial College London").
+        if (isSearchInput(el)) { if (!(el.closest('[data-automation-id^="formField"]') || el).querySelector('[data-automation-id="selectedItem"]')) empty++; continue; }
         const v = String(el.value || "").trim();
         if (v) filled.push([el, v]);
         else empty++;
@@ -618,10 +1176,21 @@
   }
   async function resumeFile() {
     if (busy || !left("cv", 2) || Date.now() - lastTyping < 2500) return;
-    const er = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"]')).find((x) => visible(x) && /upload a file|resume|\bcv\b/i.test(x.textContent || "") && /required/i.test(x.textContent || ""));
-    const f = er && er.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [role="group"]');
-    const inp = f && f.querySelector('input[type="file"]');
-    if (!inp || f.querySelector(HAS_FILE)) return;
+    // The error can be Workday's inline message or only the "Errors Found"
+    // banner at the top; the upload box is then found from the page itself.
+    const ERR = /(upload a file|resume|\bcv\b)[^.]{0,80}\brequired\b/i;
+    const er = Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"], [data-automation-id*="rror" i]')).find((x) => visible(x) && ERR.test(x.textContent || ""));
+    if (!er && !ERR.test((document.body && document.body.innerText) || "")) return;
+    const boxOf = (i) => i.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [data-automation-id*="ttachments"], [role="group"]') || i.parentElement;
+    let f = er && er.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [role="group"]');
+    let inp = f && f.querySelector('input[type="file"]');
+    if (!inp) {
+      const all = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !(boxOf(i) || document).querySelector(HAS_FILE));
+      const words = (i) => { let t = "", n = i; for (let k = 0; k < 6 && n; k++, n = n.parentElement) t += " " + String(n.getAttribute && (n.getAttribute("aria-labelledby") || "")).split(/\s+/).map((id) => (id && document.getElementById(id) || {}).textContent || "").join(" "); const box = boxOf(i); return t + " " + ((box && box.textContent) || "").slice(0, 400); };
+      inp = all.find((i) => /resume|\bcv\b|upload a file/i.test(words(i)) && !OTHER_FILE.test(words(i).replace(/resume\/cv|colorado residents[^.]*\./gi, ""))) || (all.length === 1 ? all[0] : null);
+      f = inp && boxOf(inp);
+    }
+    if (!inp || !f || f.querySelector(HAS_FILE)) return;
     const part = f.closest('[role="group"][aria-labelledby]');
     const heads = part ? String(part.getAttribute("aria-labelledby")).split(/\s+/).map((id) => (document.getElementById(id) || {}).textContent || id).join(" ") : "";
     if (OTHER_FILE.test(heads + " " + ((f.querySelector("label, legend") || {}).textContent || ""))) return;
@@ -651,6 +1220,57 @@
       el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
       log("info", "the phone number was in the extension box as well: emptied");
     }
+  }
+
+  // "Address Line 2" holding what is already in the other boxes (NT, 9 Dec:
+  // "Lucan, Dublin, K78 Y940, Ireland"): emptied. A real second line (a flat
+  // number the profile gives) is kept.
+  function addressLine2() {
+    const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+    const own = norm(pi.address2 || pi.addressLine2 || "");
+    const parts = [pi.address, pi.city, pi.state, pi.zipCode, pi.country].map(norm).filter((x) => x && x.length > 1);
+    for (const el of document.querySelectorAll('input[id*="addressLine2" i], input[name*="addressLine2" i], input[data-automation-id*="addressLine2" i]')) {
+      const v = norm(el.value);
+      if (!v || (own && v === own) || (document.activeElement === el && document.hasFocus())) continue;
+      const line1 = document.querySelector('input[id*="addressLine1" i], input[name*="addressLine1" i], input[data-automation-id*="addressLine1" i]');
+      const known = parts.concat(line1 ? [norm(line1.value)] : []).filter(Boolean);
+      const words = v.split(" ");
+      const covered = words.filter((w) => known.some((k) => (" " + k + " ").includes(" " + w + " "))).length;
+      if (!own && covered < Math.max(1, Math.ceil(words.length * 0.6))) continue;
+      pdv().set.call(el, "");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      log("info", "Address Line 2 repeated your address (" + JSON.stringify(String(el.value || v).slice(0, 50)) + "): emptied");
+    }
+  }
+
+  // "Country" of the address set to another country than the profile's
+  // (NT, 9 Dec: France, which then offered no Irish counties): the
+  // profile's country is picked. Twice a step at most.
+  async function homeCountry() {
+    const A = g.__lazyAnswers;
+    if (busy || !A || !A.homeCountryAnswer || Date.now() - lastTyping < 2500 || !left("home", 2)) return;
+    const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
+    if (!pi.country) return;
+    const btn = document.querySelector('button[id="country--country"], [data-automation-id="formField-country"] button[aria-haspopup="listbox"], [data-automation-id="countryDropdown"]');
+    if (!btn) return;
+    const shown = (btn.textContent || "").trim();
+    if (!shown || /^(select one|select|choose one)$/i.test(shown)) return;
+    if (A.homeCountryAnswer("country", profile, [shown]) === shown) return;
+    busy = true; count("home");
+    try {
+      const before = new Set(options());
+      press(btn);
+      const opts = await freshOptions(before, 3000);
+      const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
+      const ans = A.homeCountryAnswer("country", profile, texts);
+      const i = ans ? texts.indexOf(ans) : -1;
+      if (i < 0) { try { btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} return; }
+      press(opts[i]);
+      await sleep(800);
+      log("info", '"Country" was ' + JSON.stringify(shown.slice(0, 40)) + ": set to " + JSON.stringify(texts[i]) + " (your profile)");
+    } catch (e) {} finally { busy = false; }
   }
 
   // ------------------------------------------------------- robot trap --
@@ -704,10 +1324,33 @@
         d.set.call(box, own);
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-        const opts = await freshOptions(before, 5000);
+        await freshOptions(before, 3000);
         const txt = (o) => norm(o.getAttribute("data-automation-label") || o.textContent);
-        const hit = opts.find((o) => want.includes(txt(o))) || opts.find((o) => want.some((w) => txt(o).startsWith(w + " ") || txt(o).endsWith(" " + w)));
-        if (hit) { press(hit); await sleep(700); }
+        const match = (list) => list.find((o) => want.includes(txt(o))) || list.find((o) => want.some((w) => (txt(o).startsWith(w + " ") || txt(o).endsWith(" " + w)) && !/^northern /.test(txt(o))));
+        // The list opens on its first countries (Afghanistan..Benin) and is
+        // filtered a moment later (9 Dec: Thermo Fisher, Fresenius, Maersk,
+        // 18 times read before the filter came, so "no option"). It is read
+        // again until the country shows, then scrolled through, since Workday
+        // draws only the rows in view.
+        let hit = null;
+        for (let t = 0; t < 6000 && !hit; t += 300) { hit = match(options()); if (!hit) await sleep(300); }
+        if (!hit) {
+          const lb = options().map((o) => o.closest('[role="listbox"]')).find(Boolean) || Array.from(document.querySelectorAll('[role="listbox"]')).find(visible);
+          let sc = lb;
+          while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
+          if (sc && sc !== document.body) {
+            sc.scrollTop = 0;
+            for (let n = 0; n < 80 && !hit; n++) {
+              await sleep(150);
+              hit = match(options());
+              if (hit) break;
+              if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+              sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
+              sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+            }
+          }
+        }
+        if (hit) { try { hit.scrollIntoView({ block: "nearest" }); } catch (e) {} press(hit); await sleep(700); }
         try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
         if (hit && chosen(f)) log("info", '"' + name.slice(0, 60) + '" set to "' + (hit.textContent || "").trim().slice(0, 60) + '" (citizenship in your profile)');
         else log("warn", '"' + name.slice(0, 60) + '": no option names your citizenship (' + own + "): left for you");
@@ -715,29 +1358,197 @@
     }
   }
 
-  g.__lazyWdSource = { citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps };
+  // ---------------------------------------------------- skills list --
+  // "Type to Add Skills" (State Street, 9 Dec: required, nothing filled, the
+  // job left after 25 s). Up to 5 skills of the profile are searched, and an
+  // option is picked only when it is that skill, word for word.
+  const SKILL_LABEL = /^(type to add skills|skills|add skills|key skills|your skills|skills and expertise)$/;
+  const skillKey = (s) => norm(s).replace(/\s+/g, " ").trim();
+  function profileSkills() {
+    const rd = (profile && profile.resume_data) || {};
+    const list = Array.isArray(rd.skills) ? rd.skills : Array.isArray(profile && profile.skills) ? profile.skills : [];
+    return list.map((x) => String((x && (x.skill || x.name)) || x || "").trim()).filter((x) => x && x.length < 40);
+  }
+  async function skills() {
+    if (busy || !left("skills", 2) || Date.now() - lastTyping < 2500) return;
+    const mine = profileSkills();
+    if (!mine.length) return;
+    for (const name of requiredErrors()) {
+      if (!SKILL_LABEL.test(labKey(name))) continue;
+      const lab = labelsFor(name)[0];
+      const f = lab && formFieldFor(lab);
+      if (!f || chosen(f)) continue;
+      const box = f.querySelector('[data-automation-id="searchBox"]') || f.querySelector('input[type="text"], input:not([type])');
+      if (!box) continue;
+      busy = true; count("skills");
+      const got = [];
+      try {
+        const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        for (const sk of mine.slice(0, 12)) {
+          if (got.length >= 5) break;
+          const want = skillKey(sk);
+          const before = new Set(options());
+          box.focus();
+          press(box);
+          d.set.call(box, sk);
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+          box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+          await freshOptions(before, 2500);
+          let hit = null;
+          for (let t = 0; t < 3000 && !hit; t += 300) { hit = options().find((o) => skillKey(o.getAttribute("data-automation-label") || o.textContent) === want); if (!hit) await sleep(300); }
+          if (hit) { press(hit); got.push((hit.textContent || sk).trim()); await sleep(600); }
+          try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          await sleep(200);
+        }
+        if (got.length) log("info", '"' + name.slice(0, 60) + '": added ' + got.length + " skills from your profile (" + got.join(", ").slice(0, 120) + ")");
+        else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you');
+      } catch (e) {} finally { busy = false; }
+    }
+  }
+
+  // ----------------------------------------- Save and Continue again ----
+  // A step Workday refused and that was put right afterwards (a list
+  // answered, the work dates corrected, County picked): nobody pressed Save
+  // and Continue again, and the job was skipped 45 s later as "no progress"
+  // (9 Dec: 17 of 22, Citi, GE Vernova, GSK, JLL, Motorola, Thermo Fisher).
+  // Once every flagged question holds an answer and the page has been still
+  // for 6 s, Save and Continue is pressed again: twice a step at most, never
+  // Submit, never with a flagged question still empty.
+  function answered(f) {
+    if (chosen(f)) return true;
+    const btn = f.querySelector('button[aria-haspopup="listbox"]');
+    if (btn) return !/^(select one|select|choose one)?$/i.test((btn.textContent || "").trim());
+    const parts = Array.from(f.querySelectorAll('input[data-automation-id^="dateSection"]'));
+    if (parts.length) return parts.every((x) => String(x.value || "").trim());
+    const checks = Array.from(f.querySelectorAll('input[type="radio"], input[type="checkbox"]'));
+    if (checks.length) return checks.some((c) => c.checked);
+    if (f.querySelector('input[type="file"]')) return !!f.querySelector(HAS_FILE);
+    if (Array.from(f.querySelectorAll("input")).some(isSearchInput)) return false; // a search box with no pick
+    const boxes = Array.from(f.querySelectorAll('input:not([type="hidden"]), textarea')).filter(visible);
+    return boxes.length > 0 && boxes.every((x) => String(x.value || "").trim());
+  }
+  const flaggedNow = () => Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => visible(f) && Array.from(f.querySelectorAll('[data-automation-id="errorMessage"]')).some(visible));
+  let nudgeSig = "", nudgeSince = 0;
+  function nudgeNext() {
+    if (busy || Date.now() - lastTyping < 6000 || Date.now() - otherTyping < 6000 || !left("nudge", 2)) return false;
+    const banner = Array.from(document.querySelectorAll('[data-automation-id="errorBanner"]')).some(visible) || /\bErrors Found\b/.test((document.body && document.body.innerText) || "");
+    const flagged = flaggedNow();
+    if (!banner && !flagged.length) { nudgeSig = ""; return false; }
+    if (!flagged.every(answered)) { nudgeSig = ""; return false; }
+    if (unsaved().length) return false; // the text boxes are handed over first
+    const sig = stepKey() + "|" + flagged.map((f) => f.getAttribute("data-automation-id") + "=" + (f.textContent || "").length).join(",");
+    if (sig !== nudgeSig) { nudgeSig = sig; nudgeSince = Date.now(); return false; }
+    if (Date.now() - nudgeSince < 6000) return false;
+    const btn = nextButton();
+    if (!btn || /submit/i.test(btn.textContent || "")) return false;
+    count("nudge");
+    nudgeSig = "";
+    log("info", "every flagged question now holds an answer: pressed " + (btn.textContent || "Save and Continue").trim().slice(0, 30) + " again");
+    btn.click();
+    return true;
+  }
+
+  // ------------------------------------------------ big text boxes ----
+  // Workday keeps what is put in a big text box (Role Description and the
+  // like) to the box and saves it into the application only when the box
+  // loses focus. The application script puts the text in and moves on, so
+  // the box never lost focus: the page showed the text and saved nothing
+  // (9 Dec: Visa, MSD and Trend Micro "Role Description is required" with the
+  // text on screen; Flowserve's Review page "Role Description: No Response").
+  // Each filled box is now handed over once, the way a person leaves a box:
+  // typed again, then left.
+  const handed = new WeakMap();
+  const NEXT_SEL = '[data-automation-id="pageFooterNextButton"], [data-automation-id="bottom-navigation-next-button"]';
+  function handOver(el) {
+    const v = String(el.value || "");
+    const td = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+    el.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
+    el.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    td.set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    td.set.call(el, v);
+    try { el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: v })); } catch (e) { el.dispatchEvent(new Event("input", { bubbles: true })); }
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+    el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    handed.set(el, v);
+  }
+  // The filled boxes not handed over yet (never the one a person is typing in).
+  const unsaved = () => Array.from(document.querySelectorAll("textarea")).filter((el) => {
+    const v = String(el.value || "");
+    if (!v.trim() || handed.get(el) === v || el.disabled || el.readOnly || !visible(el)) return false;
+    return !(document.activeElement === el && document.hasFocus());
+  });
+  let handedLog = 0;
+  function textBoxes(force) {
+    if (!force && (busy || Date.now() - lastTyping < 800)) return 0;
+    const list = unsaved();
+    for (const el of list) { try { handOver(el); } catch (e) {} }
+    if (list.length && Date.now() - handedLog > 10000) {
+      handedLog = Date.now();
+      log("info", "text boxes saved into the application (" + list.length + "): Workday keeps a box's text only once the box is left");
+    }
+    return list.length;
+  }
+  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps, textBoxes, handOver, isSignedDate, nudgeNext, answered, eeoBoxes, eeoFields, fieldPicks, fieldRowFits };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
+  // Workday's own failed requests (wdNetWatch.js, in the page): into the debug
+  // log, so the next run's export shows why Workday answers with its
+  // "Something went wrong" page.
+  const wdFails = [];
+  g.__lazyWdSource.wdFails = wdFails;
+  window.addEventListener("message", (e) => {
+    const d = e.data;
+    if (e.source !== window || !d || d.__lazyWdNet !== 1) return;
+    wdFails.push({ at: Date.now(), method: d.method, path: d.path, status: d.status, text: d.text });
+    if (wdFails.length > 20) wdFails.shift();
+    try { if (self.__lazyDbg) self.__lazyDbg.log("net", "warn", "Workday request failed: " + d.method + " " + d.status + " " + d.path + (d.text ? " | " + d.text : "")); } catch (x) {}
+  });
   // Remember what the script typed into a school search box (Workday clears it on blur).
   document.addEventListener("input", (e) => {
     const t = e.target;
-    if (!e.isTrusted && t && t.getAttribute && t.getAttribute("data-automation-id") === "searchBox" && t.value && t.value.trim().length > 2) {
+    if (!e.isTrusted && !selfTyping && t && isSearchInput(t) && t.value && t.value.trim().length > 2) {
       const f = t.closest('[data-automation-id^="formField"]');
       const l = f && f.querySelector("label, legend");
       if (l && SCHOOL.test(l.textContent || "")) { typedSchool.set(t, t.value.trim()); typedAt.set(t, Date.now()); }
+      else if (l && FIELD_LABEL.test(l.textContent || "")) { typedField.set(t, t.value.trim()); typedAt.set(t, Date.now()); }
     }
   }, true);
-  document.addEventListener("input", (e) => { if (!e.isTrusted) lastTyping = Date.now(); }, true);
+  document.addEventListener("input", (e) => { if (!e.isTrusted) { lastTyping = Date.now(); if (!selfTyping) otherTyping = lastTyping; } }, true);
+  // A box a person typed in or clicked: their choice there is kept.
+  for (const ev of ["keydown", "mousedown"]) document.addEventListener(ev, (e) => {
+    if (!e.isTrusted || !e.target || !e.target.closest) return;
+    const f = e.target.closest('[data-automation-id^="formField"]');
+    if (f) userFields.add(f);
+  }, true);
   // The robot trap is emptied the moment anything types into it, before the page reads it.
   document.addEventListener("input", (e) => { if (isTrap(e.target)) clearTrap(e.target); }, true);
+  // Save and Continue pressed while a filled box is not handed over yet: the
+  // press waits, the boxes are handed over, then the press is made again.
+  document.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest && e.target.closest(NEXT_SEL);
+    if (!b || !unsaved().length) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    textBoxes(true);
+    setTimeout(() => { try { if (b.isConnected) b.click(); } catch (x) {} }, 300);
+  }, true);
+  setInterval(textBoxes, 1500);
+  setInterval(nudgeNext, 2000);
   setInterval(traps, 1500);
   setInterval(staleErrors, 4000);
   setInterval(citizenship, 4000);
+  setInterval(skills, 4500);
   setInterval(resumeFile, 3500);
   setInterval(phoneExtension, 2000);
+  setInterval(addressLine2, 2500);
+  setInterval(homeCountry, 4000);
   setInterval(workDates, 4000);
   setInterval(check, 3000);
   setInterval(schools, 4000);
   setInterval(dropdowns, 5000);
   setInterval(dates, 4000);
   setInterval(languages, 4000);
+  setInterval(fieldsOfStudy, 4000);
+  setInterval(eeoBoxes, 4500);
+  setInterval(fieldPicks, 4000);
 })();

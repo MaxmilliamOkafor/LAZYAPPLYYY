@@ -38,13 +38,18 @@
   const g = typeof globalThis !== "undefined" ? globalThis : window;
   if (g.__lazyStuck) return;
 
-  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000 };
+  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000 };
   const WD_HOST = /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i;
   const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
   const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
   const REQUIRED_RE = /\b(this field is required|field is required|is required|required field|please (fill|complete|select|answer|choose|enter)|can['’]?t be blank|cannot be blank|must be (selected|answered|filled))\b/i;
+  // Workday's own full-page failure: "Something went wrong. Please refresh
+  // the page and then try again. Error Code: VPS|<id>". It is read on the
+  // whole page. Any other error wording only counts in a heading or an error
+  // box: a privacy notice saying "if an error occurred" ended 3 jobs.
+  const FULL_ERROR = /something went wrong[\s\S]{0,160}?(refresh the page|error code)|error code:\s*[a-z]{1,8}\|[0-9a-f]{6}/i;
+  const SHORT_ERROR = /something went wrong|an (unexpected )?error (has )?occurred|we('re| are) (sorry|unable)[^.|]{0,40}(error|problem)|service (is )?(temporarily )?unavailable/i;
   const DEAD_END = [
-    [/something went wrong|an (unexpected )?error (has )?occurred|we('re| are) (sorry|unable)[^.]{0,40}(error|problem)|service (is )?(temporarily )?unavailable/i, "Workday error page"],
     [/the page you are looking for doesn['’]t exist|this job (posting )?is no longer available|job (is )?(closed|no longer accepting)/i, "job no longer open"],
     [/verify your (email|account)|(we('ve)?|has been) sent (you )?an? (verification|confirmation) (email|link|code)|check your (email|inbox) (to|for) (verify|activate|confirm)/i, "email verification needed"],
     [/account (is |has been )?locked|too many (failed |unsuccessful )?(sign[- ]?in |login )?attempts|session (has )?(expired|timed out)/i, "sign-in blocked"],
@@ -94,7 +99,15 @@
     }
     const refused = auth ? ((AUTH_REFUSED.exec(body) || [])[0] || "") : "";
     let dead = "";
-    for (const [re, why] of DEAD_END) if (re.test(body)) { dead = why; break; }
+    // "full": the page is Workday's error page (refreshed, see watch()).
+    // "banner": "Errors Found: Something went wrong" above a form that is still
+    // there, after Next failed to save. Not a dead end: Next is pressed again.
+    let pageError = "";
+    const formLeft = fields.filter((f) => !/^(checkbox|radio|hidden)$/i.test(f.type || "")).length;
+    if (FULL_ERROR.test(body)) pageError = "full";
+    else if (SHORT_ERROR.test(heads + " | " + errors)) pageError = formLeft >= 2 ? "banner" : "full";
+    if (pageError === "full") dead = "Workday error page";
+    else for (const [re, why] of DEAD_END) if (re.test(body)) { dead = why; break; }
     const base = [loc.pathname, loc.hash, text('[data-automation-id="progressBarActiveStep"],[aria-current="step"]'), heads, fields.length];
     return {
       step: base.slice(0, 4).join("¦"),
@@ -104,6 +117,7 @@
       refused,
       errors,
       dead,
+      pageError,
       required: Array.from(new Set(required)).join(" | ").slice(0, 200),
       submitted: SUBMITTED.test(body),
     };
@@ -228,14 +242,47 @@
       const stop = was && (typeof was === "string" || was.stop);
       if (stop && !s.sent) s.early = "sign-in failed on this company's Workday earlier in this run (" + String(was.why || was).slice(0, 70) + "); see Workday sign-in problems on the Credentials page";
     });
+    // Workday kept showing its error page at this company even after
+    // refreshing: its other jobs wait for a later run (errorHold).
+    if (wd) errorHold.check(location.hostname, (till) => {
+      if (till && !s.sent && !s.early) s.early = "Workday keeps showing its error page at this company (\"Something went wrong\", even after refreshing). Not tried, so it stays open for a later run; its jobs resume after " + clock(till);
+    });
+    if (wd && resetState()) driveReset();
     const timer = setInterval(() => {
+      if (wd && resetState()) { s.moved = s.busy = Date.now(); return; }
+      if (wd) {
+        const out = takeResetOutcome();
+        if (out) {
+          s.sent = true;
+          leave((s.resetWhy || "sign-in / sign-up error: the saved password was refused") + " (password reset: " + out + ")");
+          return;
+        }
+      }
       if (s.sent) return;
+      if (wd && !s.early && blankAuth(Date.now())) return;
       let why = s.early || "";
+      let p = null;
       if (!why)
-      try { why = (wd ? step : stepOther)(s, probe(document), Date.now()); } catch (e) { return; }
+      try { p = probe(document); why = (wd ? step : stepOther)(s, p, Date.now()); } catch (e) { return; }
+      if (wd && p && p.submitted && !s.heldCleared) { s.heldCleared = true; errorHold.clear(location.hostname); }
+      if (wd && p && !why && p.pageError === "banner") retryNext(p);
       if (!why) return;
       if (wd && why === "no progress for 45 s" && restartOnce()) return;
+      if (wd && why === "Workday error page" && !s.early) {
+        if (refreshForError()) return;
+        why = "Workday error page (\"Something went wrong\", still there after refreshing " + ERR_RELOADS + " times)";
+        errorHold.add(location.hostname);
+      }
       s.sent = true;
+      // The password was refused: reset it with "Forgot your password?" first.
+      if (wd && !s.early && PW_REFUSED.test(why) && !s.resetTried) {
+        s.resetTried = true;
+        s.resetWhy = why;
+        startReset().then((ok) => {
+          if (!ok) leave(why);
+        }, () => leave(why));
+        return;
+      }
       // "Verify your email": Workday's message is looked for in Gmail first
       // (wdVerify.js); the job is left only when none comes.
       if (wd && !s.early && /verif/i.test(why) && !s.verifyDone) {
@@ -276,6 +323,70 @@
         return false;
       }
     }
+    // "Errors Found: Something went wrong" over a form that is still there:
+    // Workday failed to save the step. Next is pressed once more per step,
+    // 5 s after the banner showed and the automation stopped working there.
+    function retryNext(p) {
+      const now = Date.now();
+      s.retried = s.retried || {};
+      if (s.retried[p.step] || now - Math.max(s.errSince || now, s.busy) < 5000 || now - s.hands < STUCK.hands) return;
+      const next = Array.from(document.querySelectorAll('[data-automation-id="pageFooterNextButton"],[data-automation-id="bottom-navigation-next-button"]'))
+        .find((b) => b.getClientRects().length && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+      if (!next) return;
+      s.retried[p.step] = true;
+      s.moved = now;
+      try { if (self.__lazyDbg) self.__lazyDbg.log("stuck", "info", "Workday said \"Something went wrong\" when saving this step; pressing \"" + (next.textContent || "Next").trim().slice(0, 30) + "\" once more"); } catch (e) {}
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => next.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    }
+    // The "Create Account/Sign In" step with no box on it: Workday's account
+    // settings did not load (it answered 429 when this computer had sent many
+    // requests; 10 Dec live run, Johnson Controls). A reload draws the form,
+    // so the page is loaded again once per job before the job is given up.
+    function blankAuth(now) {
+      try {
+        if (!/\/apply/.test(location.pathname)) { s.blankSince = 0; return false; }
+        const act = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+        const auth = act && /create account|sign in/i.test(act.textContent || "");
+        const boxes = Array.from(document.querySelectorAll("input, textarea, select")).filter((e) => e.type !== "hidden" && e.getClientRects().length && !(e.closest && e.closest("#lazy-panel,[id^=lazy],[class*=lazyapply]")));
+        if (!auth || boxes.length) { s.blankSince = 0; return false; }
+        if (!s.blankSince) s.blankSince = now;
+        if (now - s.blankSince < STUCK.blank) return false;
+        const key = "lazyWdBlankReload:" + location.pathname.replace(/\/apply.*$/, "");
+        if (sessionStorage.getItem(key)) return false;
+        sessionStorage.setItem(key, "1");
+        Object.assign(s, fresh(now), { hands: s.hands, busy: s.busy, early: "", sent: true });
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.ok) { s.sent = false; return; }
+          try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "info", "Workday's sign-in step drew no form (its account settings did not load): loading the page again"); self.__lazyDbg.flush(); } } catch (e) {}
+          setTimeout(() => location.reload(), 1000);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    // Workday's error page says "Please refresh the page and then try again":
+    // it is refreshed up to ERR_RELOADS times per job (the second time after a
+    // longer pause) before the job is left. Only the run's own tab, never
+    // once Submit was pressed: the background says.
+    function refreshForError() {
+      try {
+        const key = "lazyWdErrReload:" + location.pathname.replace(/\/apply.*$/, "");
+        const n = Number(sessionStorage.getItem(key) || 0);
+        if (n >= ERR_RELOADS) return false;
+        sessionStorage.setItem(key, String(n + 1));
+        Object.assign(s, fresh(Date.now()), { hands: s.hands, busy: s.busy, early: "", sent: true });
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => {
+          if (chrome.runtime.lastError || !r || !r.ok) { s.sent = false; return; }
+          const wait = n === 0 ? 1500 : 12000;
+          try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "info", "Workday error page (\"Something went wrong, please refresh\"): refreshing the page (" + (n + 1) + " of " + ERR_RELOADS + ") in " + Math.round(wait / 1000) + " s"); self.__lazyDbg.flush(); } } catch (e) {}
+          setTimeout(() => location.reload(), wait);
+        });
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
     function leave(why) {
       if (wd && !s.early) rememberBad(why);
       try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "warn", site + " stuck, asking to skip: " + why); self.__lazyDbg.snapshot("Stuck: " + why); self.__lazyDbg.flush(); } } catch (e) {}
@@ -294,6 +405,34 @@
       }
     }
   }
+
+  // ------------------------------------------- company error hold --
+  // {host: {n, at, till}}: jobs left on Workday's error page after refreshing.
+  // Two within 30 min at one company hold its other jobs for 30 min.
+  const ERR_RELOADS = 2;
+  const HOLD_KEY = "lazyWdErrorHold", HOLD_MS = 30 * 60000;
+  const clock = (t) => { const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const errorHold = {
+    check(host, cb) {
+      try { chrome.storage.local.get(HOLD_KEY, (r) => { const it = ((r && r[HOLD_KEY]) || {})[host]; cb(it && it.till > Date.now() ? it.till : 0); }); } catch (e) { cb(0); }
+    },
+    add(host) {
+      try {
+        chrome.storage.local.get(HOLD_KEY, (r) => {
+          const all = Object.assign({}, (r && r[HOLD_KEY]) || {});
+          const now = Date.now();
+          const was = all[host] && now - all[host].at < HOLD_MS ? all[host] : { n: 0 };
+          const it = { n: was.n + 1, at: now, till: 0 };
+          if (it.n >= 2) it.till = now + HOLD_MS;
+          all[host] = it;
+          chrome.storage.local.set({ [HOLD_KEY]: all });
+        });
+      } catch (e) {}
+    },
+    clear(host) {
+      try { chrome.storage.local.get(HOLD_KEY, (r) => { const all = Object.assign({}, (r && r[HOLD_KEY]) || {}); if (all[host]) { delete all[host]; chrome.storage.local.set({ [HOLD_KEY]: all }); } }); } catch (e) {}
+    },
+  };
 
   // ------------------------------------------------ verify by email --
   const VERIFY_KEY = "lazyWdVerifyTried"; // {tenant: when}: one try per company per 30 min
@@ -335,6 +474,20 @@
       });
     } catch (e) {}
   }
+  const RESEND_RE = /request a (new )?verification (e-?mail|link)|resend (the )?(account )?(verification|activation)( e-?mail| link)?|send (the |a )?(verification|activation) (e-?mail|link) again|send (verification|activation) (e-?mail|link)/i;
+  function resendVerification() {
+    try {
+      const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const els = [...document.querySelectorAll('button, a, [role="button"], [role="link"], [data-automation-id*="esend" i], [data-automation-id*="verification" i]')].filter(shown);
+      const hit = els.find((el) => /resend|verification/i.test(el.getAttribute("data-automation-id") || "") && !/^(email|password|verifyPassword)$/i.test(el.getAttribute("data-automation-id") || ""))
+        || els.find((el) => RESEND_RE.test((el.textContent || "").replace(/\s+/g, " ").trim()) && (el.textContent || "").length < 120);
+      if (!hit) return "";
+      ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((t) => hit.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+      return (hit.textContent || hit.getAttribute("data-automation-id") || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    } catch (e) {
+      return "";
+    }
+  }
   function verifyEmail(done) {
     const tenant = location.hostname.split(".")[0].toLowerCase();
     let once = false;
@@ -347,7 +500,11 @@
         chrome.storage.local.set({ [VERIFY_KEY]: tried });
         const box = document.querySelector('input[data-automation-id="email"]');
         const email = (box && box.value) || "";
-        dbg("info", "asked to verify the email: looking for its message in Gmail (up to 2 min)");
+        // "Verify your account before you sign in or request a verification
+        // email": Workday sends nothing until that request is made, so the
+        // inbox stayed empty for 2 minutes. Ask for the email first.
+        const asked = resendVerification();
+        dbg("info", (asked ? "asked Workday to send the verification email again (\"" + asked + "\"); " : "") + "asked to verify the email: looking for its message in Gmail (up to 2 min)");
         // The run's per-job timer would end the job while the email is awaited.
         const keep = setInterval(() => {
           try {
@@ -376,6 +533,239 @@
     }
   }
 
-  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox };
+
+  // ------------------------------------------------ password reset --
+  // An account made at this company before (by AI Apply, by hand, by an older
+  // run) has another password, so Workday refuses LazyApply's, and its "Create
+  // Account" answers with the same "wrong email address or password". On 7 Dec
+  // that ended 164 jobs at 63 companies. Workday's own "Forgot your password?"
+  // fixes it: the reset email is read in Gmail (wdVerify.js), the password
+  // LazyApply uses for new accounts is set on Workday's page, that account is
+  // saved for the company, and the job goes on. Once per company per day, only
+  // in the run's own tab, never after Submit.
+  const RESET_KEY = "lazyWdResetTried"; // {tenant: when}
+  const RESET_SS = "lazyWdReset"; // this tab: {stage, tenant, email, back, at}
+  const RESET_OUT = "lazyWdResetOut"; // this tab: why a reset ended without success
+  const RESET_DAY = 24 * 3600000, RESET_MAX = 6 * 60000;
+  const PW_REFUSED = /wrong email address or password|account might be locked|account (is |has been )?locked/i;
+  const tenantOf = () => location.hostname.split(".")[0].toLowerCase();
+  const sget = (keys) => new Promise((res) => { try { chrome.storage.local.get(keys, (r) => res((!chrome.runtime.lastError && r) || {})); } catch (e) { res({}); } });
+  const sset = (o) => { try { chrome.storage.local.set(o); } catch (e) {} };
+  function resetState() {
+    try {
+      const r = JSON.parse(sessionStorage.getItem(RESET_SS) || "null");
+      return r && Date.now() - r.at < RESET_MAX && r.tenant === tenantOf() ? r : null;
+    } catch (e) { return null; }
+  }
+  const saveReset = (r) => { try { r ? sessionStorage.setItem(RESET_SS, JSON.stringify(r)) : sessionStorage.removeItem(RESET_SS); } catch (e) {} };
+  function takeResetOutcome() {
+    try { const o = sessionStorage.getItem(RESET_OUT); if (o) sessionStorage.removeItem(RESET_OUT); return o || ""; } catch (e) { return ""; }
+  }
+  function endReset(why) {
+    saveReset(null);
+    try { sessionStorage.setItem(RESET_OUT, why); } catch (e) {}
+    dbg("warn", "password reset did not finish: " + why);
+  }
+  function setValue(el, v) {
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    try { el.focus(); } catch (e) {}
+    d.set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  }
+  // Workday's buttons are often covered by a click_filter overlay that takes the click.
+  function press(el) {
+    const cover = el.parentElement && el.parentElement.querySelector('[data-automation-id="click_filter"]');
+    const t = cover && isVisible(cover) ? cover : el;
+    ["pointerdown", "mousedown", "pointerup", "mouseup", "click"].forEach((k) => t.dispatchEvent(new MouseEvent(k, { bubbles: true, cancelable: true, view: window })));
+  }
+  const shownAll = (sel) => Array.from(document.querySelectorAll(sel)).filter(isVisible);
+  const btnText = (b) => (b.textContent || b.getAttribute("aria-label") || b.value || "").replace(/\s+/g, " ").trim();
+  function findButton(ids, re) {
+    for (const id of ids) { const b = shownAll('[data-automation-id="' + id + '"]')[0]; if (b) return b; }
+    return shownAll('button, [role="button"], input[type="submit"]').find((b) => btnText(b).length < 40 && re.test(btnText(b))) || null;
+  }
+  const emailBox = () => shownAll('input[data-automation-id="email"], input[type="email"]')[0] || null;
+  const passwordBoxes = () => shownAll('input[type="password"]');
+  function newPassword() {
+    const sets = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%*?"];
+    const all = sets.join(""), rnd = new Uint32Array(16);
+    crypto.getRandomValues(rnd);
+    const out = sets.map((set, i) => set[rnd[i] % set.length]);
+    for (let i = 4; i < 16; i++) out.push(all[rnd[i] % all.length]);
+    return out.sort(() => (crypto.getRandomValues(new Uint8Array(1))[0] & 1) - 0.5).join("");
+  }
+  // The password set by the reset: the sign-in on the Credentials page, or the
+  // one this browser makes for new job-site accounts (atsControls.js).
+  async function resetPasswordToUse() {
+    const r = await sget(["lazyUserAtsCredentials", "lazyAtsPassword"]);
+    const c = r.lazyUserAtsCredentials;
+    if (c && typeof c.password === "string" && c.password) return c.password;
+    if (typeof r.lazyAtsPassword === "string" && r.lazyAtsPassword) return r.lazyAtsPassword;
+    const pw = newPassword();
+    sset({ lazyAtsPassword: pw });
+    return pw;
+  }
+  async function resetEmail() {
+    const box = emailBox();
+    if (box && /@/.test(box.value || "")) return box.value.trim();
+    const r = await sget(["workdayEmail", "lazyUserAtsCredentials"]);
+    const own = String(r.workdayEmail || "").trim();
+    if (own && !/@lazyapply[.]/i.test(own)) return own;
+    const c = r.lazyUserAtsCredentials;
+    return (c && typeof c.email === "string" && c.email.trim()) || "";
+  }
+  // Where to come back to: the job (Workday's sign-in page carries it in ?redirect=).
+  function backUrl() {
+    try {
+      const red = new URL(location.href).searchParams.get("redirect");
+      if (red && red.charAt(0) === "/") return location.origin + red;
+    } catch (e) {}
+    return location.href;
+  }
+  const runTab = () => new Promise((res) => {
+    try { chrome.runtime.sendMessage({ type: "LAZY_STUCK_RESTART" }, (r) => { void chrome.runtime.lastError; res(!!(r && r.ok)); }); } catch (e) { res(false); }
+  });
+  // Starts the reset on a sign-in page that refused the password. False when it cannot start.
+  async function startReset() {
+    const tenant = tenantOf();
+    const tried = (await sget(RESET_KEY))[RESET_KEY] || {};
+    if (tried[tenant] && Date.now() - tried[tenant] < RESET_DAY) return false;
+    const link = findButton(["forgotPasswordLink"], /^forgot(ten)? (your )?password/i);
+    if (!link) return false;
+    const email = await resetEmail();
+    if (!email) return false;
+    if (!(await runTab())) return false;
+    sset({ [RESET_KEY]: Object.assign({}, tried, { [tenant]: Date.now() }) });
+    saveReset({ stage: "forgot", tenant, email, back: backUrl(), at: Date.now(), since: Date.now() });
+    dbg("info", "the saved password was refused here (an account made before has another one): resetting it with Workday's \"Forgot your password?\"");
+    press(link);
+    driveReset();
+    return true;
+  }
+  let driving = 0;
+  function driveReset() {
+    if (driving) return;
+    let asked = false, linkSince = 0, doneSince = 0, keepAt = 0;
+    driving = setInterval(async () => {
+      const r = resetState();
+      if (!r) { clearInterval(driving); driving = 0; return; }
+      const now = Date.now();
+      // The run's per-job timer would end the job while the email is awaited.
+      if (now - keepAt > 20000) {
+        keepAt = now;
+        try { chrome.storage.local.get("jobTimeoutSet", (t) => { if (t && t.jobTimeoutSet) chrome.storage.local.set({ jobTimeoutSet: Object.assign({}, t.jobTimeoutSet, { time: Date.now() }) }); }); } catch (e) {}
+      }
+      if (r.stage === "forgot") {
+        const box = emailBox();
+        if (box && !passwordBoxes().length) {
+          if ((box.value || "").trim().toLowerCase() !== r.email.toLowerCase()) setValue(box, r.email);
+          const send = findButton(["resetPasswordSubmit", "resetPasswordSubmitButton", "forgotPasswordSubmitButton", "passwordResetSubmitButton"], /^(reset( my)? password|submit|send( reset)?( link| email)?|continue|request)\b/i);
+          if (!send) { if (now - r.at > 20000) endReset("the reset form had no button to send it"); return; }
+          press(send);
+          Object.assign(r, { stage: "mail", since: now });
+          saveReset(r);
+          dbg("info", "asked Workday to email a password reset to " + r.email.replace(/^(.).*(@.*)$/, "$1…$2") + "; looking for it in Gmail (up to 2 min)");
+        } else if (now - r.at > 20000) endReset("Workday's \"Forgot your password?\" form did not open");
+        return;
+      }
+      if (r.stage === "mail") {
+        if (asked) return;
+        asked = true;
+        chrome.runtime.sendMessage({ type: "LAZY_WD_VERIFY", tenant: r.tenant, email: r.email, since: r.since, purpose: "reset" }, async (res) => {
+          void chrome.runtime.lastError;
+          const cur = resetState();
+          if (!cur || cur.stage !== "mail") return;
+          if (!res || !res.ok || !res.url) return endReset((res && res.why) || "no reset email came");
+          // Saved before the link opens, so whatever signs in next uses the new password.
+          const pw = await resetPasswordToUse();
+          const st = await sget(["lazyAtsAccounts", "lazyWdSignin", BAD_KEY]);
+          const accounts = Object.assign({}, st.lazyAtsAccounts || {}, { ["workday:" + cur.tenant]: { email: cur.email, password: pw, at: Date.now(), reset: true } });
+          const issues = Object.assign({}, st.lazyWdSignin || {});
+          delete issues[cur.tenant];
+          const bad = st[BAD_KEY] || {};
+          if (bad.hosts) delete bad.hosts[location.hostname];
+          sset({ lazyAtsAccounts: accounts, lazyWdSignin: issues, [BAD_KEY]: bad });
+          Object.assign(cur, { stage: "link", at: Date.now() });
+          saveReset(cur);
+          dbg("info", "opening the password reset link from Gmail on this tab");
+          setTimeout(() => { location.href = res.url; }, 300);
+        });
+        return;
+      }
+      if (r.stage === "link") {
+        if (!linkSince) linkSince = now;
+        const boxes = passwordBoxes();
+        const onReset = /\/passwordreset\//i.test(location.pathname);
+        // The new password counts only once Workday says so: it leaves the
+        // reset page ("Password has been reset" on its Sign In page). Seen live
+        // (10 Dec): the page had loaded without its account settings (Workday
+        // answered 429), its Submit did nothing, and the old code went back to
+        // sign in with a password Workday never took. The link stays valid
+        // until used, so the page is loaded again and the password sent again.
+        if (r.pressedAt) {
+          const said = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
+          if (!onReset || /password has been (reset|changed|updated)|password (was|is) (reset|changed|updated)/i.test(said)) {
+            Object.assign(r, { stage: "done", at: now });
+            delete r.pressedAt;
+            saveReset(r);
+            dbg("info", "Workday confirmed the new password");
+            return;
+          }
+          const err = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | ");
+          if (err && /password|expired|invalid|used/i.test(err)) return endReset("Workday refused the new password (\"" + err.slice(0, 120) + "\")");
+          if (now - r.pressedAt < 10000) return;
+          r.tries = (r.tries || 0) + 1;
+          delete r.pressedAt;
+          if (r.tries >= 3) return endReset("Workday's reset page did not take the new password after 3 tries");
+          r.at = now;
+          saveReset(r);
+          dbg("warn", "Workday's reset page did not answer; loading it again (try " + (r.tries + 1) + " of 3)");
+          location.reload();
+          return;
+        }
+        if (boxes.length) {
+          const pw = await resetPasswordToUse();
+          const box = emailBox();
+          if (box && !(box.value || "").trim()) setValue(box, r.email);
+          for (const b of boxes) setValue(b, pw);
+          const save = findButton(["resetPasswordButton", "resetPasswordSave", "resetPasswordSubmit", "changePasswordSubmitButton", "resetPasswordSubmitButton", "createAccountSubmitButton", "signInSubmitButton"], /^(reset( my)? password|change password|set password|save|submit|continue|confirm|update)\b/i);
+          if (!save) { if (now - linkSince > 20000) endReset("the reset page had no button to save the new password"); return; }
+          press(save);
+          // From the second try on, the button itself is pressed too.
+          if (r.tries) { try { save.click(); } catch (e) {} }
+          Object.assign(r, { pressedAt: now, at: now });
+          saveReset(r);
+          dbg("info", "new password typed on Workday's reset page; waiting for Workday to confirm it");
+          return;
+        }
+        // The reset page drew no form (its settings did not load): load it again, once.
+        if (onReset && now - linkSince > 15000 && !r.blankReload) {
+          Object.assign(r, { blankReload: true, at: now });
+          saveReset(r);
+          dbg("warn", "Workday's reset page drew no form; loading it again");
+          location.reload();
+          return;
+        }
+        // An activation-only link ("confirm your email"): nothing to type.
+        if (!onReset && now - linkSince > 15000) { Object.assign(r, { stage: "done", at: now }); saveReset(r); }
+        else if (now - linkSince > 30000) endReset("Workday's reset page drew no form");
+        return;
+      }
+      if (r.stage === "done") {
+        if (!doneSince) doneSince = now;
+        if (now - doneSince < 5000) return;
+        const said = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | ");
+        if (/password/i.test(said) && passwordBoxes().length) return endReset("Workday did not take the new password (\"" + said.slice(0, 120) + "\")");
+        saveReset(null);
+        dbg("info", "password reset done; back to the job to sign in with the new password");
+        if (r.back && r.back !== location.href) location.href = r.back;
+        else location.reload();
+      }
+    }, 1000);
+  }
+
+  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS, startReset, resetState, PW_REFUSED };
   try { watch(); } catch (e) {}
 })();

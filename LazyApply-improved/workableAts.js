@@ -51,7 +51,7 @@
     } catch (e) {}
   }
 
-  const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+  const norm = (s) => String(s == null ? "" : s).replace(/SVGs not supported by this browser\.?/gi, " ").replace(/\s+/g, " ").trim();
   const clean = (s) => norm(s).replace(/^\*\s*/, "").replace(/\s*\*$/, "");
   const visible = (el) => {
     if (!el || !el.isConnected) return false;
@@ -179,8 +179,17 @@
       github: norm(mi.githubUrl),
       website: norm(mi.portfolioUrl || mi.otherUrl),
       // No headline in the profile: the most recent job title from it.
-      headline: norm(pi.title || pi.headline || ((Array.isArray(rd.workExperience) && rd.workExperience.find((w) => w && w.jobTitle)) || {}).jobTitle || ""),
-      summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || (typeof rd.additionalContext === "string" ? rd.additionalContext : "") || ""),
+      headline: norm(pi.title || pi.headline || (() => {
+        // No headline in the profile: the current (else latest) job, "Title at Company".
+        const list = Array.isArray(rd.workExperience) ? rd.workExperience.filter((w) => w && w.jobTitle) : [];
+        const w = list.find((x) => x.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(x.endDate || "").trim())) || list[0];
+        if (!w) return "";
+        const c = w.company && typeof w.company === "object" ? w.company.name || w.company.title : w.company;
+        return w.jobTitle + (c && w.currentlyWorkHere ? " at " + c : "");
+      })()),
+      // Additional Context is notes for the AI ("Career goals: … Employment
+      // history: no gaps"), not text for a recruiter: it never goes in Summary.
+      summary: norm(pi.summary || rd.summary || mi.summary || mi.professionalSummary || pi.about || ""),
     };
   }
 
@@ -306,6 +315,10 @@
         continue;
       }
       if (key === "cover" && !required(el)) continue; // optional cover letter: left empty
+      // Optional Summary with no summary in the profile: left empty. The AI
+      // filled it with the private Additional Context notes on a live
+      // TetraScience form (9 Dec 2026).
+      if (key === "summary" && !required(el)) continue;
       if (el.getAttribute("role") === "combobox" && el.tagName === "INPUT") {
         qs.push({ id: id++, type: "select", combo: true, question: labelText(el), options: [], els: [el], required: required(el) });
         continue;
@@ -365,6 +378,33 @@
     try {
       if (self.__lazyAnswers) self.__lazyAnswers.fix(ask, { resume_data: p.resume_data });
     } catch (e) {}
+    // Additional Context is private notes for the AI. A text answer that
+    // copies it word for word is dropped (left for the profile or for Max).
+    const notes = privateNotes(p);
+    for (const q of ask)
+      if (typeof q.answer === "string" && copiesNotes(q.answer, notes)) {
+        log("warn", "AI answer for \"" + clean(q.question).slice(0, 60) + "\" copied the private Additional Context; left empty");
+        q.answer = null;
+      }
+  }
+
+  function privateNotes(p) {
+    const ac = p && p.resume_data && p.resume_data.additionalContext;
+    if (!ac) return "";
+    if (typeof ac === "string") return ac;
+    try { return Object.values(ac).filter((v) => typeof v === "string").join(" \n "); } catch (e) { return ""; }
+  }
+  // True when the answer shares a run of 8+ words with the notes, or carries
+  // their labels ("Career goals:", "Employment history:").
+  function copiesNotes(answer, notes) {
+    const a = clean(answer).toLowerCase();
+    if (!a) return false;
+    if (/\b(career goals|employment history|additional context)\s*:/.test(a)) return true;
+    const n = clean(notes).toLowerCase();
+    if (!n) return false;
+    const w = a.split(/\s+/);
+    for (let i = 0; i + 8 <= w.length; i++) if (n.includes(w.slice(i, i + 8).join(" "))) return true;
+    return false;
   }
 
   const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
@@ -379,10 +419,16 @@
     return -1;
   }
 
+  const PROFILE_WINS = /^(first|last|email|address|city|country|zip)$/;
   async function fillOne(q, b) {
     const el = q.els[0];
     if (q.type === "basic") {
       const v = b[q.key];
+      // Name, e-mail and location come from the profile even when the box
+      // already holds something: Workable fills Address from the visitor's
+      // IP ("Roubaix, France" on a live TetraScience form, 9 Dec) and its
+      // CV reader can guess wrong. Other boxes keep what is there.
+      if (v && PROFILE_WINS.test(q.key) && norm(el.value) !== norm(v)) { setValue(el, v); return true; }
       if (!v || norm(el.value)) return !!norm(el.value);
       setValue(el, v);
       return true;
@@ -447,17 +493,200 @@
     return true;
   }
 
+  // ---------------------------------------------- experience / education --
+  // Workable's form has Experience and Education sections filled one entry
+  // at a time ("Add Experience", fields, "Save"). Sections Workable already
+  // filled from the CV are left alone; up to 3 entries each from the profile.
+  // Dates are typed as MMYYYY into Workable's masked month/year boxes.
+  const scope = () => {
+    const d = [...document.querySelectorAll('[role="dialog"]')];
+    return d.find((x) => [...x.querySelectorAll("button")].some((b) => /^submit application$/i.test((b.textContent || "").trim()))) || formEl() || d[0] || document;
+  };
+  const mmyyyy = (d) => { const m = String(d || "").match(/^(\d{4})-(\d{2})/); return m ? m[2] + m[1] : ""; };
+  function putText(el, v) {
+    if (!el || !v) return;
+    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    el.focus();
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.blur();
+  }
+  async function typeKeys(el, v) {
+    if (!el || !v) return;
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    el.focus();
+    set.call(el, "");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const ch of v) {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+      set.call(el, el.value + ch);
+      el.dispatchEvent(new InputEvent("input", { data: ch, inputType: "insertText", bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+      await sleep(40);
+    }
+    el.blur();
+  }
+  function sectionFilled(label) {
+    const add = scope().querySelector('button[aria-label="' + label + '"]');
+    if (!add) return true; // no such section on this form
+    let box = add;
+    while (box.parentElement && box.parentElement.querySelectorAll('[data-ui="add-section"]').length === 1) box = box.parentElement;
+    return !!box.querySelector('[data-ui="edit-section"]');
+  }
+  async function addEntries(label, firstName, items, fill) {
+    if (!items.length || sectionFilled(label)) return 0;
+    let n = 0;
+    for (const it of items.slice(0, 3)) {
+      const add = scope().querySelector('button[aria-label="' + label + '"]');
+      if (!add) break;
+      add.click();
+      if (!(await waitFor(() => scope().querySelector('input[name="' + firstName + '"]'), 3000, 200))) break;
+      await fill((k) => scope().querySelector('[name="' + k + '"]'), it);
+      await sleep(300);
+      const save = scope().querySelector('button[data-ui="save-section"]');
+      if (save) save.click();
+      if (!(await waitFor(() => !scope().querySelector('input[name="' + firstName + '"]'), 3000, 200))) {
+        const cancel = scope().querySelector('button[data-ui="cancel-section"]');
+        if (cancel) cancel.click();
+        await sleep(300);
+        break;
+      }
+      n++;
+      await sleep(300);
+    }
+    return n;
+  }
+  async function addSections(rd) {
+    try {
+      const jobs = ((rd && rd.workExperience) || []).filter((w) => w && w.jobTitle);
+      const n1 = await addEntries("Add Experience", "title", jobs, async (f, w) => {
+        putText(f("title"), w.jobTitle); putText(f("company"), w.company); putText(f("summary"), w.description);
+        await typeKeys(f("start_date"), mmyyyy(w.startDate));
+        if (w.currentlyWorkHere) {
+          const cur = scope().querySelector('[role="checkbox"]#current');
+          if (cur && cur.getAttribute("aria-checked") !== "true") cur.click();
+        } else await typeKeys(f("end_date"), mmyyyy(w.endDate));
+      });
+      const eds = ((rd && rd.education) || []).filter((e) => e && e.institution && e.institution.name);
+      const n2 = await addEntries("Add Education", "school", eds, async (f, e) => {
+        const dg = e.degree || {};
+        putText(f("school"), e.institution.name); putText(f("degree"), dg.degreeName);
+        putText(f("field_of_study"), Array.isArray(dg.specialization) ? dg.specialization.join(", ") : dg.specialization);
+        await typeKeys(f("start_date"), mmyyyy(e.startDate));
+        await typeKeys(f("end_date"), mmyyyy(e.endDate));
+      });
+      if (n1 || n2) log("info", "Added " + n1 + " experience and " + n2 + " education entries from the profile");
+    } catch (e) {
+      log("warn", "Experience / education: " + (e && e.message));
+    }
+  }
+
   // ------------------------------------------------------------- pages --
   const formEl = () => document.querySelector('form[data-ui="application-form"]') || [...document.querySelectorAll("form")].find((f) => f.querySelector('input[name="firstname"], input[name="email"]'));
   const SUCCESS_RE = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|we('|’)ve received your application|successfully applied/i;
   const CLOSED_RE = /(job|position|role) (is )?no longer (available|accepting|open)|this job (has )?(expired|closed)|page (you are looking for )?(was )?not found|not accepting applications/i;
   const ALREADY_RE = /already applied/i;
+  // Workable's own refusal after Submit. It comes after many applications in
+  // a short time and then answers every job the same way for a while.
+  const REFUSED_RE = /something went wrong\.?\s*we are working on (this|it)|please try again later/i;
+  // The job board (jobs.workable.com) and the companies' own pages
+  // (apply.workable.com) refuse separately: a refusal on the board pauses
+  // only board jobs.
+  const HOLD_KEY = /^jobs\./i.test(location.hostname) ? "lazyWorkableHoldBoard" : "lazyWorkableHold";
+  // The pause starts at 15 min and grows (30, then 45) only when Workable
+  // refuses again within an hour of the last pause ending.
+  const HOLD_STEPS = [15, 30, 45].map((m) => m * 60 * 1000);
+  // A held job goes back in the list; after this many times it is skipped.
+  const MAX_HELD = 4;
+  async function holdUntil() {
+    const h = (await store.get(HOLD_KEY))[HOLD_KEY];
+    return h && Number(h.until) > Date.now() ? Number(h.until) : 0;
+  }
+  async function startHold() {
+    const h = (await store.get(HOLD_KEY))[HOLD_KEY] || {};
+    const recent = h.until && Date.now() - Number(h.until) < 60 * 60 * 1000;
+    const n = recent ? Math.min((Number(h.n) || 0) + 1, HOLD_STEPS.length - 1) : 0;
+    const until = Date.now() + HOLD_STEPS[n];
+    await store.set({ [HOLD_KEY]: { until, at: Date.now(), n } });
+    return until;
+  }
+  const isWorkableUrl = (u) => /(^|\/\/|\.)(jobs|apply)\.workable\.com\//i.test(String(u || ""));
+  const inParallel = async () => { const r = await send({ type: "PARALLEL_WHOAMI" }); return !!(r && r.worker); };
+  // Workable is paused: the job is NOT dropped. In a multi-tab run it goes
+  // back in the shared list and is handed out again when the pause ends. In a
+  // one-tab run it moves behind the other jobs; when only Workable jobs are
+  // left, the tab waits for the pause to end and then applies.
+  async function deferHeld(until, why) {
+    const a = await getState();
+    if (!a || !Array.isArray(a.links)) return;
+    const link = a.links[a.currentIndex];
+    if (!link) return nextJob();
+    link.heldCount = (Number(link.heldCount) || 0) + 1;
+    if (link.heldCount > MAX_HELD) return leave("skipped", why + " It was put back " + MAX_HELD + " times, so it is left for a later run.");
+    // This tab may be handed the same job again later: let it act then.
+    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    const back = "Workable is refusing applications for now (its own \"please try again later\"). This job was not sent and will be applied to after " + clock(until) + ".";
+    log("warn", back);
+    if (await inParallel()) {
+      link.status = "held";
+      link.currentState = "held";
+      link.error = "";
+      await saveState(a);
+      await say("Workable asked to wait until " + clock(until), "This job goes back in the list and is applied to after the pause", false);
+      await sleep(1500);
+      return nextJob();
+    }
+    const rest = a.links.slice(a.currentIndex + 1);
+    const pendingStatus = (l) => !l.status || l.status === "pending";
+    const other = rest.some((l) => pendingStatus(l) && !isWorkableUrl(l.url));
+    if (other) {
+      a.links.splice(a.currentIndex, 1);
+      link.status = "pending";
+      a.links.push(link);
+      await saveState(a);
+      await say("Workable asked to wait until " + clock(until), "This job moves to the end of the list", false);
+      await sleep(1500);
+      await clearJobTimeout();
+      const n = a.links[a.currentIndex];
+      if (n && n.url) return send({ type: "OPEN_NEXT_LINK", url: n.url });
+      return send({ type: "AUTOMATION_COMPLETE" });
+    }
+    // Only Workable jobs left: wait here, then try this one.
+    await setJobTimeout(until - Date.now() + 5 * 60 * 1000);
+    while (Date.now() < until) {
+      const st = await getState();
+      if (!st || st.isAutomationActive === false) return;
+      const mins = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+      await say("Workable asked to wait until " + clock(until), "Only Workable jobs are left, so this tab waits: applying again in " + mins + " min", false);
+      await sleep(Math.min(30000, Math.max(1000, until - Date.now())));
+      const later = await holdUntil();
+      if (later > until) until = later;
+    }
+    const b = await getState();
+    if (b && b.links && b.links[b.currentIndex]) { b.links[b.currentIndex].status = "pending"; await saveState(b); }
+    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    location.reload();
+  }
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   function applyButton() {
     return [...document.querySelectorAll('button, a[role="button"], a')].find((e) => visible(e) && (/^(overview|sticky)-apply-now$|^apply-button$/.test(e.getAttribute("data-ui") || "") || /^\s*apply(\s+(now|for this job))?\s*$/i.test(e.textContent || "")));
   }
   function captcha() {
     return [...document.querySelectorAll('iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i]')].some((f) => visible(f) && f.getBoundingClientRect().height > 100);
+  }
+  // Cloudflare's "Verify you are human" box (Turnstile). Workable keeps it in a
+  // hidden turnstile-container under the form and opens it only when Cloudflare
+  // wants a person to tick it. Its frame sits in a closed shadow root, so the
+  // box itself is what is measured. The automation never ticks it.
+  function humanCheck() {
+    for (const e of document.querySelectorAll('[id^="turnstile-container"], .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) {
+      if (e.hidden || (e.parentElement && e.parentElement.closest("[hidden]"))) continue;
+      const r = e.getBoundingClientRect();
+      if (r.height >= 40 && r.width >= 120 && visible(e)) return true;
+    }
+    return false;
   }
   function flagged(form) {
     const out = [];
@@ -471,6 +700,32 @@
       }
     }
     return [...new Set(out.filter(Boolean))].slice(0, 8);
+  }
+
+  const HUMAN_WAIT_MS = 90 * 1000;
+  async function waitForPerson(beforeText) {
+    const text = () => document.body.innerText || "";
+    log("warn", "Workable showed Cloudflare's \"Verify you are human\" box after Submit; waiting 90 s for you to tick it");
+    try { send({ type: "LAZY_SHOW_TAB" }); } catch (e) {}
+    try { const box = document.querySelector('[id^="turnstile-container"], .cf-turnstile'); if (box) box.scrollIntoView({ block: "center" }); } catch (e) {}
+    const end = Date.now() + HUMAN_WAIT_MS;
+    let told = 0;
+    while (Date.now() < end) {
+      if (Date.now() - told > 30000) {
+        told = Date.now();
+        await say("Workable asks you to confirm you are human", "Tick \"Verify you are human\" below the form to send it. Moving on in " + Math.ceil((end - Date.now()) / 1000) + " s if not.", true);
+      }
+      if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+      if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+      await sleep(500);
+    }
+    // Ticked late: give the send a moment to finish.
+    if (!humanCheck()) {
+      const t = await waitFor(() => (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]') || (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) ? "ok" : null), 15000, 500);
+      if (t) return t;
+    }
+    log("warn", "Nobody ticked \"Verify you are human\" in 90 s");
+    return null;
   }
 
   async function waitFor(fn, ms, step) {
@@ -544,6 +799,26 @@
       if (sessionStorage.getItem(onceKey)) return;
       sessionStorage.setItem(onceKey, "1");
 
+      // A job-board link goes to the company's own Workable form when it
+      // has one: the board refuses most applications with "please try again
+      // later" (8 Dec run: 0 of 77), the company page takes them.
+      const boardId = /^jobs\.workable\.com$/i.test(location.hostname) ? (/\/view\/([A-Za-z0-9]{8,40})/.exec(location.pathname) || [])[1] : "";
+      if (boardId && !link.wkResolved) {
+        await say("Applying Now...", "Finding the company's own Workable form");
+        const r = await send({ type: "LAZY_WORKABLE_RESOLVE", id: boardId });
+        link.wkResolved = (r && r.url) || "none";
+        await saveState(a);
+        if (r && r.url) {
+          log("info", "Job board link: applying on the company's own Workable form " + r.url, { from: location.href, to: r.url });
+          location.replace(r.url);
+          return;
+        }
+        log("info", "No company Workable form for this job (" + ((r && r.why) || "no answer") + "); applying on the job board");
+      }
+
+      const held = await holdUntil();
+      if (held) return deferHeld(held, "Workable kept refusing applications (its own \"please try again later\").");
+
       link.status = "inProgress";
       await saveState(a);
       await setJobTimeout(300000);
@@ -589,6 +864,9 @@
         const no = banner && [...banner.querySelectorAll("button")].find((x) => /^\s*decline all\s*$/i.test(x.textContent || ""));
         if (no) { no.click(); await sleep(400); }
       } catch (e) {}
+      await say("Filling Form Now...", "Experience and education");
+      await addSections(p.resume_data);
+      form = formEl() || form;
       const qs = collect(form, b);
       log("info", "Form has " + qs.length + " fields (" + qs.filter((q) => q.type !== "basic").length + " questions)", { questions: qs.map((q) => ({ q: q.question, type: q.type, required: q.required, options: q.options && q.options.slice(0, 8) })) });
       await say("Answering Questions...", qs.filter((q) => q.type !== "basic").length + " questions");
@@ -612,7 +890,9 @@
       const T = globalThis.__lazyTailor;
       if (T && T.pending()) { await say("Waiting for Job Genie", "Your tailored CV is being made"); await T.wait(); }
       const beforeText = text();
-      (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit).click();
+      const submitBtn = () => (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit);
+      const refusedNow = () => REFUSED_RE.test(text()) && !REFUSED_RE.test(beforeText);
+      submitBtn().click();
       {
         const s = await getState();
         if (s && s.links && s.links[s.currentIndex]) {
@@ -627,6 +907,8 @@
         // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
         if (SUCCESS_RE.test(now) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
         if (captcha()) return "captcha";
+        if (humanCheck()) return "human";
+        if (refusedNow()) return "refused";
         const f = formEl();
         if (f && flagged(f).length) return "errors";
         return null;
@@ -634,17 +916,62 @@
       // Still "Submitting…": the send can take longer, or a Cloudflare check
       // above the button holds it. Wait a little more, then say which.
       const stuckBtn = () => [...document.querySelectorAll("button")].find((x) => visible(x) && /submitting/i.test(x.textContent || ""));
-      const cloudflare = () => [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare" i], .cf-turnstile')].some((f) => visible(f));
+      const cloudflare = () => humanCheck() || [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[title*="Cloudflare" i], .cf-turnstile')].some((f) => visible(f));
       let late = null;
       if (!outcome && stuckBtn()) {
         late = await waitFor(() => {
           if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
           if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+          if (humanCheck()) return "human";
           return stuckBtn() ? null : "moved";
         }, 20000, 500);
-        if (late !== "ok" && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
       }
-      if (outcome === "ok" || late === "ok") {
+      // Cloudflare asked for a person ("Verify you are human"): bring the tab
+      // forward and wait 90 s for a tick. Untouched, nothing was sent, so the
+      // job is left open for a later run instead of counted as failed.
+      if (outcome === "human" || late === "human" || (!outcome && late !== "ok" && humanCheck())) {
+        const r = await waitForPerson(beforeText);
+        if (r !== "ok") return leave("skipped", "Workable asked for Cloudflare's \"Verify you are human\" tick and it was not ticked within 90 seconds. Nothing was sent, so the job stays open for a later run or to apply by hand.");
+        late = "ok";
+      }
+      if (late !== "ok" && !outcome && stuckBtn() && cloudflare()) return leave("failed", "Workable's Cloudflare check held the Submit (\"Submitting…\"); the automation does not pass it", "captcha");
+      // Refused by Workable, or no answer at all with the form still open and
+      // no error on it: nothing was accepted, so Submit is pressed once more
+      // after a pause (Workable itself turns away a second copy of the same
+      // application). A second refusal holds every Workable job for a while.
+      let again = null;
+      const silent = !outcome && late !== "ok" && !humanCheck() && formEl() && !flagged(formEl()).length && !missing.length && !stuckBtn();
+      if (outcome === "refused" || silent) {
+        log("warn", outcome === "refused" ? "Workable answered \"Something went wrong, please try again later\"; trying Submit once more in 20 s" : "No answer from Workable after Submit; trying Submit once more in 20 s");
+        await say("Workable did not answer", "Trying Submit once more in 20 seconds", true);
+        await sleep(20000);
+        const before2 = text();
+        const btn = submitBtn();
+        if (btn && btn.isConnected && visible(btn) && !btn.disabled) {
+          btn.click();
+          const t2 = Date.now();
+          again = await waitFor(() => {
+            if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+            if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
+            if (ALREADY_RE.test(text()) && !ALREADY_RE.test(before2)) return "ok";
+            if (captcha()) return "captcha";
+            // The first refusal can still be on the page: only one still
+            // there after a few seconds, or a new one, counts.
+            if (REFUSED_RE.test(text()) && (Date.now() - t2 > 5000 || !REFUSED_RE.test(before2))) return "refused";
+            const f = formEl();
+            if (f && flagged(f).length) return "errors";
+            return null;
+          }, 30000, 500);
+        }
+        if (again === "refused" || (outcome === "refused" && again !== "ok")) {
+          // Nothing was accepted: the job is kept and tried again after the pause.
+          const until = await startHold();
+          log("warn", "Workable refused twice: Workable jobs wait until " + clock(until));
+          return deferHeld(until, "Workable refused the application with its own error (\"please try again later\").");
+        }
+        if (again === "captcha") return leave("failed", "Workable showed a captcha after Submit (not solved by the automation)", "captcha");
+      }
+      if (outcome === "ok" || late === "ok" || again === "ok") {
         await markCompleted(p);
         log("info", "Applied");
         await say("Application submitted", "Moving to the next job...", false);

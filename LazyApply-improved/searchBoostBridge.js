@@ -73,6 +73,7 @@
     ["other", "Other sites (Wellfound, VivaHR)"],
     ["fulltext", "Also find jobs that name the keyword in their text, like a Google search"],
     ["aihawkdb", "AIHawk job database (5M+ public postings, refreshed every 5 h)"],
+    ["aiapply", "AI Apply jobs (fresh every day; sign in at aiapply.co in this browser)"],
   ];
   const offOf = (v) => Object.keys(v && typeof v === "object" ? v : {}).filter((k) => v[k] === false);
   const sendAts = () => {

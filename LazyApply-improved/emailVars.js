@@ -31,7 +31,7 @@
     "Details to locate my application:",
     "{{reference_block}}",
     "",
-    "I submitted my application through the careers page using the email ID: ({{my_email}}).",
+    "I submitted my application through the careers page using the email ID: (maxokafordev@gmail.com).",
     "",
     "{{attachment_note}}",
     "",
@@ -39,10 +39,10 @@
     "",
     "Kind regards,",
     "",
-    "{{my_first_name}}",
-    "{{my_phone}}",
-    "{{my_email}}",
-    "{{my_linkedin}}",
+    "Maxmilliam",
+    "+353 874 261 508",
+    "Maxokafordev@gmail.com",
+    "https://www.linkedin.com/in/maxokafor/",
   ].join("\n");
 
   function str(v) {
@@ -355,6 +355,29 @@
     return low(v).split(/[ ,-]+/).filter(function (w) { return w.length > 2 && !/^(remote|hybrid|onsite|office|area|greater|city|county|the)$/.test(w); });
   }
 
+  // Which country a place is in, when it says so: "Dublin, CA, US" is not
+  // Dublin, Ireland, though both read "Dublin".
+  var CC = { ie: "ie", irl: "ie", ireland: "ie", eire: "ie", gb: "gb", uk: "gb", "united kingdom": "gb", england: "gb", scotland: "gb", wales: "gb", "northern ireland": "gb", us: "us", usa: "us", "united states": "us", "united states of america": "us", ca: "", canada: "ca", de: "de", germany: "de", deutschland: "de", fr: "fr", france: "fr", nl: "nl", netherlands: "nl", es: "es", spain: "es", pt: "pt", portugal: "pt", pl: "pl", poland: "pl", it: "it", italy: "it", be: "be", belgium: "be", se: "se", sweden: "se", ch: "ch", switzerland: "ch", at: "at", austria: "at", dk: "dk", denmark: "dk", in: "in", india: "in", au: "au", australia: "au", sg: "sg", singapore: "sg" };
+  var CITY_CC = { dublin: "ie", cork: "ie", galway: "ie", limerick: "ie", waterford: "ie", london: "gb", belfast: "gb", manchester: "gb", edinburgh: "gb", berlin: "de", munich: "de", paris: "fr", amsterdam: "nl", madrid: "es", barcelona: "es", lisbon: "pt", warsaw: "pl", stockholm: "se", zurich: "ch", copenhagen: "dk" };
+  var US_STATE = /,\s*(A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|W[AVIY])\b(?!\s*,?\s*(ie|irl|ireland|gb|uk)\b)/i;
+  function countryOfPlace(v) {
+    var raw = str(v);
+    if (!raw.trim()) return "";
+    var parts = raw.toLowerCase().split(/\s*,\s*|\s+-\s+|\s*\|\s*/).filter(Boolean);
+    for (var i = parts.length - 1; i >= 0; i--) {
+      var t = parts[i].replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+      // "Toronto, ON, CA" is Canada; "Dublin, CA" a US state.
+      if (t === "ca") { if (i > 0 && /^(on|bc|ab|qc|ns|mb|sk|nb|nl|pe)$/.test(parts[i - 1].trim())) return "ca"; if (i > 0) return "us"; continue; }
+      if (CC[t]) return CC[t];
+    }
+    if (US_STATE.test(raw)) return "us";
+    for (var j = 0; j < parts.length; j++) {
+      var c = parts[j].replace(/[^a-z ]/g, " ").trim();
+      if (CITY_CC[c]) return CITY_CC[c];
+    }
+    return "";
+  }
+
   function scoreProfile(p, job) {
     var title = low(p.role || p.title);
     var isRecruiter = RECRUITER.test(title);
@@ -382,7 +405,9 @@
 
     score += Math.min(15, 5 * overlap(job.words, words(title)));
     var place = placeWords(p.location);
-    if (place.length && job.place.length) score += overlap(job.place, place) > 0 ? 15 : -5;
+    var pc = countryOfPlace(p.location), jc = job.country;
+    if (pc && jc && pc !== jc) score -= 5; // same city name, another country
+    else if (place.length && job.place.length) score += overlap(job.place, place) > 0 ? 15 : pc && jc ? 5 : -5;
     return { score: score, kind: kind };
   }
 
@@ -391,7 +416,7 @@
       if (!Array.isArray(profiles) || profiles.length < 2) return profiles || [];
       var link = currentLink(state) || {};
       var jt = low(pick(jobDetails, ["title"]) || pick(link, ["title"]));
-      var job = { title: jt, fns: functionsOf(jt), words: words(jt), place: placeWords(pick(link, ["location", "jobLocation"])) };
+      var job = { title: jt, fns: functionsOf(jt), words: words(jt), place: placeWords(pick(link, ["location", "jobLocation"])), country: countryOfPlace(pick(link, ["location", "jobLocation"])) };
       var seen = {}, list = [];
       for (var i = 0; i < profiles.length; i++) {
         var p = profiles[i];
@@ -480,6 +505,7 @@
     logLine: logLine,
     reload: reload,
     rank: rank,
+    countryOfPlace: countryOfPlace,
     fill: fill,
     values: values,
     lint: lint,

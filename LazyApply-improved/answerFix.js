@@ -119,12 +119,12 @@
   const SPONSOR = /\b(sponsor|sponsorship|require a visa|need a visa|visa support)\b/;
   // "Do you hold an ADDITIONAL / dual / second citizenship, nationality or
   // permanent residency (of any other country)?"
-  const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b/;
-  // Answers the user confirmed themselves. They win over the
+  const ADDL_CIT = /\b(additional|dual|second|another|other|multiple|more than one)\b.{0,60}\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce|t))\b|\b(citizenships?|nationalit(y|ies)|permanent residen(cy|ce))\b.{0,40}\b(of|in) (any )?(an)?other country\b|\b(citizen|national) (of|in) (any )?(an ?other|more than one|a second|another) (country|nation|state)\b/;
+  // Answers the user confirmed themselves (23 Nov 2026). They win over the
   // AI and over the profile's visa setting.
   const CONFIRMED = {
-    sponsorship: "", // "Will you now or in the future require sponsorship...?"
-    additionalCitizenship: "", // second citizenship / nationality / permanent residency
+    sponsorship: "no", // "Will you now or in the future require sponsorship...?" -> No
+    additionalCitizenship: "no", // no second citizenship / nationality / permanent residency
   };
   // Citizenships listed in the profile ("Irish, British" = two).
   function citizenships(profile) {
@@ -139,7 +139,7 @@
   const ACK_OPT = /^(i )?(acknowledge|confirm|agree|accept|consent|understand|yes|ok)\b|acknowledge|confirm/;
 
   // "County" / "State" / "Province" / "Region" of the user's address, from the
-  // profile's state / city / address ("Town, County, Country" → Dublin).
+  // profile's state / city / address ("Lucan, County Dublin, Ireland" → Dublin).
   const REGION = /^(county|state|province|region|state province|state or province|province or state|county or region|state region|prefecture|canton)( of residence)?$/;
   const regionKey = (x) => norm(x).replace(/^(county|co|state of|province of)\s+/, "").replace(/\s+(county|province|state)$/, "").trim();
   function regionAnswer(profile, opts) {
@@ -282,19 +282,222 @@
     appliedBefore: "", accommodation: "", travel: "", futureRoles: "",
     sponsorAny: "", otherCitizenship: "",
   };
+  // Knock-out questions a recruiter filter rejects when left blank or answered
+  // "No": the answer nearly every applicant gives, used only while the user's
+  // own Standard answers leave them empty (theirs always win). Facts about the
+  // user (work rights, sponsorship, citizenship, notice, salary) never come
+  // from here: they come from the profile.
+  const KNOCKOUT_DEFAULTS = { remote: "yes", onsite: "yes", assessments: "yes", background: "yes", drugTest: "yes", travel: "yes", futureRoles: "yes", accommodation: "no" };
+  function knockoutDefaults() { for (const k of Object.keys(KNOCKOUT_DEFAULTS)) if (!STD[k]) STD[k] = KNOCKOUT_DEFAULTS[k]; }
+  knockoutDefaults();
   try {
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
-      const load = (v) => { v = v && typeof v === "object" ? v : {}; for (const k of Object.keys(STD)) STD[k] = typeof v[k] === "string" ? v[k].trim() : ""; };
+      const load = (v) => { v = v && typeof v === "object" ? v : {}; for (const k of Object.keys(STD)) STD[k] = typeof v[k] === "string" ? v[k].trim() : ""; knockoutDefaults(); };
       chrome.storage.local.get("lazyStdAnswers", (r) => load(r && r.lazyStdAnswers));
       chrome.storage.onChanged.addListener((ch, area) => { if (area === "local" && ch.lazyStdAnswers) load(ch.lazyStdAnswers.newValue); });
     }
   } catch (e) {}
-  const SALARY_Q = /\b(salary|compensation|remuneration|pay|rate)\b.{0,40}\b(expect|requirement|range|desired|looking for)|\b(expected|desired|target)\b.{0,20}\b(salary|compensation|remuneration|pay|base)\b/;
+  const SALARY_Q = /\b(salary|compensation|remuneration|pay|rate|financial|earnings?|wage|package)\b.{0,40}\b(expect|requirement|range|desired|looking for|targeting)|\b(expected|desired|target|preferred)\b.{0,25}\b(salary|compensation|remuneration|pay|base|rate|wage|package)\b|\b(hourly|daily|day) rate\b|\brate per (hour|day)\b/;
+  // ---- Money: the currency and the unit a salary question asks for.
+  // ECB euro reference rates of 7 Dec 2026 (units of each currency per 1 EUR).
+  const RATES = { EUR: 1, USD: 1.0865, GBP: 0.8367, PLN: 4.43, CHF: 0.9259, SEK: 11.214, NOK: 10.744, DKK: 7.4734, CZK: 24.387, HUF: 369.35, RON: 5.3491, ISK: 137, CAD: 1.5447, AUD: 1.6482, NZD: 2.0119, SGD: 1.4051, INR: 100.751, JPY: 174.31, ILS: 3.582, TRY: 55.4345, ZAR: 18.9007, HKD: 8.5116 };
+  const CUR_NAMES = [
+    ["EUR", /(\beur\b|€|\beuros?\b)/i], ["GBP", /(\bgbp\b|£|\bpounds?( sterling)?\b|\bsterling\b)/i], ["PLN", /(\bpln\b|\bzł|\bzl\b|\bzlot[yi]|\bzłot[yi])/i],
+    ["USD", /(\busd\b|us\$|\bus dollars?\b|\$)/i], ["CHF", /(\bchf\b|\bswiss francs?\b)/i], ["SEK", /\bsek\b|\bswedish kron/i], ["NOK", /\bnok\b|\bnorwegian kron/i],
+    ["DKK", /\bdkk\b|\bdanish kron/i], ["CZK", /\bczk\b|\bkč\b|\bczech kor/i], ["HUF", /\bhuf\b|\bforint/i], ["RON", /\bron\b|\blei\b|\bleu\b/i], ["CAD", /\bcad\b|\bcanadian dollars?\b|(?<![a-z])ca?\$/i],
+    ["AUD", /\baud\b|\baustralian dollars?\b|(?<![a-z])a\$/i], ["ISK", /\bisk\b/i], ["NZD", /\bnzd\b/i], ["SGD", /\bsgd\b/i], ["INR", /\binr\b|₹/i], ["JPY", /\bjpy\b|¥/i], ["ILS", /\bils\b|₪/i], ["TRY", /\btry\b|₺/i], ["ZAR", /\bzar\b/i], ["HKD", /\bhkd\b/i],
+  ];
+  // The currency a text names, else "". Read on the raw text (symbols count).
+  function currencyIn(text) {
+    const raw = String(text || "");
+    const hits = CUR_NAMES.filter(([, re]) => re.test(raw)).map(([c]) => c);
+    // "$" inside "CA$" / "A$" / "US$" is that currency, not USD.
+    const own = hits.filter((c) => c !== "USD" || !/(c|a|nz|s|hk)\$/i.test(raw) || /\busd\b|us\$/i.test(raw));
+    if (own.length <= 1) return own[0] || "";
+    return own.find((c) => c !== "EUR") || own[0]; // "in PLN (not EUR)": the one that is not the default
+  }
+  // The unit a question asks for: "hour" / "day" / "month" / "year" / "".
+  function unitIn(t) {
+    const hour = /\b(hourly|per hour|an hour|hour rate|rate per hour|per hr|\/ ?h(ou)?r)\b/.test(t);
+    const day = /\b(daily|per day|a day|day rate|rate per day|daily rate)\b/.test(t);
+    const month = /\b(monthly|per month|a month|month|miesi\w*|mensuel\w*|monatlich\w*|mensual\w*)\b/.test(t);
+    const year = /\b(annual\w*|yearly|per year|a year|per annum|p a|year|annum|jaehrlich|anual)\b/.test(t);
+    if ([hour, day, month, year].filter(Boolean).length !== 1) return "";
+    return hour ? "hour" : day ? "day" : month ? "month" : "year";
+  }
+  // "Please specify if the salary expectation is provided hourly or monthly":
+  // asks for the unit, not for an amount.
+  const UNIT_Q = /\b(hourly|monthly|annual\w*|yearly|daily|per (hour|month|year|annum|day))\s*(or|\/)\s*(hourly|monthly|annual\w*|yearly|daily|per (hour|month|year|annum|day))\b/;
+  const unitsOffered = (t) => ({ year: /\b(annual\w*|yearly|per year|per annum)\b/.test(t), month: /\b(monthly|per month)\b/.test(t), hour: /\b(hourly|per hour)\b/.test(t), day: /\b(daily|per day)\b/.test(t) });
+  // "Currency of the salary expectations" / "Which currency?": the currency only.
+  const CURRENCY_Q = /^(please )?(specify |indicate |state |select |choose )?(the |your )?(preferred |salary |payment )?currency\b|\bcurrency (of|for) (the |your )?(salary|expect\w*|compensation|pay|remuneration|rate)\b|\b(which|what) currency\b/;
+  const UNIT_WORD = { year: "Annual", month: "Monthly", hour: "Hourly", day: "Daily" };
+  // The user's own figure: { amount (per year unless it says otherwise), code, unit }.
+  function ownMoney(profile) {
+    const own = STD.salary || ownSalary(profile);
+    const m = /\d[\d,. ]*\s*k?\b/i.exec(own || "");
+    if (!m) return null;
+    let n = Number(m[0].replace(/k/i, "").replace(/[,. ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, ""));
+    if (/k\s*$/i.test(m[0].trim())) n *= 1000;
+    if (!n) return null;
+    const unit = unitIn(norm(own)) || (n < 300 ? "hour" : n < 12000 ? "month" : "year");
+    return { amount: n, code: currencyIn(own), unit, text: own };
+  }
+  // Working time used to turn a yearly figure into another unit: 220 days of 8 hours.
+  const PER_YEAR = { year: 1, month: 12, day: 220, hour: 1760 };
+  const ROUND = { year: 1000, month: 100, day: 10, hour: 1 };
+  /** The user's salary for a question, in the unit and currency it asks for (else theirs). */
+  function moneyAnswer(t, rawQuestion, profile, ctx) {
+    const me = ownMoney(profile);
+    if (!me) return STD.salary || ownSalary(profile) || "";
+    ctx = ctx || {};
+    const unit = unitIn(t) || ctx.unit || me.unit;
+    const asked = currencyIn(rawQuestion) || ctx.currency || ctx.local || "";
+    const code = asked || me.code;
+    if (code === "USD") {
+      const u = usPay(rawQuestion, ctx);
+      if (u) {
+        const r0 = ROUND[unit];
+        let v = Math.max(r0, (u.range ? Math.ceil(u.year / PER_YEAR[unit] / r0) : Math.round(u.year / PER_YEAR[unit] / r0)) * r0);
+        if (u.range) v = Math.min(Math.floor(u.range.hi / PER_YEAR[unit]), Math.max(Math.ceil(u.range.lo / PER_YEAR[unit]), v));
+        ctx.why = u.range ? "the bottom of the job's posted range (the safest figure), $" + Math.round(u.range.lo / PER_YEAR[unit]).toLocaleString("en-US") + " to $" + Math.round(u.range.hi / PER_YEAR[unit]).toLocaleString("en-US") : "a safe US figure, below every senior range seen, as the job posts no range";
+        return v + " USD";
+      }
+    }
+    let n = me.amount * PER_YEAR[me.unit] / PER_YEAR[unit];
+    if (asked && me.code && asked !== me.code) {
+      if (!RATES[asked] || !RATES[me.code]) return "";
+      n = n / RATES[me.code] * RATES[asked];
+    }
+    const r = ROUND[unit] * (asked === "HUF" || asked === "JPY" || asked === "ISK" || asked === "INR" ? (unit === "hour" ? 100 : 10) : 1);
+    n = Math.max(r, Math.round(n / r) * r);
+    if (unit === me.unit && (!asked || asked === me.code)) return me.text; // the user's own words
+    return (n + " " + (code || "")).trim();
+  }
+  // A question naming no currency follows the job's country when it has its own
+  // money (UK: GBP, Poland: PLN, Switzerland: CHF, Sweden: SEK, Norway: NOK,
+  // Denmark: DKK, Iceland: ISK, United States: USD). A job placed in several
+  // countries, or in Canada, keeps the user's own.
+  const LOCAL_CUR = [
+    ["GBP", /\b(united kingdom|great britain|england|scotland|wales|northern ireland|uk|gb|london|manchester|edinburgh|glasgow|belfast|birmingham|leeds|bristol|cambridge|oxford|reading|milton keynes|newcastle|sheffield|nottingham|liverpool|cardiff|southampton|aberdeen|leicester|coventry|brighton|york|bath|guildford|swindon|basingstoke)\b/],
+    ["PLN", /\b(poland|polska|warsaw|warszawa|krakow|cracow|wroclaw|poznan|gdansk|gdynia|lodz|katowice|lublin|szczecin|bydgoszcz|bialystok|rzeszow|torun|sopot)\b/],
+    ["CHF", /\b(switzerland|schweiz|suisse|svizzera|liechtenstein|vaduz|zurich|geneva|geneve|genf|ginevra|basel|bale|bern|berne|lausanne|lugano|zug|baar|lucerne|luzern|winterthur|st gallen|sankt gallen|schaffhausen|neuchatel|fribourg|rotkreuz|aarau|baden ch|biel|bienne|sion|chur|thalwil|schlieren|wallisellen|opfikon|kloten)\b/],
+    ["SEK", /\b(sweden|sverige|stockholm|gothenburg|goteborg|malmo|uppsala|linkoping|lund|vasteras|orebro|umea|helsingborg|jonkoping|norrkoping|solna|kista|sundbyberg|lulea)\b/],
+    ["NOK", /\b(norway|norge|oslo|bergen|trondheim|stavanger|kristiansand|tromso|drammen|fredrikstad|lysaker|fornebu|sandvika)\b/],
+    ["DKK", /\b(denmark|danmark|copenhagen|kobenhavn|aarhus|odense|aalborg|esbjerg|lyngby|kongens lyngby|ballerup|billund|bagsvaerd|hellerup|kastrup|soborg)\b/],
+    ["ISK", /\b(iceland|island is|reykjavik)\b/],
+  ];
+  const CUR_COUNTRY = { GBP: "united kingdom", PLN: "poland", CHF: "switzerland", SEK: "sweden", NOK: "norway", DKK: "denmark", ISK: "iceland", USD: "united states" };
+  const US_STATES = "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new hampshire|new jersey|new mexico|north carolina|north dakota|ohio|oklahoma|oregon|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|west virginia|wisconsin|wyoming|washington state|washington dc|washington d c|district of columbia";
+  const US_PLACES = "united states|united states of america|usa|u s a|u s|us|america|nyc|new york|san francisco|bay area|sf bay area|silicon valley|seattle|austin|boston|chicago|los angeles|san jose|san diego|palo alto|mountain view|menlo park|sunnyvale|santa clara|cupertino|redmond|bellevue|denver|boulder|atlanta|miami|dallas|houston|phoenix|philadelphia|pittsburgh|detroit|minneapolis|salt lake city|raleigh|durham|charlotte|nashville|portland|jersey city|brooklyn|manhattan|irvine|columbus|indianapolis|st louis|kansas city|tampa|orlando";
+  // Two-letter state codes after a comma ("Cambridge, MA"). Left out: DE (Germany),
+  // IN (India), MT (Malta), which more often mean the country.
+  const US_CODE = /([a-z .'-]*),\s*(al|ak|az|ar|ca|co|ct|dc|fl|ga|hi|id|il|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy)\b(?!\s*[a-z])/g;
+  const CANADA = /\b(canada|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|toronto|vancouver|montreal|ottawa|calgary|edmonton|waterloo|kitchener|mississauga|winnipeg)\b|,\s*(on|bc|qc|ab|mb|sk|ns|nb)\b(?!\s*[a-z])/;
+  function localCurrency(place) {
+    let raw = String(place == null ? "" : place).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    if (!raw.trim() || CANADA.test(raw)) return "";
+    // The US first: its place names would otherwise read as English cities
+    // (New York, Cambridge MA, London KY, Birmingham AL).
+    let us = false;
+    raw = raw.replace(US_CODE, () => { us = true; return " ; "; });
+    let p = " " + norm(raw) + " ";
+    const usRe = new RegExp("\\b(" + US_STATES + "|" + US_PLACES + ")\\b", "g");
+    p = p.replace(usRe, () => { us = true; return " "; });
+    const hits = LOCAL_CUR.filter(([, re]) => re.test(p)).map(([c]) => c);
+    if (us) hits.push("USD");
+    if (hits.length !== 1) return "";
+    // Also placed in another country ("Paris; London"): keep the user's own currency.
+    const rest = " " + p.replace(/\bnorthern ireland\b/g, " ").replace(/\s+/g, " ").trim() + " ";
+    const other = new Set(Object.entries(CITY_COUNTRY).filter(([city]) => rest.includes(" " + city + " ")).map(([, c]) => c).concat(Object.values(CITY_COUNTRY).filter((c) => rest.includes(" " + c + " "))));
+    for (const c of other) if (c !== CUR_COUNTRY[hits[0]]) return "";
+    return hits[0];
+  }
+  // ---- US jobs: a salary answer inside the job's posted pay range, so a
+  // "higher than our range" knockout never rejects it: the bottom of the range. With no range posted,
+  // a US-market figure for the user's level (Standard answer salaryUSD wins).
+  // Safest: 134 US senior-engineer postings (Dec 2026) all topped out at 170,200 or more.
+  const US_SALARY = 130000; // USD per year
+  const PAY_RANGE = /(?:usd|us\$|\$)\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?\s*(?:usd)?\s*(?:-|–|—|to|and)\s*(?:usd|us\$|\$)?\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?\s*(k)?([^.;\n$]{0,40})/gi;
+  const UNIT_LIMIT = { year: [20000, 1000000], month: [1500, 80000], hour: [10, 500] };
+  /** Pay ranges in US dollars a text states, per year: [{lo, hi, unit}]. */
+  function payRanges(text) {
+    const out = [];
+    const raw = String(text || "");
+    PAY_RANGE.lastIndex = 0;
+    let m;
+    while ((m = PAY_RANGE.exec(raw))) {
+      let lo = Number(m[1].replace(/,/g, "")), hi = Number(m[3].replace(/,/g, ""));
+      const k = m[2] || m[4]; // "$150-200k" and "$150k-200" are both thousands
+      if (k && lo < 1000) lo *= 1000;
+      if (k && hi < 1000) hi *= 1000;
+      const tail = String(m[5] || "").toLowerCase();
+      const unit = /\b(hour|hourly|hr)\b|\/\s*h/.test(tail) ? "hour" : /\bmonth/.test(tail) ? "month" : /\b(year|annual\w*|annum|yr)\b/.test(tail) ? "year" : hi < 500 ? "hour" : hi < 20000 ? "month" : "year";
+      const [a, b] = UNIT_LIMIT[unit];
+      if (!(lo >= a && hi <= b && hi >= lo && hi <= lo * 3.5)) continue;
+      out.push({ lo: lo * PER_YEAR[unit], hi: hi * PER_YEAR[unit], unit });
+    }
+    return out;
+  }
+  /** One range for the job: where several (by city) overlap, the overlap; else the first. */
+  function postedRange(text) {
+    const r = payRanges(text);
+    if (!r.length) return null;
+    const lo = Math.max(...r.map((x) => x.lo)), hi = Math.min(...r.map((x) => x.hi));
+    return lo <= hi ? { lo, hi } : { lo: r[0].lo, hi: r[0].hi };
+  }
+  let payCache = { href: null, range: null };
+  /** The pay range the job page posts, else null. */
+  function jobPayOnPage() {
+    try {
+      if (payCache.href === location.href) return payCache.range;
+      const el = document.querySelector('.pay-range, [class*="pay-range" i], [class*="payRange" i], [data-ui="job-salary"], [class*="salary" i], [class*="compensation" i]');
+      let range = el ? postedRange(el.textContent) : null;
+      if (!range && document.body) range = postedRange(String(document.body.innerText || document.body.textContent || "").slice(0, 300000));
+      payCache = { href: location.href, range };
+      return range;
+    } catch (e) { return null; }
+  }
+  /** The yearly USD figure to give: the bottom of a posted range (safest), else the US-market figure for a US job. */
+  function usPay(rawQuestion, ctx) {
+    ctx = ctx || {};
+    const r = postedRange(rawQuestion) || ctx.range || null;
+    if (r) return { year: r.lo, range: r };
+    if (ctx.local === "USD") return { year: Number(String(STD.salaryUSD || "").replace(/[^\d.]/g, "")) || US_SALARY, range: null };
+    return null;
+  }
+  // "The range for this role is $150,000 - $190,000. Is that acceptable?" -> Yes.
+  const RANGE_OK_Q = /\b(salary|compensation|pay|base|range|rate|remuneration|package|ote)\b.{0,200}\b(acceptable|accept|aligns?|aligned|in line|within|comfortable|okay|ok with|agree|work(s)? for you|meets?|fit|suits?)\b|\b(acceptable|aligns?|aligned|comfortable|okay|ok with|agree)\b.{0,200}\b(salary|compensation|pay|range|rate)\b/;
+  const RANGE_NOT = /\b(above|exceed\w*|higher than|more than|below|less than|lower than|outside|negotiat\w*|current)\b/;
+  function rangeOkAnswer(question, opts, place) {
+    const t = norm(question);
+    if (!RANGE_OK_Q.test(t) || RANGE_NOT.test(t) || !/\b(range|salary|compensation|pay|rate|base)\b/.test(t)) return null;
+    if (localCurrency(place) !== "USD" && !payRanges(question).length) return null;
+    return YES(opts) || null;
+  }
+  /** Unit and currency a whole form settles on: a "hourly or monthly?" question, a currency named on an amount, the job's country. */
+  function moneyContext(questions, place) {
+    const ctx = { unit: "", currency: "", local: localCurrency(place), range: null };
+    for (const q of questions || []) {
+      const raw = String((q && (q.question || q.label)) || "");
+      const t = norm(raw);
+      if (UNIT_Q.test(t) && !ctx.unit) { const u = unitsOffered(t); ctx.unit = u.year ? "year" : u.month ? "month" : u.day ? "day" : u.hour ? "hour" : ""; }
+      else if (SALARY_Q.test(t) && !CURRENCY_Q.test(t) && !ctx.currency) ctx.currency = currencyIn(raw);
+      if (!ctx.range) ctx.range = postedRange(raw);
+    }
+    if (!ctx.range && (ctx.local === "USD" || ctx.currency === "USD")) ctx.range = jobPayOnPage();
+    return ctx;
+  }
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
-  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|available to start|availability to start|date of joining|joining date|available start)\b/;
+  // "Incorporation date" alone is the Spanish "fecha de incorporación": the
+  // day you can join (Air Liquide, 9 Dec, after the notice period question).
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
   // never the availability answer.
-  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
+  // A past position only ("position held", "your current position"): a
+  // question about the job applied for ("if you were offered the position",
+  // JLL / Pfizer 9 Dec) is still an availability question.
+  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position held|(current|present|previous|last|former|most recent) (position|role|job)|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
   const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(t);
   const CUR_TITLE_Q = /^(what is )?(your )?(current|present|most recent|latest) (job title|title|position|role|designation|job)( title)?$/;
   // ---- Questions answered from the user's own Standard answers (Yes / No).
@@ -346,8 +549,9 @@
   function amountsOf(x) {
     return (String(x || "").toLowerCase().replace(/,/g, "").match(/\d+(?:\.\d+)?\s*k?\b/g) || []).map((v) => parseFloat(v) * (/k/.test(v) ? 1000 : 1));
   }
-  function salaryOption(opts) {
-    const want = amountsOf(STD.salary || PROFILE_STD.salary)[0];
+  function salaryOption(opts, target) {
+    let want = target || amountsOf(STD.salary || PROFILE_STD.salary)[0];
+    if (target && opts.every((o) => amountsOf(o).every((a) => a < 500))) want = target / PER_YEAR.hour; // hourly options
     if (!want) return null;
     for (const o of opts) {
       const a = amountsOf(o);
@@ -399,6 +603,7 @@
     return best && bd <= Math.max(2, Math.floor(w.length * 0.34)) ? best : "";
   }
   // Questions answered from the extra standard answers.
+  const PERMIT_HELD_Q = /\b(what|which) (type of |kind of )?(work |residence |residency )?(permit|visa|work authori[sz]ation)s?( (or |and )?(work |residence )?(permit|visa)s?)?( type)? (do|did) you (currently )?(hold|have)\b|\b(current|present) (visa|permit|immigration|residency|residence) (status|type)\b|^(visa|permit|immigration) status$/;
   const HEARD_Q = /\bhow (did|do) you (first )?(hear|find|learn|come across)\b|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
   const DOB_Q = /\bdate of birth\b|\bbirth ?date\b|\bbirthday\b|^dob$|\bdob\b/;
   const BIRTH_COUNTRY_Q = /\b(country|place) of birth\b|\bbirth ?(country|place)\b|\bborn in\b.{0,20}\bcountry\b/;
@@ -407,6 +612,7 @@
   const ASSESS_Q = /\b(assessments?|aptitude test|skills? test|technical (test|exercise|assessment|challenge)|coding (test|challenge|exercise)|psychometric|take[a-z ]{0,20}\btests?\b)\b/;
   const BACKGROUND_Q = /\bbackground (check|checks|screening|investigation|verification)\b|\b(criminal|credit) (record|history)? ?checks?\b|\bpre ?employment (screening|checks?)\b|\bvetting\b/;
   const DRUG_Q = /\b(drug|alcohol|substance) (test|testing|screen|screening)\b/;
+  const COND_EMP_Q = /\bif (you are|you re|you have been|you were|currently)\b.{0,12}\b(an? )?(current|former|existing|previous|past)? ?(employee|staff( member)?|worker|associate)\b(?!.{0,20}\breferr)/;
   const CUR_EMPLOYER_Q = /^(name of )?(your )?(current|present|most recent|latest) (employer|company|organi[sz]ation|workplace)( (or )?(organi[sz]ation|company|employer))?( name)?$/;
   function dateText(v) {
     const d = new Date(v);
@@ -425,6 +631,19 @@
     return out;
   }
   const isStartQuestion = (q) => availQ(norm(q));
+  // Date of birth: only from the user's own Standard answers ("stdDob",
+  // kept in this browser), written day first (31/01/1990) or as 1990-01-31.
+  // Never guessed: with nothing saved the question is left for the user.
+  const isDobQuestion = (q) => { const t = norm(q); return DOB_Q.test(t) && !BIRTH_COUNTRY_Q.test(t); };
+  function dobDate(v) {
+    const s = String(v == null ? STD.dob : v).trim();
+    let m = /^(\d{1,2})[\/.\- ](\d{1,2})[\/.\- ](\d{4})$/.exec(s), d = null;
+    if (m) d = new Date(+m[3], +m[2] - 1, +m[1]);
+    else if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) d = new Date(+m[1], +m[2] - 1, +m[3]);
+    if (!d || isNaN(d)) return null;
+    const ok = m && d.getDate() === +(m[3].length === 4 ? m[1] : m[3]) && d.getFullYear() > 1900 && d < new Date();
+    return ok ? d : null;
+  }
   // When the Standard answers (Credentials page) are empty, the profile's own
   // figures are used: expected salary + currency, notice period, citizenship.
   // Without them Workday's required "notice period" / "salary expectation" /
@@ -437,26 +656,116 @@
   }
   function ownNotice(profile) { return String(misc(profile).noticePeriod || "").trim(); }
   const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
+  // "How many years of (relevant / total) experience do you have?" with no
+  // skill or tool named.
+  const TOTAL_YEARS_Q = /^(how many )?(total )?years( of)? (total |overall |professional |relevant |work |working |industry )?experience( (do|have) you (have|got))?( in total| overall)?$/;
+  const TOTAL_YEARS_Q2 = /^(total|overall) (years of )?(work |professional )?experience( in years)?$/;
+  // The range option holding a number of years ("7-10 years", "10+ years",
+  // "More than 10", "Less than 1 year"), else null.
+  function yearsOption(y, real) {
+    for (const o of real) {
+      const t = String(o).toLowerCase().replace(/\s+/g, " ").trim();
+      let m;
+      if ((m = /^(\d+)\s*(?:-|to)\s*(\d+)\b/.exec(t)) && y >= +m[1] && y < +m[2]) return o;
+      if ((m = /^(\d+)\s*\+|^(?:more than|over|above|at least)\s*(\d+)/.exec(t)) && y >= +(m[1] || m[2]) + (m[2] && !/at least/.test(t) ? 1 : 0)) return o;
+      if ((m = /^(?:less than|under|below|fewer than)\s*(\d+)/.exec(t)) && y < +m[1]) return o;
+    }
+    // "7-10" holding 10 exactly, when no "10+" is offered.
+    for (const o of real) { const m = /^(\d+)\s*(?:-|to)\s*(\d+)\b/.exec(String(o).toLowerCase().trim()); if (m && y === +m[2]) return o; }
+    return null;
+  }
+  // Whole years since the first job in the profile (internships included).
+  function careerYears(profile, now) {
+    const list = ((profile && profile.resume_data && profile.resume_data.workExperience) || []).filter(Boolean);
+    let first = null;
+    for (const w of list) { const m = /^(\d{4})(?:-(\d{1,2}))?/.exec(String(w.startDate || "")); if (m) { const d = new Date(+m[1], (m[2] ? +m[2] : 1) - 1, 1); if (!first || d < first) first = d; } }
+    if (!first) return 0;
+    const n = now ? new Date(now) : new Date();
+    return Math.max(0, Math.floor((n - first) / (365.25 * 864e5)));
+  }
   /** A free-text answer the user set themselves (or the profile's current employer), else "". */
-  function textAnswer(question, profile) {
+  // A box asking for the user's own email address ("What was your work email?").
+  const EMAIL_BOX_Q = /^(?:(?:what (?:is|was) |please (?:enter|provide|confirm|give) |enter |confirm |provide )?your )?(?:(?:personal|work|current|previous|former|preferred|contact|primary|business|professional|company|citi|old) )?e ?mail(?: address| id)?$/;
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
+  function textAnswer(question, profile, ctx) {
     const t = norm(question).replace(/\s*\*$/, "");
     if (!t) return "";
-    if (SALARY_Q.test(t)) {
-      const own = STD.salary || ownSalary(profile);
-      // Asked by the month: the yearly figure divided by 12.
-      if (/\b(monthly|per month|a month)\b/.test(t) && !/\b(annual|annually|yearly|per year)\b/.test(t) && !/month/i.test(own)) {
-        const n = Number((/\d[\d,. ]*/.exec(own) || [""])[0].replace(/[,. ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, ""));
-        return n >= 12000 ? (Math.round(n / 12) + " " + own.replace(/[\d,. ]+/, " ").trim()).trim() : "";
-      }
-      // By the hour or the day: not worked out from a yearly salary.
-      return /\b(hourly|per hour|daily|per day|day rate|hour rate)\b/.test(t) && !/hour|day/i.test(own) ? "" : own;
+    ctx = ctx || {};
+    // The unit of the salary ("hourly or monthly?"): the one the form's amounts use.
+    if (UNIT_Q.test(t) && /\b(salary|expect\w*|rate|pay|paid|compensation|remuneration|amount|figure|given|provided)\b/.test(t)) {
+      const u = unitsOffered(t);
+      const want = ctx.unit && u[ctx.unit] ? ctx.unit : u.year ? "year" : u.month ? "month" : u.day ? "day" : "hour";
+      return UNIT_WORD[want];
     }
-    if (HEARD_Q.test(t) && STD.heardAbout) return STD.heardAbout;
+    // The currency of the salary: the one the form's amounts are given in.
+    if (CURRENCY_Q.test(t) && !/\d/.test(t)) { const me = ownMoney(profile); return ctx.currency || ctx.local || (me && me.code) || ""; }
+    // A range in two boxes: the minimum is the user's figure, the maximum 10% above it.
+    // "Please explain / tell us about your salary expectations": one plain sentence.
+    if (SALARY_Q.test(t) && !/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t)) {
+      const isMax = /\b(max|maximum|upper|highest|to)\b\)?$|\b(maximum|max|upper (end|limit|bound))\b/.test(t) && !/\b(min|minimum|lower|lowest)\b/.test(t);
+      const isMin = /\b(min|minimum|lower (end|limit|bound)|lowest|from)\b/.test(t) && !isMax;
+      const explain = /^(please )?(explain|describe|tell us (about|more about)|elaborate on|share (more )?(about|details on))\b|\b(explain|elaborate|reasoning|justify)\b/.test(t);
+      if (isMax || explain) {
+        const base = moneyAnswer(t, question, profile, ctx);
+        const m = /^([\d.,]+)\s*([A-Z]{3})?$/.exec(String(base || "").trim());
+        if (m) {
+          const n = Number(m[1].replace(/,/g, ""));
+          if (isMax && n) return String(m[1]) + (m[2] ? " " + m[2] : ""); // both range boxes get the same figure (Max, 8 Dec)
+          if (explain && n) { const per = /\b(month|monthly)\b/.test(t) ? "per month" : /\b(hour|hourly)\b/.test(t) ? "per hour" : /\b(day|daily)\b/.test(t) ? "per day" : "per year"; return "My expectation is " + n.toLocaleString("en-GB") + (m[2] ? " " + m[2] : "") + " gross " + per + ", depending on the full package. I am happy to discuss it."; }
+        }
+        return base;
+      }
+      if (isMin) return moneyAnswer(t, question, profile, ctx);
+    }
+    if (SALARY_Q.test(t) && (!/\b(current|present|last|previous)\b.{0,15}\b(salary|compensation|pay|package)\b/.test(t) || /\b(expect\w*|desired|target|next role|looking for)\b.{0,60}\b(salary|compensation|pay|package|base)\b/.test(t.split(/\b(do not|don t|dont|please don)\b/)[0]))) return moneyAnswer(t, question, profile, ctx);
+    // "If you are a current employee, state which company / subsidiary": only
+    // for someone who works at the hiring company, which the user does not.
+    if (COND_EMP_Q.test(t)) {
+      const cur = workHistory(profile).find((w) => w.current);
+      let page = "";
+      try { page = norm(location.href + " " + document.title); } catch (e) {}
+      return cur && cur.name && (" " + page + " ").includes(" " + cur.name + " ") ? "" : "N/A";
+    }
+    if (HEARD_Q.test(t)) return STD.heardAbout || "Job board";
+    // "What permit / visa do you currently hold?": none is needed where the
+    // profile says the user may work; nothing when the profile does not say.
+    if (PERMIT_HELD_Q.test(t)) {
+      const r = rights(profile);
+      if (!r.known) return "";
+      const title = (c) => (c === "united kingdom" || c === "united states" ? "the " : "") + c.replace(/\b\w/g, (x) => x.toUpperCase());
+      const list = [...r.countries].filter((c) => c && !EU_WORDS.test(c)).map(title);
+      if (r.euWide) list.push("the EU/EEA");
+      return list.length ? "None needed: I have the right to work in " + (list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list[0]) + " without a visa or permit." : "";
+    }
+    // "Where in the UK are you based?": the user's own city and country.
+    if (/\bwhere\b.{0,40}\b(are you|do you)\b.{0,12}\b(based|located|live|living|reside|residing)\b/.test(t)) {
+      const me = personal(profile);
+      return [me.city, me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
+    }
+    // Plain city / country / location boxes: the profile's own.
+    { const me = personal(profile); const cap = (x) => norm(x).replace(/\b\w/g, (c) => c.toUpperCase());
+      if (/^(current |your )?(city|town|city of residence|town city|city town)$/.test(t) && me.city) return cap(me.city);
+      if (/^(current |your )?country( of residence)?$|^(which )?country (do you|are you) (live|living|based) in$/.test(t) && me.country) return cap(me.country);
+      if (/^(your |current )?(location|current location|where are you located|city and country|city country|location city country)$/.test(t) && (me.city || me.country)) return [me.city, me.country].filter(Boolean).map(cap).join(", "); }
+    // Total years of experience, only when no skill or tool is named.
+    if (TOTAL_YEARS_Q.test(t) || TOTAL_YEARS_Q2.test(t)) {
+      const y = careerYears(profile);
+      if (y) return String(y);
+    }
+    // "What is your visa / work authorisation status?" as free text: from the citizenship.
+    if (/^(what is |please state |please describe )?(your )?(current )?(visa|immigration|work authori[sz]ation|right to work|work permit|residency) status$/.test(t)) {
+      const c = citizenships(profile);
+      if (c.length) {
+        const nat = c[0].replace(/\b\w/g, (x) => x.toUpperCase());
+        const eu = EU.concat(EEA_EXTRA).includes(c[0]);
+        return "Citizen of " + nat + (eu ? ": free to work in the EU" + (c.includes("ireland") ? " and the UK" : "") : "") + ". No visa sponsorship needed" + (eu ? " there." : ".");
+      }
+    }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
     if (NOTICE_PERIOD_Q.test(t)) return STD.notice || ownNotice(profile);
     if (NATIONALITY_Q.test(t) && !ADDL_CIT.test(t) && !/\b(second|other|additional|dual)\b/.test(t)) { const c = citizenships(profile); return c.length ? c[0].replace(/\b\w/g, (x) => x.toUpperCase()) : ""; }
-    if (availQ(t)) return STD.start || dateText(misc(profile).expectedDateOfJoining);
+    if (availQ(t)) return STD.start || startDate().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); // one month from the day of applying, never the fixed profile date
     if (CUR_TITLE_Q.test(t)) {
       const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
       const cur = list.find((w) => w && w.jobTitle && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim()))) || list.find((w) => w && w.jobTitle);
@@ -471,6 +780,60 @@
       return String((c && typeof c === "object" ? c.name || c.title : c) || "").trim();
     }
     return "";
+  }
+
+  // Address boxes of an application form (Workday "My Information": Address
+  // Line 1 / 2, City, Postal Code, Phone Extension). The AI put the whole
+  // address in Line 2 ("Lucan, Dublin, K78 Y940, Ireland") and the phone
+  // number in Phone Extension (NT, 9 Dec). Each box gets its own part of the
+  // profile's address; Line 2 and the extension stay empty when the profile
+  // has nothing for them. Returns null for any other question.
+  const ADDR1_Q = /^(street )?address( line)? ?1$|^street address( line 1)?$|^street( and (house )?number)?$/;
+  const ADDR_FULL_Q = /^(your |current |full |home |postal |residential |mailing |permanent )*address$|^(your |current )?(full |home )?address including (postcode|post code|zip|postal code|eircode)$/;
+  const ADDR2_Q = /^(street )?address( line)? ?2$|^address 2$|^(apartment|apt|suite|unit|flat)\b.{0,30}$|^address (line )?(two|continued)$/;
+  const ADDR3_Q = /^(street )?address( line)? ?3$/;
+  const POSTAL_Q = /^(postal|post|zip|postal zip|zip postal) ?code$|^postcode$|^zip$|^eircode$|^zip code postal code$|^postal code zip code$|^post code eircode$/;
+  const EXT_Q = /^(phone |telephone )?extension$|^(phone|telephone) ext$|^ext$/;
+  const ADDR_IDS = [[/addressline2|address-?line-?2|address2/i, "line2"], [/addressline3|address3/i, "line3"], [/addressline1|address-?line-?1|address1/i, "line1"], [/postalcode|postcode|zipcode/i, "postal"], [/phone.{0,20}extension|extension/i, "ext"]];
+  function addressKind(question, el) {
+    const id = String((el && (el.id || el.name || (el.getAttribute && el.getAttribute("data-automation-id")))) || "");
+    if (!/e-?mail|web|url|ip-?address/i.test(id)) for (const [re, k] of ADDR_IDS) if (re.test(id)) return k;
+    const t = norm(question).replace(/\s*\*$/, "");
+    if (ADDR2_Q.test(t)) return "line2";
+    if (ADDR3_Q.test(t)) return "line3";
+    if (ADDR1_Q.test(t)) return "line1";
+    if (ADDR_FULL_Q.test(t)) return "full";
+    if (POSTAL_Q.test(t)) return "postal";
+    if (EXT_Q.test(t)) return "ext";
+    return "";
+  }
+  function addressAnswer(question, profile, el) {
+    const k = addressKind(question, el);
+    if (!k) return null;
+    const p = personal(profile);
+    const s = (v) => String(v == null ? "" : v).trim();
+    if (k === "line1") return s(p.address) || null;
+    if (k === "full") { const parts = [p.address, p.city, p.state && !/^(co|county)\b/i.test(s(p.state)) && s(p.country).toLowerCase() === "ireland" ? "Co. " + s(p.state) : p.state, p.zipCode, p.country].map(s).filter(Boolean); return parts.length >= 2 ? Array.from(new Set(parts)).join(", ") : null; }
+    if (k === "line2") return s(p.address2 || p.addressLine2);
+    if (k === "line3") return s(p.address3 || p.addressLine3);
+    if (k === "postal") return s(p.zipCode || p.zip || p.postalCode || p.postcode) || null;
+    if (k === "ext") return s(p.phoneExtension);
+    return null;
+  }
+  // "Country" of the address (Workday's "Country" list) and the phone's
+  // country code: the profile's country. The AI chose France for Max.
+  const HOME_COUNTRY_Q = /^(country|country region|country territory|country of residence|residence country|country region of residence|home country)$/;
+  const PHONE_CODE_Q = /^(country )?(phone|telephone) (country )?code$|^country code$|^(phone|telephone) country$/;
+  function homeCountryAnswer(t, profile, opts) {
+    const p = personal(profile);
+    const home = canon(p.country || "");
+    if (!home) return null;
+    if (HOME_COUNTRY_Q.test(t)) return opts.find((o) => canon(o) === home) || opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home) || null;
+    if (PHONE_CODE_Q.test(t)) {
+      const dial = (/_(\d+)$/.exec(String(p.countryCode || "")) || [])[1];
+      return opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home && (!dial || new RegExp("\\+ ?" + dial + "\\b").test(String(o)))) || opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home) || null;
+    }
+    return null;
   }
 
   /** Answer for one question, or null to leave it as it is. */
@@ -495,10 +858,15 @@
     const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
     // 0. Voluntary diversity questions.
     if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
+    // 0. Total years of experience as ranges (Medtronic 9 Dec "0-1 / 1-4 /
+    // 4-7 / 7-10 / 10+ years"): from the profile's first job, as typed boxes are.
+    if (TOTAL_YEARS_Q.test(t.replace(/\s*\?$/, "")) || TOTAL_YEARS_Q2.test(t)) { const y = careerYears(profile); const a = y ? yearsOption(y, real) : null; if (a) return a; }
     // 0. Name prefix, from the profile's gender.
     if (PREFIX.test(t)) return prefixAnswer(profile, real) || null;
     // 0. County / state of the user's address.
     if (REGION.test(t)) return regionAnswer(profile, real) || null;
+    // 0. Country of the address / phone country code.
+    if (HOME_COUNTRY_Q.test(t) || PHONE_CODE_Q.test(t)) return homeCountryAnswer(t, profile, real);
     // 0. Citizenship of an embargoed country: from the profile's citizenship.
     { const e = embargoAnswer(t, profile, real); if (e) return e; }
     // 0. Your own Standard answers: non-compete, government ties, driving licence.
@@ -508,6 +876,14 @@
     if (DRIVING_Q.test(t)) { const a = yn(STD.driving, opts); if (a) return a; }
     // 0. Extra standard answers (only the ones the user set).
     if (HEARD_Q.test(t) && STD.heardAbout) { const a = closest(real, STD.heardAbout); if (a) return a; }
+    // No standard answer set: the job was found on a job board, which is true
+    // of every job a search run opens.
+    if (HEARD_Q.test(t) && !STD.heardAbout) {
+      const a = real.find((o) => /\bjob ?(boards?|sites?|portals?|search( engines?)?|platforms?|posting sites?)\b|\bworkable\b/.test(norm(o)))
+        || real.find((o) => /\b(online|internet|web ?site)\b/.test(norm(o)) && !/\b(career|company)\b/.test(norm(o)))
+        || real.find((o) => /^other\b/.test(norm(o)));
+      if (a) return a;
+    }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) { const a = closest(real, STD.birthCountry); if (a) return a; }
     if (DRUG_Q.test(t)) { const a = yn(STD.drugTest, opts); if (a) return a; }
     else if (BACKGROUND_Q.test(t) && /\b(willing|consent|agree|able|happy|undergo|submit|pass|comfortable)\b/.test(t)) { const a = yn(STD.background, opts); if (a) return a; }
@@ -517,7 +893,13 @@
     // 0. Notice period / availability / salary given as a list.
     { const nt = STD.notice || ownNotice(profile); if (NOTICE_PERIOD_Q.test(t) && nt && daysOf(nt) != null) { const a = durationOption(daysOf(nt), real); if (a) return a; } }
     if (availQ(t) && !real.some((o) => /^(yes|no)\b/i.test(String(o).trim()))) { const d = STD.start && daysOf(STD.start) != null ? daysOf(STD.start) : 30; const a = durationOption(d, real); if (a) return a; }
-    if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) { PROFILE_STD.salary = ownSalary(profile); const a = salaryOption(real); if (a) return a; }
+    { const a = rangeOkAnswer(question, real, jobPlace); if (a) return a; }
+    if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) {
+      PROFILE_STD.salary = ownSalary(profile);
+      const usd = localCurrency(jobPlace) === "USD" || payRanges(question).length || real.some((o) => /\$|\busd\b/i.test(String(o)));
+      const u = usd ? usPay(question, { local: localCurrency(jobPlace) || (real.some((o) => /\$|\busd\b/i.test(String(o))) ? "USD" : ""), range: jobPayOnPage() }) : null;
+      const a = salaryOption(real, u ? u.year : 0); if (a) return a;
+    }
     // 0. How to contact you: email.
     if (/\b(communication|contact) (method|preference|channel)|\bhow (would|should|do) (you like|we) (us to )?(contact|communicate|reach)/.test(t)) { const a = real.find((o) => /^e ?mail\b/i.test(String(o).trim())); if (a) return a; }
     // 0. A statement to agree to ("I agree that I will not disclose...", "I certify that...").
@@ -633,6 +1015,17 @@
       const inverted = /\bwithout\b.{0,60}\bsponsor/.test(t) || /\b(do not|don t|will not|won t|never) (need|require)\b.{0,40}\bsponsor/.test(t);
       return (inverted ? !needs : needs) ? YES(opts) || null : NO(opts) || null;
     }
+    // Of working age: anyone with a job history or a degree in the profile is.
+    if (/\b(at least|over|above|older than) (18|eighteen|21)\b|\b(18|eighteen) (years?|yrs)( of age| old)? or (older|over|above)\b|\blegal (working )?age\b/.test(t)) {
+      const rd = (profile && profile.resume_data) || {};
+      if ((rd.workExperience || []).length || (rd.education || []).length) return YES(opts) || null;
+    }
+    // An active security clearance held now: only from the profile's own answer.
+    if (/\bclearance\b/.test(t) && /\b(hold|have|possess|active|current)\b/.test(t) && !/\b(willing|able to obtain|eligible|obtain|apply for)\b/.test(t)) {
+      const m = misc(profile), v = norm(m.securityClearanceActive || m.securityClearance);
+      if (v === "yes" || v === "true") return YES(opts) || null;
+      if (v === "no" || v === "false") return NO(opts) || null;
+    }
     // 4. Willing to relocate: from the profile.
     if (RELOCATE.test(t)) {
       { const a = yn(STD.relocate, opts); if (a) return a; }
@@ -719,17 +1112,43 @@
     return null;
   }
   const DEGREE_Q = /^(degree|degree type|type of degree|degree level|level of (education|degree)|education level|educational level|highest (level of )?(education|degree|qualification)( (completed|achieved|obtained|attained))?|qualification|academic degree)$/;
+  // The school entry a question sits in: the nearest part of the page that
+  // names exactly one school of the profile, typed values included (Workday
+  // keeps the school name in a text box, not in the page text).
+  function schoolEntry(q, ed) {
+    const name = (e) => norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
+    try {
+      let n = q && q.element;
+      for (let i = 0; n && i < 9; i++, n = n.parentElement) {
+        const vals = n.querySelectorAll ? Array.from(n.querySelectorAll("input, textarea")).map((x) => x.value || "").join(" ") : "";
+        const t = (n.textContent || "") + " " + vals;
+        if (t.length > 6000) break;
+        const all = " " + norm(t) + " ";
+        const hits = ed.filter((e) => name(e) && all.includes(" " + name(e) + " "));
+        if (hits.length === 1) return hits[0];
+        if (hits.length > 1) return null;
+      }
+    } catch (e) {}
+    return null;
+  }
   function degreeAnswer(q, profile, opts) {
     const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
-    const sec = sectionText(q);
-    const name = (e) => norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
     const dn = (e) => norm(e.degree && typeof e.degree === "object" ? e.degree.degreeName || e.degree.degreeType : e.degree);
-    let entry = sec && ed.find((e) => name(e) && sec.includes(name(e)));
+    let entry = schoolEntry(q, ed);
     const lvl = (s) => { const m = /\bbac ?\+ ?(\d)\b/.exec(s) || /\b(?:niveau|level|isced|eqf|nfq|rqf)( level)? ?(\d)\b/.exec(s); if (!m) return 0; const n = Number(m[m.length - 1]); return /bac/.test(m[0]) ? (n >= 8 ? 3 : n >= 5 ? 2 : n >= 3 ? 1 : 0) : (n >= 8 ? 3 : n === 7 || (n === 9 && /nfq/.test(m[0])) ? 2 : n === 6 || (n === 8 && /nfq/.test(m[0])) ? 1 : 0); };
     const rank = (s) => (/\b(doctors?|phd|ph d|doctorate|doctoral|doctorat)\b/.test(s) ? 3 : /\b(masters?|msc|m sc|mba|ma|ms|m s|m a|meng|m eng|postgraduate|post graduate|master 2|m2)\b/.test(s) ? 2 : /\b(bachelors?|bsc|b sc|ba|bs|b s|b a|beng|b eng|undergraduate|licence)\b/.test(s) ? 1 : 0) || lvl(s);
     if (!entry) entry = ed.slice().sort((a, b) => rank(dn(b)) - rank(dn(a)))[0];
     const want = entry ? dn(entry) : norm(misc(profile).highestEducationLevel);
-    const r = rank(want) || rank(norm(misc(profile).highestEducationLevel));
+    return degreePick(want, opts, norm(misc(profile).highestEducationLevel));
+  }
+  // The option of a degree list that is the degree named ("Bachelor of Science
+  // in Computer Science" -> "Bachelor's (B.A., B.S., B.B.A.)"), or null.
+  function degreePick(want0, opts, level) {
+    const want = norm(want0);
+    opts = (opts || []).filter((o) => o != null && String(o).trim() && !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
+    const lvl = (s) => { const m = /\bbac ?\+ ?(\d)\b/.exec(s) || /\b(?:niveau|level|isced|eqf|nfq|rqf)( level)? ?(\d)\b/.exec(s); if (!m) return 0; const n = Number(m[m.length - 1]); return /bac/.test(m[0]) ? (n >= 8 ? 3 : n >= 5 ? 2 : n >= 3 ? 1 : 0) : (n >= 8 ? 3 : n === 7 || (n === 9 && /nfq/.test(m[0])) ? 2 : n === 6 || (n === 8 && /nfq/.test(m[0])) ? 1 : 0); };
+    const rank = (s) => (/\b(doctors?|phd|ph d|doctorate|doctoral|doctorat)\b/.test(s) ? 3 : /\b(masters?|msc|m sc|mba|ma|ms|m s|m a|meng|m eng|postgraduate|post graduate|master 2|m2)\b/.test(s) ? 2 : /\b(bachelors?|bsc|b sc|ba|bs|b s|b a|beng|b eng|undergraduate|licence)\b/.test(s) ? 1 : 0) || lvl(s);
+    const r = rank(want) || rank(norm(level));
     if (!r) return null;
     const exact = opts.find((o) => norm(o) === want);
     if (exact) return exact;
@@ -742,16 +1161,21 @@
       ["medicine", /medicine|surgery|\bmbbs\b|nursing|pharm|dental|veterin/], ["architecture", /architect/], ["social", /social work|\bmsw\b|public (health|policy)|\bmph\b|\bmpa\b|theolog|divinity|music|design/],
       ["science", /\bsciences?\b|\bm ?sc\b|\bb ?sc\b|^ms\b|^m s\b|^bs\b|^b s\b|\bms$|\bm s$|\bbs$|\bb s$/],
     ];
-    const kinds = (x) => KINDS.filter(([, re]) => re.test(x)).map(([k]) => k);
+    const kinds0 = (x) => KINDS.filter(([, re]) => re.test(x)).map(([k]) => k);
     const tidy = (o) => norm(String(o).replace(/[‘’]/g, "'"));
+    // "Bachelor's (B.A., B.S., B.B.A.)": a bracketed list of examples names the
+    // level, not one kind of degree; only the words outside it count.
+    const EXAMPLES = /\([^()]*,[^()]*\)/g;
+    const kinds = (x) => kinds0(x);
+    const optKinds = (o) => { const s = String(o); return EXAMPLES.test(s) ? (EXAMPLES.lastIndex = 0, kinds0(tidy(s.replace(EXAMPLES, " ")))) : kinds0(tidy(s)); };
     // The profile's own title only ("MSc in Law and Management" is an MSc).
     const mine = kinds(want.replace(/\b(in|of) .*$/, (x) => (/^of (science|arts|engineering|laws?|business administration|philosophy|education|fine arts|research|technology|commerce)\b/.test(x) ? x.replace(/ in .*$/, "") : "")));
     const PARTIAL = /\b(student|studying|in progress|ongoing|current|currently|pursuing|incomplete|some|partial|not completed|less than|below|certificate|certification|diploma|candidate|to)\b/;
     const levels = (x) => [/\b(doctors?|phd|doctorate|doctoral)\b/, /\b(masters?|msc|post ?graduate)\b/, /\b(bachelors?|bsc|undergraduate)\b/].filter((re) => re.test(x)).length;
     const same = opts.filter((o) => rank(tidy(o)) === r && levels(tidy(o)) < 2 && !PARTIAL.test(tidy(o)));
-    const only = same.filter((o) => { const k = kinds(tidy(o)); return k.length === 1 && mine.includes(k[0]); });
-    const listed = same.filter((o) => { const k = kinds(tidy(o)); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|,/i.test(o); });
-    const general = same.filter((o) => !kinds(tidy(o)).length);
+    const only = same.filter((o) => { const k = optKinds(o); return k.length === 1 && mine.includes(k[0]); });
+    const listed = same.filter((o) => { const k = optKinds(o); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|,/i.test(o); });
+    const general = same.filter((o) => !optKinds(o).length);
     const plain = (l) => l.find((o) => /^(master|bachelor|doctor(ate)?)s?( s)?( degree)?$/.test(tidy(o))) || l.find((o) => /\b(degree|master s|bachelor s)\b/.test(tidy(o))) || l[0];
     return only[0] || plain(general) || listed[0] || opts.find((o) => /^other( master s?)?( degree)?$/.test(tidy(o))) || null;
   }
@@ -900,9 +1324,24 @@
     return null;
   }
 
+  // The visible label of a form field (label[for], aria-labelledby, the label of its field box), or "".
+  function labelOf(el) {
+    try {
+      if (!el || !el.ownerDocument) return "";
+      const doc = el.ownerDocument;
+      const clean = (x) => String(x || "").replace(/\s+/g, " ").replace(/\s*\*\s*$/, "").trim();
+      if (el.id) { const l = doc.querySelector('label[for="' + (self.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + '"]'); if (l && clean(l.textContent)) return clean(l.textContent); }
+      const by = el.getAttribute && el.getAttribute("aria-labelledby");
+      if (by) { const t = by.split(/\s+/).map((i) => doc.getElementById(i)).filter(Boolean).map((n) => n.textContent).join(" "); if (clean(t)) return clean(t); }
+      const box = el.closest && el.closest('[class*="field-entry" i], [class*="fieldEntry" i], [class*="form-field" i], [class*="question" i], fieldset');
+      const l = box && box.querySelector('label, legend, [class*="label" i]');
+      return l ? clean(l.textContent) : "";
+    } catch (e) { return ""; }
+  }
+
   function jobPlaceOnPage() {
     try {
-      const el = document.querySelector('.job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
+      const el = document.querySelector('[data-ui="overview-location"], [data-ui="job-location"], [data-automation-id="locations"], .job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
       let place = el ? el.textContent : "";
       if (!place) { const m = /\/job\/([^/]+)\//.exec(location.pathname); if (m) place = decodeURIComponent(m[1]).replace(/-+/g, " "); }
       return placeWithCountry(place || "");
@@ -945,6 +1384,7 @@
   function fix(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
+    const money = moneyContext(questions.map((q) => ({ question: (q && (q.question || q.label)) || "", label: labelOf(q && q.element) })), place);
     const dbg = (q, before, why) => {
       try {
         if (self.__lazyDbg && before !== q.answer) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(before == null ? null : String(before).slice(0, 80)) + " → " + JSON.stringify(q.answer == null ? null : String(q.answer).slice(0, 80)) + " (" + why + ")", { options: (q.options || []).slice(0, 15) });
@@ -960,13 +1400,49 @@
         const oneSelectAll = q && Array.isArray(q.options) && q.options.length === 1 && /^select all$/i.test(String(q.options[0] && (q.options[0].label || q.options[0].text || q.options[0])).trim());
         if (foreign || (oneSelectAll && /^queue \(\d+\)$/i.test(String(q.question || "").trim()))) continue;
       } catch (e) {}
+      // Workday "My Experience": the boxes of each job / school entry
+      // (workExperience-15--jobTitle, --companyName, --roleDescription, the
+      // From / To month and year) are filled from the matching job in the
+      // profile by the entry filler (wdSections.js). The AI saw them as loose
+      // questions ("Job Title*") with no hint of which job, answered the
+      // current job for every entry and typed it over the right values
+      // (9 Dec run: Solim, Accenture and Citi became "Meta" with start
+      // 01/2023, and Workday refused the page: "Must end after start date").
+      // The value already in the box stays; an empty one is left to the filler.
+      try {
+        const el = q && q.element;
+        const id = String((el && el.id) || "");
+        if (/^(workExperience|education)-\d+--/i.test(id) && q.type !== "resumeFileInput") {
+          const has = String((el && el.value) || "").trim();
+          if (q.answer !== has && (has || q.answer)) {
+            try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 80) + '" in a work / education entry: ' + (has ? "kept the value from your profile" : "left to the entry filler") + " (the AI's " + JSON.stringify(String(q.answer || "").slice(0, 40)) + " was for another entry)"); } catch (e) {}
+          }
+          q.answer = has || null;
+          continue;
+        }
+      } catch (e) {}
       const before = q && q.answer;
       let why = "AI answer kept";
+      let tmpOpts = false;
       try {
         if (q && !Array.isArray(q.options) && Array.isArray(q.optionsText)) q.options = q.optionsText;
+        // Radio and checkbox groups keep their choices in mainElement[1] (the
+        // list the AI is sent), not in options: read them there, so "how soon
+        // can you start?" gets "Within 1 month" and not a sentence no choice matches.
+        if (q && (q.type === "radio" || q.type === "checkbox") && (!Array.isArray(q.options) || !q.options.length) && Array.isArray(q.mainElement) && Array.isArray(q.mainElement[1]) && q.mainElement[1].length > 1 && q.mainElement[1].every((o) => typeof o === "string")) { q.options = q.mainElement[1].slice(); tmpOpts = true; }
         if (q && (!Array.isArray(q.options) || !q.options.length) && q.type !== "resumeFileInput") {
           const soc = socialAnswer(q, profile);
           if (soc !== null) { const was = q.answer; q.answer = soc; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (soc ? "your own link for that network" : "left empty (no link for that network in your profile; " + JSON.stringify(String(was || "").slice(0, 40)) + " would be refused)")); } catch (e) {} continue; }
+          if (q.type === "date" && isDobQuestion(q.question || q.label)) {
+            const b = dobDate();
+            if (b) {
+              const a = String(q.answer || "").trim(), p2 = (n) => String(n).padStart(2, "0");
+              const out = /^\d{4}-/.test(a) ? b.getFullYear() + "-" + p2(b.getMonth() + 1) + "-" + p2(b.getDate()) : p2(b.getMonth() + 1) + "/" + p2(b.getDate()) + "/" + b.getFullYear();
+              q.answer = out;
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your date of birth from Standard answers'); } catch (e) {}
+            }
+            continue;
+          }
           if (q.type === "date" && isStartQuestion(q.question || q.label)) {
             const w = startDate();
             const a = String(q.answer || "").trim();
@@ -981,11 +1457,45 @@
             }
             continue;
           }
+          // Address boxes: each its own part of the profile's address.
+          {
+            const addr = q.type === "resumeFileInput" ? null : addressAnswer(q.question || q.label || labelOf(q.element), profile, q.element);
+            if (addr !== null) {
+              if (addr !== String(q.answer == null ? "" : q.answer)) {
+                const was = q.answer;
+                q.answer = addr;
+                try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (addr ? JSON.stringify(addr) + " (your address in your profile)" : "left empty (your profile has nothing for it; the AI's " + JSON.stringify(String(was || "").slice(0, 40)) + " repeated another box)")); } catch (e) {}
+              }
+              continue;
+            }
+          }
+          // A box that asks for an email address gets one: the profile's, when
+          // what is there is not an address (9 Dec, Citi "What was your work
+          // email?": the AI typed "NA" 12 times and Workday refused the format).
+          {
+            const qt = norm(q.question || q.label || labelOf(q.element)).replace(/\s*\*$/, "");
+            const isBox = q.type !== "resumeFileInput" && (EMAIL_BOX_Q.test(qt) || (q.element && q.element.type === "email" && !/\b(referr\w*|referee|reference|manager|recruiter|friend)\b/.test(qt)));
+            const mine = String(personal(profile).email || "").trim();
+            if (isBox && mine && !EMAIL_RE.test(String(q.answer == null ? "" : q.answer).trim())) {
+              const was = q.answer;
+              q.answer = mine;
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your email in your profile (the AI\'s ' + JSON.stringify(String(was || "").slice(0, 30)) + " is not an email address)"); } catch (e) {}
+              continue;
+            }
+          }
           // Free text: the user's own salary / notice / start date, the current employer.
-          const own = textAnswer(q.question || q.label, profile);
+          let own = textAnswer(q.question || q.label, profile, money);
+          // Ashby and others put the help text where the question goes ("This
+          // additional information helps us..."): the field's own label says
+          // what it asks ("Please confirm your salary expectations").
+          const lab = labelOf(q.element);
+          if (lab && norm(lab) !== norm(q.question || q.label)) {
+            const nl = norm(lab);
+            if (!own && (SALARY_Q.test(nl) || UNIT_Q.test(nl) || CURRENCY_Q.test(nl))) { own = textAnswer(lab, profile, money); if (own) q.question = lab; }
+          }
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
-          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : "")); } catch (e) {} }
+          else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? (/ USD$/.test(own) && money.why ? " (" + money.why + ")" : " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")") : "")); } catch (e) {} }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
@@ -998,7 +1508,7 @@
         const nq = norm(q.question);
         // A status the profile does not give is not left to the AI's guess.
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
-        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || SALARY_Q.test(nq) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -1020,6 +1530,7 @@
       } catch (e) {
       } finally {
         if (q && Array.isArray(q.options) && q.options.length) dbg(q, before, why);
+        if (tmpOpts) try { delete q.options; } catch (e) {}
       }
     }
     return questions;
@@ -1037,6 +1548,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, socialAnswer, closest, regionOf };
+  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);

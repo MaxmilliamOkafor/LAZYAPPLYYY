@@ -7,7 +7,7 @@
   var KEY = "lazyLeadOcean"; // { on: boolean, key: string }
   var API = "https://api.leadocean.io";
   var SEARCH_LIMIT = 8; // people per search; each one returned costs one LeadOcean record
-  var MAX_EMAIL_LOOKUPS = 4; // each lookup costs one record
+  var MAX_EMAIL_LOOKUPS = 6; // each lookup costs one record
   var WANTED = 2; // the pop-up emails two people
 
   function settings() {
@@ -60,8 +60,57 @@
     var long = a.length > b.length ? a : b, short = a.length > b.length ? b : a;
     if (long.indexOf(short + " ") !== 0) return false;
     return long.slice(short.length).trim().split(" ").every(function (w) {
-      return /^(group|global|international|technologies|technology|labs|uk|usa|us|ireland|europe|emea|apac|software|systems|solutions|services|the)$/.test(w);
+      return /^(group|global|international|technologies|technology|labs|uk|usa|us|ireland|europe|emea|apac|software|systems|solutions|services|the|financial|bank|banking|health|healthcare|pharmaceuticals|therapeutics|biosciences|digital|networks|automation)$/.test(w);
     });
+  }
+
+  // The looked-up address must be at this employer: LeadOcean can return a
+  // person's old work address (Toast people came back with symphonyai.com).
+  function post(key, path, body) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 20000);
+    return fetch(API + path, { method: "POST", headers: { "x-api-key": key, "content-type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal })
+      .then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (b) { return { status: res.status, body: b }; });
+      })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  // From every address LeadOcean holds for a person, the one at the hiring company.
+  // Its "work email" answer is often an address at a former employer, and its own
+  // "work" label is not reliable, so the domain decides. A catch-all address counts
+  // only when it carries the person's own name.
+  function pickAddress(emails, person, company) {
+    var names = plain(person.name).split(" ").filter(function (w) { return w.length >= 3; });
+    var ok = (emails || []).filter(function (e) {
+      var a = e && typeof e.email === "string" ? e.email.trim().toLowerCase() : "";
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a) || e.type === "personal") return false;
+      if (!emailAtCompany(a, person.domain, company)) return false;
+      if (e.status === "verified" || e.status === "catch_all_valid") return true;
+      var local = a.split("@")[0].replace(/[^a-z]/g, "");
+      return e.status === "catch_all" && names.some(function (n) { return local.indexOf(n) >= 0; });
+    });
+    ok.sort(function (x, y) {
+      var r = function (e) { return e.status === "verified" ? 0 : e.status === "catch_all_valid" ? 1 : 2; };
+      return r(x) - r(y) || (x.priority || 99) - (y.priority || 99);
+    });
+    return ok.length ? ok[0].email.trim() : "";
+  }
+
+  function base(d) {
+    var parts = String(d || "").toLowerCase().split(".").filter(Boolean);
+    if (parts.length < 2) return "";
+    var two = /^(co|com|ac|gov|org|net)$/.test(parts[parts.length - 2]) && parts.length > 2;
+    return parts.slice(two ? -3 : -2).join(".");
+  }
+  function emailAtCompany(address, domain, company) {
+    var host = String(address || "").toLowerCase().split("@")[1] || "";
+    if (!host) return false;
+    var b = base(domain);
+    if (b) return base(host) === b;
+    var label = base(host).split(".")[0].replace(/[^a-z0-9]/g, "");
+    return plain(company).split(" ").filter(function (w) { return w.length >= 4; }).some(function (w) { return label.indexOf(w) >= 0; }) ||
+      (plain(company).replace(/ /g, "").length >= 3 && label === plain(company).replace(/ /g, ""));
   }
 
   var SKIP = /^(senior|sr|junior|jr|lead|principal|staff|associate|assistant|intern|graduate|head|director|manager|vp|chief|of|and|the|for|in|at|to|a|an|i|ii|iii|iv|remote|hybrid|\d+)$/;
@@ -78,6 +127,7 @@
       name: p.profile_full_name || [p.profile_first_name, p.profile_last_name].filter(Boolean).join(" "),
       role: job.job_title || "",
       company: job.company_name || "",
+      domain: String(job.company_domain || "").toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""),
       location: [a.city, a.state, a.country_code].filter(Boolean).join(", "),
       email: "x@pending.invalid", // placeholder so ranking keeps the row; replaced by the looked-up address
     };
@@ -130,18 +180,18 @@
       }
     } catch (e) {}
 
-    var out = [], lookups = 0;
+    var out = [], lookups = 0, stale = 0;
     for (var j = 0; j < ranked.length && out.length < WANTED && lookups < MAX_EMAIL_LOOKUPS; j++) {
       lookups++;
       var er;
-      try { er = await call(s.key, "/v2/people/email/work", { contact_id: ranked[j].personId }); } catch (e) { er = null; }
-      var d = er && er.status === 200 && er.body && er.body.data;
-      var address = d && typeof d.email === "string" ? d.email.trim() : "";
-      if (!address || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) continue;
-      if (d.status && ["verified", "catch_all_valid"].indexOf(d.status) < 0) continue;
+      try { er = await post(s.key, "/v1/people/enrich", { person_id: String(ranked[j].personId), reveal_email: true }); } catch (e) { er = null; }
+      var cd = er && er.status === 200 && er.body && er.body.data && er.body.data.contact_data;
+      if (!cd) continue;
+      var address = pickAddress(cd.contact_emails, ranked[j], company);
+      if (!address) { if ((cd.contact_emails || []).length) stale++; continue; }
       out.push({ name: ranked[j].name, title: ranked[j].role, email: address, location: ranked[j].location });
     }
-    if (!out.length) return { ok: false, reason: "LeadOcean had no checked work email for the best matches at " + company + "." };
+    if (!out.length) return { ok: false, reason: stale ? "LeadOcean only had old addresses (at other employers) for the best matches at " + company + ", so nothing was sent." : "LeadOcean had no checked work email for the best matches at " + company + "." };
     return { ok: true, people: out };
   }
 
@@ -167,5 +217,5 @@
     return true;
   });
 
-  self.LazyLeadOcean = { find: find, test: test, sameCompany: sameCompany, titleWords: titleWords };
+  self.LazyLeadOcean = { find: find, pickAddress: pickAddress, test: test, sameCompany: sameCompany, titleWords: titleWords, emailAtCompany: emailAtCompany };
 })();

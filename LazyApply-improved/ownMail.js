@@ -149,6 +149,7 @@
     // The template, attachment choice and sender picked in LazyApply's
     // "Configure Referral Options"; the built-in template only when none is.
     var tpl = req.template && (req.template.subject || req.template.content) && req.template.id !== self.__lazyEmail.BUILTIN_ID ? req.template : null;
+    if (tpl && /^\[Deleted\] /.test(String(tpl.name || ""))) tpl = null; // deleted in Email Settings (dashTemplates.js)
     var tplName = tpl ? "template \"" + (tpl.name || "LazyApply") + "\"" : "built-in template";
     var where = { company: job.company || "", title: job.title || "" };
     var done = function (text, sent) {

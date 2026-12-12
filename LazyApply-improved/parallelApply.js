@@ -38,6 +38,11 @@
   const MIN_JOBS = 400; // shorter lists keep the normal single tab
   const WATCH_ALARM = "lazyapply-parallel-watch";
   const HARD_TIMEOUT_MS = 15 * 60 * 1000; // a job still open after this is moved on from
+  const QUIET_MS = 5 * 60 * 1000; // a tab where nothing at all happened for this long is moved on from
+  // Last sign of life of each worker tab: its page loading or changing, or its
+  // application script writing its progress.
+  const lastSeen = new Map();
+  const touch = (tabId) => lastSeen.set(Number(tabId), Date.now());
   const PENDING = new Set(["pending", undefined, null, ""]);
 
   const store = chrome.storage.local;
@@ -45,9 +50,14 @@
   let run = null; // the active run (mirrored in storage under RUN_KEY)
   let lock = Promise.resolve();
   // Runs fn after every earlier call has finished (one change at a time).
+  // A step that never ends (a browser call that hangs on a stuck tab) is let
+  // go after STEP_MAX_MS, so it cannot freeze every tab and the watchdog.
+  const STEP_MAX_MS = 90 * 1000;
   const serial = (fn) => {
     const p = lock.then(fn, fn);
-    lock = p.catch(() => {});
+    let t;
+    const capped = Promise.race([p, new Promise((res) => { t = setTimeout(() => { try { if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Parallel tabs: a step took over 90 s; the other tabs carry on"); } catch (e) {} res(); }, STEP_MAX_MS); })]);
+    lock = capped.catch(() => {}).finally(() => clearTimeout(t));
     return p;
   };
   const save = () => (run ? store.set({ [RUN_KEY]: run }) : store.remove(RUN_KEY));
@@ -61,6 +71,24 @@
     } catch (e) {}
     loaded = true;
   })();
+
+  // A readable site name for the waiting message ("Workable", "Greenhouse (stripe)").
+  function siteName(url) {
+    try {
+      const u = new URL(url);
+      const h = u.hostname.toLowerCase().replace(/^www\./, "");
+      const seg = u.pathname.split("/").filter(Boolean);
+      if (/workable\.com$/.test(h)) return "Workable";
+      if (/smartrecruiters\.com$/.test(h)) return "SmartRecruiters";
+      if (/greenhouse\.io$/.test(h)) return "Greenhouse (" + (seg[0] === "embed" ? u.searchParams.get("for") || "" : seg[0] || "") + ")";
+      if (/lever\.co$/.test(h)) return "Lever (" + (seg[0] || "") + ")";
+      if (/ashbyhq\.com$/.test(h)) return "Ashby (" + (seg[0] || "") + ")";
+      if (/myworkdayjobs\.com$/.test(h)) return "Workday (" + h.split(".")[0] + ")";
+      return h;
+    } catch (e) {
+      return "the same site";
+    }
+  }
 
   function siteKey(url) {
     try {
@@ -121,8 +149,12 @@
     await ready;
     if (!run || !tab) return null;
     if (run.workers[tab.id]) return tab.id;
+    // A tab you opened yourself is never part of a worker (Max, 8 Dec 2026).
+    const mine = (id) => !!(self.__lazyUserTabs && self.__lazyUserTabs.has(id));
+    if (mine(tab.id)) return null;
     let opener = tab.openerTabId;
     for (let i = 0; opener && i < 4; i++) {
+      if (mine(opener)) return null;
       if (run.workers[opener]) return opener;
       try {
         opener = (await chrome.tabs.get(opener)).openerTabId;
@@ -138,7 +170,7 @@
     const done = links.filter((l) => !PENDING.has(l.status)).length;
     const wk = Object.values(run.workers).find((x) => x.slot === slot) || {};
     const helping = !!(wk.lane && wk.idx != null && links[wk.idx] && laneOf(links[wk.idx]) !== wk.lane);
-    return { slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping };
+    return { slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping, why: wk.waiting && !run.master.isPaused ? wk.why || "" : "" };
   }
 
   function broadcast() {
@@ -205,6 +237,8 @@
         const tab = win && win.tabs && win.tabs[0];
         if (!tab) continue;
         run.windows.push(win.id);
+        // Chrome's Memory Saver must never unload a tab that is applying.
+        try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
         // Slot 1 takes the Workday jobs, the other slots the rest.
         run.workers[tab.id] = { slot, windowId: win.id, idx: null, site: "", claimedAt: 0, waiting: false, lane: lanes ? (slot === 1 ? "workday" : "other") : null };
         firstTabs.push(tab.id);
@@ -239,9 +273,16 @@
     const links = run.master.links;
     let pick = -1;
     let anyPending = false;
+    let heldSeen = false;
+    let busySeen = "";
     // Own lane first; with none of its own left, the tab helps the other lane.
     // "lazyLaneStrict": true keeps each tab on its own kind of jobs only.
     const strict = !!(((await store.get("lazyLaneStrict")) || {}).lazyLaneStrict);
+    // Workable paused (its own "please try again later"): its jobs stay in
+    // the list and are handed out once the pause ends.
+    const wkHold = ((await store.get("lazyWorkableHold")) || {}).lazyWorkableHold;
+    const wkHeld = !!(wkHold && Number(wkHold.until) > Date.now());
+    const isWk = (l) => /(^|\/\/|\.)(jobs|apply)\.workable\.com\//i.test(String((l && l.url) || ""));
     const passes = w.lane ? (strict ? [(l) => laneOf(l) === w.lane] : [(l) => laneOf(l) === w.lane, () => true]) : [() => true];
     for (const ok of passes) {
       for (let i = 0; i < links.length; i++) {
@@ -254,7 +295,8 @@
           continue;
         }
         anyPending = true;
-        if (busySites.has(siteKey(links[i].url))) continue;
+        if (wkHeld && isWk(links[i])) { heldSeen = true; continue; }
+        if (busySites.has(siteKey(links[i].url))) { if (!busySeen) busySeen = siteName(links[i].url); continue; }
         pick = i;
         break;
       }
@@ -262,9 +304,15 @@
     }
     if (pick < 0) {
       if (anyPending) {
-        // Only jobs on a site another tab is using: wait for it.
+        // Only jobs on a site another tab is using: wait for it, and say so
+        // on the tab, so a waiting tab never looks paused or stuck.
         w.waiting = true;
+        const at = wkHeld ? new Date(Number(wkHold.until)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        w.why = busySeen
+          ? "Waiting: another tab is applying on " + busySeen + " (one tab per site)" + (heldSeen ? "; Workable jobs resume at " + at : "")
+          : heldSeen ? "Waiting: Workable asked to try again later, its jobs resume at " + at : "Waiting for the next job";
         await save();
+        broadcast();
         return;
       }
       // Nothing left for this tab: close its window to free memory.
@@ -277,9 +325,11 @@
       return;
     }
     w.waiting = false;
+    w.why = "";
     w.idx = pick;
     w.site = siteKey(links[pick].url);
     w.claimedAt = Date.now();
+    touch(tabId);
     w.creditsAtClaim = run.master.emailApplyDetails && typeof run.master.emailApplyDetails.creditsRemaining === "number" ? run.master.emailApplyDetails.creditsRemaining : null;
     links[pick].status = "pending";
     const doneNow = links.filter((l, i) => !PENDING.has(l.status) && i !== pick).length;
@@ -333,6 +383,8 @@
     chrome.storage.onChanged.addListener((ch, area) => {
       if (area !== "local" || !run) return;
       for (const k of Object.keys(ch)) {
+        const any = /@w(\d+)$/.exec(k);
+        if (any && run.workers[any[1]]) touch(any[1]);
         const m = /^applicationState@w(\d+)$/.exec(k);
         const w = m && run.workers[m[1]];
         const l = w && w.idx != null && ch[k].newValue && ch[k].newValue.links && ch[k].newValue.links[w.idx];
@@ -355,7 +407,9 @@
     const sent = w.doneIdx === idx && (!forced || forced.status === "skipped") && link.status !== "failed";
     if (sent && link.status !== "completed") { link.status = "completed"; link.currentState = "completed"; if (self.LazyDebug) self.LazyDebug.log("job", "info", "Job " + (idx + 1) + ": the site confirmed it, so it stays applied (not skipped)"); }
     if (link.status === "completed" && g.lazyRecordApplied) g.lazyRecordApplied(link);
-    if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
+    // Held by a Workable pause and not sent: back in the list for later.
+    if (link.status === "held" && !sent) { link.status = "pending"; link.currentState = "pending"; }
+    else if (PENDING.has(link.status)) link.status = "skipped"; // never handed out twice
     for (const k of ["failedLinks", "skippedLinks", "timedOutLinks"]) {
       if (ws && Array.isArray(ws[k])) run.master[k].push(...ws[k].filter((e) => !(sent && e && e.url === link.url)));
     }
@@ -432,6 +486,19 @@
 
   async function setPaused(paused) {
     if (!run) return;
+    // Time spent paused does not count towards any tab's job timeout.
+    if (paused && !run.master.isPaused) run.master.pausedAt = Date.now();
+    if (!paused && run.master.pausedAt) {
+      const gap = Math.max(0, Date.now() - run.master.pausedAt);
+      delete run.master.pausedAt;
+      for (const id of workerIds()) {
+        const w = run.workers[id];
+        if (w && w.claimedAt) w.claimedAt += gap;
+        const key = wkey("jobTimeoutSet", id);
+        const jt = ((await store.get(key)) || {})[key];
+        if (jt && jt.time) await store.set({ [key]: { ...jt, time: jt.time + gap } });
+      }
+    }
     run.master.isPaused = paused;
     for (const id of workerIds()) {
       const key = wkey("applicationState", id);
@@ -443,6 +510,7 @@
       chrome.tabs.sendMessage(id, { type: "AUTOMATION_STATE_CHANGED", isPaused: paused }).catch(() => {});
     }
     await save();
+    if (!paused) for (const id of workerIds()) touch(id); // time spent paused is not "nothing happened"
     if (!paused) for (const id of workerIds()) if (run && run.workers[id] && run.workers[id].waiting) await claimNext(id);
     broadcast();
   }
@@ -509,6 +577,7 @@
   async function onTabUpdated(tabId, changeInfo, tab) {
     await ready;
     if (!isWorker(tabId)) return false;
+    touch(tabId);
     if (!tab || !tab.url || run.workers[tabId].idx == null) return true;
     if (!(changeInfo.url || changeInfo.status === "complete")) return true;
     if (changeInfo.status === "complete" && /^https?:/i.test(tab.url)) {
@@ -600,9 +669,21 @@
         if (run.master.isPaused) continue;
         const key = wkey("jobTimeoutSet", id);
         const jt = ((await store.get(key)) || {})[key];
-        const late = (jt && jt.time && Date.now() - jt.time > jt.timeoutMs) || Date.now() - w.claimedAt > HARD_TIMEOUT_MS;
+        // The background just restarted (nothing remembered yet): start counting now.
+        if (!lastSeen.has(id)) touch(id);
+        const seen = Math.max(lastSeen.get(id) || 0, w.claimedAt || 0);
+        const quiet = Date.now() - seen > QUIET_MS;
+        const late = (jt && jt.time && Date.now() - jt.time > jt.timeoutMs) || Date.now() - w.claimedAt > HARD_TIMEOUT_MS || quiet;
         if (!late) continue;
         const link = run.master.links[w.idx];
+        if (quiet) {
+          try { if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Tab " + w.slot + ": nothing happened on the page for 5 minutes, moving on"); } catch (e) {}
+          chrome.tabs
+            .sendMessage(id, { type: "AUTOMATION_CONTROL_MESSAGE", message: { automationControlMessageMain: "This page stopped responding", automationControlMessage: "Moving to the next job...", automationControlProgressBar: false } })
+            .catch(() => {});
+          await finishJob(id, { status: "skipped", list: "skippedLinks", entry: { url: link.url, timestamp: new Date().toISOString(), reason: "Stuck: nothing happened on the page for 5 minutes" } });
+          continue;
+        }
         chrome.tabs
           .sendMessage(id, {
             type: "AUTOMATION_CONTROL_MESSAGE",
@@ -688,6 +769,8 @@
     workerTabs: () => workerIds(),
     keysFor,
     siteKey,
-    _internal: { get run() { return run; }, claimNext, finishJob, watch, onTabRemoved, serial },
+    // Job Genie tailoring in this tab: the tab is working, and its job's hard limit moves on with the wait.
+    holdTab(tabId) { touch(tabId); try { const w = run && run.workers[tabId]; if (w && w.claimedAt) { const now = Date.now(); if (now - w.claimedAt > HARD_TIMEOUT_MS - 120000) w.claimedAt = now - HARD_TIMEOUT_MS + 120000; } } catch (e) {} },
+    _internal: { get run() { return run; }, setPaused, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
   };
 })();

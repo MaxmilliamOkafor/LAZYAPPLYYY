@@ -29,7 +29,7 @@
   const verdicts = new Map(); // url -> verdict
   const pending = new Map(); // url -> Promise
 
-  const GH_BOARDS = new Set(["boards.greenhouse.io", "job-boards.greenhouse.io"]);
+  const GH_BOARDS = new Set(["boards.greenhouse.io", "job-boards.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"]);
   const WD_PATH = /^\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/]+)\/job\/(.+)$/;
   const WD_APPLY = /\/(?:apply|applyManually|autofillWithResume|useMyLastApplication)\/?$/;
 

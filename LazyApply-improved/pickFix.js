@@ -52,7 +52,7 @@
     return (texts || []).length === 1 && YES.test(norm(want)) ? 0 : -1;
   }
   const pickEl = (els, want) => { const l = Array.from(els || []); const i = pick(l.map((e) => e.textContent), want); return i >= 0 ? l[i] : null; };
-  /** The option for a place: its first part is the city itself. */
+  /** The option for a place: its first part is the city itself ("Lucan", not "Lucan Heights"). */
   function pickCity(els, city, country) {
     const c = norm(city), k = norm(country);
     if (!c) return null;
@@ -83,17 +83,38 @@
     const r = e.getBoundingClientRect();
     return r.width >= 20 && r.height >= 20 && r.bottom + scrollY > 0 && r.right + scrollX > 0;
   };
+  // Cloudflare and some sites keep the captcha frame in a (closed) shadow
+  // root, where document.querySelectorAll never looks: search those too.
+  const rootOf = (el) => {
+    try { if (typeof chrome !== "undefined" && chrome.dom && chrome.dom.openOrClosedShadowRoot) return chrome.dom.openOrClosedShadowRoot(el); } catch (e) {}
+    return el.shadowRoot || null;
+  };
+  function deep(sel, root, out, depth) {
+    out = out || [];
+    root = root || document;
+    depth = depth || 0;
+    out.push.apply(out, root.querySelectorAll(sel));
+    if (depth > 4) return out;
+    const all = root.querySelectorAll("*");
+    for (let i = 0; i < all.length; i++) {
+      const r = rootOf(all[i]);
+      if (r) deep(sel, r, out, depth + 1);
+    }
+    return out;
+  }
   function captcha() {
-    const q = (s) => Array.from(document.querySelectorAll(s));
+    const q = (s) => deep(s);
     const done = q('input[name="cf-turnstile-response"], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]').some((e) => (e.value || "").length > 20);
     if (done) return "solved";
-    const box = q('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, iframe[src*="recaptcha"], iframe[src*="hcaptcha"]').filter((e) => !/size=invisible/.test(e.src || "") && shown(e));
+    const box = q('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, iframe[src*="recaptcha"], iframe[src*="hcaptcha"]').filter((e) => !/size=invisible/.test(e.src || "") && (e.getRootNode() !== document ? shown(e.getRootNode().host || e) : shown(e)));
     if (box.length) return "pending";
     // An invisible Turnstile puts its own token here by itself, within a moment.
     return q('input[name="cf-turnstile-response"]').length ? "token" : "none";
   }
   /** Resolves true at once unless a captcha is on screen; then when you solved it. */
   async function waitCaptcha(say, ms) {
+    // Job Genie still tailoring this job's CV and cover letter: Submit waits for it.
+    try { const T = (typeof globalThis !== "undefined" ? globalThis : window).__lazyTailor; if (T && (T.pending() || window !== window.top)) await T.wait(say); } catch (e) {}
     const t0 = Date.now();
     let told = false;
     for (;;) {
@@ -105,5 +126,22 @@
       await new Promise((r) => setTimeout(r, 250));
     }
   }
-  g.__lazyPick = { pick, pickBox, pickEl, pickCity, own: () => own > 0, captcha, waitCaptcha, norm };
+  // After Submit some sites keep the button on "Submitting..." for a while.
+  // Judging the page before it is done reads as "no confirmation": wait for
+  // the button to change (at most ms, 20 s by default).
+  const BUSY = /^(submitting|sending|processing|please wait|uploading)/i;
+  function busy() {
+    return Array.from(document.querySelectorAll("button, input[type='submit']")).some((e) => (e.offsetWidth || e.offsetHeight || e.getClientRects().length) && BUSY.test(String(e.innerText || e.value || "").trim()));
+  }
+  async function waitSubmitting(say, ms) {
+    if (!busy()) return true;
+    const t0 = Date.now();
+    try { say && say({ automationControlMessageMain: "Waiting for the application to finish submitting...", automationControlMessage: "", automationControlProgressBar: false }); } catch (e) {}
+    while (Date.now() - t0 < (ms || 20000)) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (!busy()) { await new Promise((r) => setTimeout(r, 1500)); return true; }
+    }
+    return false;
+  }
+  g.__lazyPick = { pick, pickBox, pickEl, pickCity, own: () => own > 0, captcha, waitCaptcha, busy, waitSubmitting, norm };
 })();

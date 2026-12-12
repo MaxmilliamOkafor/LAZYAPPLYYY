@@ -104,6 +104,23 @@
     return null;
   }
 
+  // The dashboard's chart calls every job not applied "Failed" (8 Dec run:
+  // "Failed (108)" with 3 real failures, 3 time-outs and 102 skipped).
+  function relabel(card, rep) {
+    const notApplied = (rep.total || 0) - ((rep.counts && rep.counts.applied) || 0);
+    const failed = (rep.counts && rep.counts.failed) || 0;
+    // React writes "Failed ({n})" as three text nodes ("Failed (", "1", ")"):
+    // match on the element's whole text, change only the node holding the
+    // word so React keeps its own nodes.
+    for (const el of card.querySelectorAll("p, span, div, li, label")) {
+      if (el.childElementCount) continue;
+      const m = /^\s*Failed\s*\((\d+)\)\s*$/.exec(el.textContent || "");
+      if (!m || Number(m[1]) !== notApplied || Number(m[1]) === failed) continue;
+      const n = [...el.childNodes].find((x) => x.nodeType === 3 && /Failed/.test(x.nodeValue));
+      if (n) n.nodeValue = n.nodeValue.replace(/Failed/, "Not applied");
+    }
+  }
+
   function tick() {
     const card = resultsCard();
     if (!card) {
@@ -120,6 +137,7 @@
       }
       if (host.previousElementSibling !== card) card.insertAdjacentElement("afterend", host);
       if (shown !== rep.at) { shown = rep.at; render(rep); }
+      relabel(card, rep);
     });
   }
   setInterval(tick, 1500);

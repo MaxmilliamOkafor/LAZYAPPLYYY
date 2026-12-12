@@ -46,6 +46,12 @@ try {
 } catch (error) {
   console.error("LeadOcean finder failed to load", error);
 }
+// "Send to AI Apply": the user's own AI Apply Auto Apply (see aiapplyBridge.js).
+try {
+  importScripts("aiapplyBridge.js");
+} catch (error) {
+  console.error("AI Apply bridge failed to load", error);
+}
 // What happened to every job of a run (see runReport.js).
 try {
   importScripts("runReport.js");
@@ -65,10 +71,28 @@ try {
 } catch (error) {
   console.error("Workday email check failed to load", error);
 }
+// Waits of hidden application tabs, timed here so they do not freeze (see awakeTimers.js).
+try {
+  importScripts("awakeTimersBg.js");
+} catch (error) {
+  console.error("Awake timers failed to load", error);
+}
+// Workable board links -> the company's own Workable form (see workableResolve.js).
+try {
+  importScripts("workableResolve.js");
+} catch (error) {
+  console.error("Workable resolver failed to load", error);
+}
 try {
   importScripts("parallelApply.js");
 } catch (error) {
   console.error("Parallel applying failed to load", error);
+}
+// One-time: saves on your account the applied jobs of the 7-8 Dec run it missed.
+try {
+  importScripts("recordBackfill.js");
+} catch (error) {
+  console.error("Backfill failed to load", error);
 }
 
 const indeedString = "||indeed.com/cdn-cgi";
@@ -833,6 +857,10 @@ function executeScriptsNow(
   ) {
     injectDetailsArray = [{ file: "foreignGuard.js" }].concat(injectDetailsArray);
   }
+  // awakeTimers.js: keeps the scripts moving when the tab is not in view.
+  if (Array.isArray(injectDetailsArray) && injectDetailsArray.length && !injectDetailsArray.some((d) => d && d.file === "awakeTimers.js")) {
+    injectDetailsArray = [{ file: "awakeTimers.js" }].concat(injectDetailsArray);
+  }
   // Debugger page recorder first, so it sees everything the scripts do.
   if (Array.isArray(injectDetailsArray) && injectDetailsArray.length && !injectDetailsArray.some((d) => d && d.file === "debugHook.js")) {
     injectDetailsArray = [{ file: "debugCore.js" }, { file: "debugHook.js" }].concat(injectDetailsArray);
@@ -987,6 +1015,10 @@ const allUrls = [
   "https://ats.rippling.com/*/jobs/*",
   "https://jobs.lever.co/*/*/*",
   "https://jobs.lever.co/*/*",
+  "https://jobs.eu.lever.co/*/*/*",
+  "https://jobs.eu.lever.co/*/*",
+  "https://job-boards.eu.greenhouse.io/*/jobs/*",
+  "https://job-boards.eu.greenhouse.io/*",
   "https://jobs.ashbyhq.com/*/*/*",
   "https://jobs.ashbyhq.com/*/*",
   "https://jobs.vivahr.com/*/*/*",
@@ -1163,6 +1195,24 @@ async function checkJobTimeout() {
     if (!timeoutInfo?.jobTimeoutSet) return;
 
     const { time, jobIndex, timeoutMs } = timeoutInfo.jobTimeoutSet;
+    // Time spent paused does not count: the job's clock stops at Pause and
+    // goes on from there at Resume (a paused job used to be closed as "took
+    // too long" while you were checking its answers).
+    {
+      const jt = timeoutInfo.jobTimeoutSet;
+      const st0 = (await chrome.storage.local.get("applicationState")).applicationState;
+      const paused = !!(st0 && st0.isAutomationActive && st0.isPaused);
+      if (paused) {
+        if (!jt.pausedAt) await chrome.storage.local.set({ jobTimeoutSet: { ...jt, pausedAt: Date.now() } });
+        return;
+      }
+      if (jt.pausedAt) {
+        const moved = { ...jt, time: (jt.time || Date.now()) + Math.max(0, Date.now() - jt.pausedAt) };
+        delete moved.pausedAt;
+        await chrome.storage.local.set({ jobTimeoutSet: moved });
+        return;
+      }
+    }
     if (!(Date.now() - time > timeoutMs)) return;
 
     console.log(
@@ -1199,16 +1249,49 @@ async function lazyMarkRecorded(url) {
   LAZY_RECORDED.add(url);
   try { await chrome.storage.session.set({ lazyRecorded: Array.from(LAZY_RECORDED).slice(-3000) }); } catch (e) {}
 }
-function lazyRecordApplied(link, emailApply) {
-  if (!link || !link.url || link.analyticCall) return;
-  const snap = { url: link.url, jobBoard: link.jobBoard, jobId: link.jobId, title: link.title, companyName: link.companyName };
+async function lazyUnmarkRecorded(url) {
+  LAZY_RECORDED.delete(url);
+  try { await chrome.storage.session.set({ lazyRecorded: Array.from(LAZY_RECORDED).slice(-3000) }); } catch (e) {}
+}
+// A job's own id, taken from its link. Your LazyApply account keeps one
+// record per job id, so an id that is not really one (Workday sometimes gives
+// the contract type, "Regular Employee") merged different jobs into one.
+function lazyJobIdOf(url, given) {
+  const id = String(given || "").trim();
+  if (id && id !== "no_jobid" && /\d/.test(id) && !/\s/.test(id)) return id;
+  const s = String(url || "");
+  let m = /greenhouse\.io\/.*?[?&]for=([^&#]+).*?[?&]token=(\d+)/i.exec(s) || /greenhouse\.io\/([^/?#]+)\/jobs\/(\d+)/i.exec(s);
+  if (m) return m[2];
+  m = /(?:lever\.co|ashbyhq\.com)\/[^/?#]+\/([0-9a-f-]{36})/i.exec(s);
+  if (m) return m[1].toLowerCase();
+  m = /jobs\.workable\.com\/view\/([A-Za-z0-9]+)/.exec(s);
+  if (m) return m[1];
+  m = /\/\/([^./]+)\.wd\d+\.myworkday(?:jobs|site)\.com\/.*?\/job\/.*?_([A-Za-z0-9-]+?)(?:[/?#]|$)/i.exec(s);
+  if (m) return "wd:" + m[1].toLowerCase() + ":" + m[2].toLowerCase();
+  return id || s.split(/[?#]/)[0].replace(/\/$/, "").split("/").pop() || "no_jobid";
+}
+self.lazyJobIdOf = lazyJobIdOf;
+
+// Every applied job is saved on your LazyApply account once, by its link.
+// The page's own save can miss (it marked the wrong job of a parallel tab as
+// saved), so this runs after every applied job and only skips links already
+// saved; your account itself refuses a second copy of the same job.
+function lazyRecordApplied(link, emailApply, opts) {
+  if (!link || !link.url) return;
+  const snap = { url: link.url, jobBoard: link.jobBoard, jobId: lazyJobIdOf(link.url, link.jobId), title: link.title, companyName: link.companyName };
+  const wait = opts && opts.now ? 0 : 20000;
+  const done = (ok) => { try { opts && opts.onDone && opts.onDone(ok); } catch (e) {} };
   setTimeout(async () => {
     try {
-      const done = await lazyRecorded();
-      if (done.has(snap.url)) return;
-      const st = await chrome.storage.local.get(["token", "applicationSessionId", "v2Id", "user", "resumeMeta", "routeHeaders"]);
-      const v2Id = st.v2Id || (st.user && st.user.v2Id);
-      if (!st.token || !v2Id || !st.applicationSessionId) return;
+      const seen = await lazyRecorded();
+      if (seen.has(snap.url)) return done(true);
+      const st = await chrome.storage.local.get(["token", "applicationSessionId", "v2Id", "user", "resumeMeta", "routeHeaders", "lazyV2Id"]);
+      const v2Id = st.v2Id || (st.user && st.user.v2Id) || st.lazyV2Id;
+      const sessionId = (opts && opts.sessionId) || st.applicationSessionId;
+      if (!st.token || !v2Id || !sessionId) {
+        if (self.LazyDebug) self.LazyDebug.log("job", "warn", "Could not record on your dashboard (" + (!st.token ? "not signed in" : !v2Id ? "account id unknown" : "no run open") + "): " + (snap.companyName || "") + " " + (snap.title || "").slice(0, 60));
+        return done(false);
+      }
       const meta = st.resumeMeta || {};
       const apiUrl = "https://backend.lazyapply.com/lazyapplyV2/job-applications/" + v2Id;
       const headers = { "Content-Type": "application/json", Authorization: "Bearer " + st.token };
@@ -1220,7 +1303,7 @@ function lazyRecordApplied(link, emailApply) {
         method: "POST",
         headers,
         body: JSON.stringify({
-          sessionId: st.applicationSessionId,
+          sessionId,
           resumeName: meta.resumeName || meta.name || "",
           resumeId: meta.resumeId || "",
           atsName: snap.jobBoard || "",
@@ -1234,8 +1317,11 @@ function lazyRecordApplied(link, emailApply) {
         }),
       });
       if (self.LazyDebug) self.LazyDebug.log("job", r.ok ? "info" : "warn", (r.ok ? "Recorded on your dashboard: " : "Could not record on your dashboard (" + r.status + "): ") + (snap.companyName || "") + " " + (snap.title || "").slice(0, 60));
-    } catch (e) {}
-  }, 20000);
+      if (!r.ok) await lazyUnmarkRecorded(snap.url);
+      done(r.ok);
+    } catch (e) { await lazyUnmarkRecorded(snap.url); done(false); }
+  }, wait);
+  return true;
 }
 self.lazyRecordApplied = lazyRecordApplied;
 
@@ -1356,11 +1442,32 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   });
   return true;
 });
+// Job Genie is still tailoring this tab's job: Submit waits for it, and the
+// job's time limits are held meanwhile (tailorSync.js asks every 10 s).
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_TAILOR_HOLD") return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null) return;
+  (async () => {
+    const room = 120000; // at least two minutes left on the clock after each hold
+    const keys = ["jobTimeoutSet", "jobTimeoutSet@w" + tabId];
+    const all = await chrome.storage.local.get(keys);
+    const out = {};
+    for (const k of keys) {
+      const jt = all[k];
+      if (jt && jt.time && jt.timeoutMs) out[k] = { ...jt, time: Math.max(jt.time, Date.now() - jt.timeoutMs + room) };
+    }
+    if (Object.keys(out).length) await chrome.storage.local.set(out);
+    try { if (self.LazyParallel && self.LazyParallel.holdTab) self.LazyParallel.holdTab(tabId); } catch (e) {}
+    sendResponse({ ok: true });
+  })().catch(() => { try { sendResponse({ ok: false }); } catch (e) {} });
+  return true;
+});
 // Job Genie (the user's own extension, and no other) fills with the same
 // answers when LazyApply is installed: these settings, inside this browser
 // only. No sign-in, token, date of birth or resume file is handed over.
 const JOB_GENIE_ID = "dadahlhennmkflfekdlbmnomnkphkmhg";
-const SHARED_CONFIRMED = { sponsorship: "", };
+const SHARED_CONFIRMED = { sponsorship: "no", };
 function sharedAnswers(std, profile) {
   std = std || {};
   const rd = (profile && profile.resume_data) || {};
@@ -1400,6 +1507,22 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
       }
       const lk = (st && st.links && st.links[st.currentIndex]) || {};
       sendResponse({ ok: !!(mine && st && st.isAutomationActive && !st.isPaused && lk.status !== "submit_clicked" && lk.currentState !== "submit_clicked") });
+    } catch (e) { sendResponse({ ok: false }); }
+  })();
+  return true;
+});
+// A job page that needs a person (Workable's "Verify you are human" box) asks
+// to be shown: only that tab is brought forward, nothing else changes.
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_SHOW_TAB") return;
+  const tab = sender && sender.tab;
+  if (!tab || tab.id == null) return sendResponse({ ok: false });
+  (async () => {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true });
+      if (self.LazyDebug) self.LazyDebug.log("job", "info", "Brought tab " + tab.id + " forward: it needs you to tick \"Verify you are human\"");
+      sendResponse({ ok: true });
     } catch (e) { sendResponse({ ok: false }); }
   })();
   return true;
@@ -1598,6 +1721,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
           return sendResponse({ ok: true });
         }
         const pause = request.what === "PAUSE";
+        self.__lazyPauseAsk = { what: request.what, at: Date.now() };
         if (run.many) await self.LazyParallel.pauseAll(pause);
         else if (main && main.isAutomationActive) {
           main.isPaused = pause;
@@ -1639,6 +1763,7 @@ async function notePanel(tabId, msg) {
   } catch (e) {}
 }
 
+const WD_RESET_PAGE = /^https:\/\/[^/]+\.myworkday(jobs|site)\.com\/([a-z]{2}-[A-Z]{2}\/)?[^/?#]+\/passwordreset\/[^/?#]+/i;
 function isUrlInAllowedPatterns(url) {
   // iCIMS: with no saved sign-in, the account is opened under the user's own e-mail
   // (atsControls icimsFallback); only with no e-mail known at all is it skipped.
@@ -1648,6 +1773,11 @@ function isUrlInAllowedPatterns(url) {
   if (!userAtsCredsSet && !workdayEmailSet && /^https:\/\/[^/]*\.myworkdayjobs\.com\//i.test(String(url || ""))) {
     return false;
   }
+  // Workday's password reset page (opened from the reset email on the job's
+  // own tab) has no language in its address: /<site>/passwordreset/<token>.
+  // It is part of the job: on 9 Dec 34 of 55 resets were dropped as a stray
+  // page a second after it opened, before the new password was typed.
+  if (WD_RESET_PAGE.test(String(url || ""))) return true;
   // Add your actual patterns from manifest
   const patterns = [
     "https://ats.rippling.com/*/*/jobs/*/*",
@@ -1730,6 +1860,9 @@ function isUrlInAllowedPatterns(url) {
     "https://*.jobs.personio.com/*",
     "https://*.softgarden.io/*",
     "https://*.recruitee.com/*",
+    "https://careers.hostaway.com/*",
+    "https://jobs.synera.ai/*",
+    "https://careers.aqemia.com/*",
     "https://*.breezy.hr/*",
     "https://*.bamboohr.com/*",
     "https://*.careers.hibob.com/*",
@@ -1816,6 +1949,19 @@ async function openAutomationTab(url) {
   }
 }
 
+// A pop-up the application itself opens: the job's own site, a job system,
+// a sign-in or a captcha page, or a blank page still loading.
+const JOB_POPUP_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|myworkday\.com|smartrecruiters\.com|icims\.com|indeed\.com|linkedin\.com|glassdoor\.[a-z.]+|accounts\.google\.com|google\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|okta\.com|auth0\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com|recruitee\.com|teamtailor\.com|bamboohr\.com|breezy\.hr|jobvite\.com|rippling\.com|personio\.(de|com)|oraclecloud\.(com|eu)|lazyapply\.com|dropbox\.com|drive\.google\.com)$/i;
+function isJobPopupUrl(url, jobHost) {
+  if (!url || /^(about:blank|chrome-extension:)/i.test(url)) return true;
+  let h = "";
+  try { h = new URL(url).hostname; } catch (e) { return true; }
+  if (!h) return true;
+  const root = (x) => String(x || "").split(".").slice(-2).join(".");
+  if (jobHost && root(h) === root(jobHost)) return true;
+  return JOB_POPUP_HOST.test(h);
+}
+
 // Closes tabs that the job in the automation tab opened (an "Apply" button
 // that opens a new tab, a sign-in pop-up, ...) once that job is finished, so
 // tabs do not pile up from one application to the next.
@@ -1823,8 +1969,21 @@ async function closeAutomationChildTabs(automationTabId) {
   try {
     await smartApplyTabsReady;
     const children = indeedSmartApplyTabs
-      .filter((tab) => tab.openerTabId === automationTabId && tab.id !== automationTabId)
+      .filter((tab) => tab.openerTabId === automationTabId && tab.id !== automationTabId && !(self.__lazyUserTabs && self.__lazyUserTabs.has(tab.id)))
       .map((tab) => tab.id);
+    // A tab you opened from a link in the job tab (Ctrl+click, middle click)
+    // also counts as "opened by" it. The tab you are looking at is kept unless
+    // it is on the job's own site, a job system or a sign-in page.
+    let looking = null;
+    try { const [act] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); looking = act || null; } catch (e) {}
+    let jobHost = "";
+    try { const t = await chrome.tabs.get(automationTabId); jobHost = new URL(t.url || t.pendingUrl || "").hostname; } catch (e) {}
+    for (const id of children.slice()) {
+      if (!looking || looking.id !== id || isJobPopupUrl(looking.url || looking.pendingUrl || "", jobHost)) continue;
+      children.splice(children.indexOf(id), 1);
+      try { self.__lazyUserTabs.add(id); saveUserTabs(); } catch (e) {}
+      try { if (self.__lazyDbg) self.__lazyDbg.log("run", "info", "Kept the tab you are reading (" + String(looking.url || "").slice(0, 80) + "): it was opened from the job tab but is not part of the application"); } catch (e) {}
+    }
     for (const id of children) {
       try {
         await chrome.tabs.remove(id);
@@ -2934,10 +3093,10 @@ async function handleAutomationScanningInterrupted() {
 
 const JOB_BOARDS = {
   lever: {
-    urlPattern: "jobs.lever.co",
+    urlPatterns: ["jobs.lever.co", "jobs.eu.lever.co"],
   },
   greenhouse: {
-    urlPattern: "boards.greenhouse.io",
+    urlPatterns: ["boards.greenhouse.io", "boards.eu.greenhouse.io"],
   },
   icims: {
     urlPattern: "icims.com",
@@ -3033,7 +3192,26 @@ const smartApplyTabsReady = (async () => {
   }
 })();
 
+// A tab YOU open (Ctrl+T, the + button) while an automation tab is in front
+// is also "opened by" that tab in Chrome, so it was closed with the job's
+// pop-ups when the job finished (Max, 8 Dec 2026). A new tab page is never
+// a job's pop-up: only tabs a job opens on a web address are tracked.
+const USER_NEW_TAB = /^(?:chrome|edge|brave):\/\/(?:newtab|new-tab-page)|^chrome-search:\/\/|^chrome:\/\/(?:history|bookmarks|settings|extensions|downloads)/i;
+// Tabs you opened yourself, kept for the browser session so a restart of the
+// background keeps them yours (parallelApply.js reads the same list).
+self.__lazyUserTabs = self.__lazyUserTabs || new Set();
+const userTabsReady = chrome.storage.session.get("lazyUserTabs").then((r) => {
+  ((r && r.lazyUserTabs) || []).forEach((id) => self.__lazyUserTabs.add(id));
+}).catch(() => {});
+const saveUserTabs = () => chrome.storage.session.set({ lazyUserTabs: [...self.__lazyUserTabs] }).catch(() => {});
+chrome.tabs.onRemoved.addListener((id) => { if (self.__lazyUserTabs.delete(id)) saveUserTabs(); });
 chrome.tabs.onCreated.addListener(async (newTab) => {
+  await userTabsReady;
+  // Opened by you (a new tab page), or from a tab you opened: yours.
+  if (USER_NEW_TAB.test(String(newTab.pendingUrl || newTab.url || "")) || (newTab.openerTabId && self.__lazyUserTabs.has(newTab.openerTabId))) {
+    if (newTab.id) { self.__lazyUserTabs.add(newTab.id); saveUserTabs(); }
+    return;
+  }
   if (newTab.openerTabId && newTab.id) {
     await smartApplyTabsReady;
     indeedSmartApplyTabs.push({
@@ -4414,6 +4592,7 @@ const legacyOnMessage = (request, sender, sendResponse) => {
 
   if (request.type === "AUTOMATION_CONTROL") {
     if (request.action === "PAUSE" || request.action === "RESUME") {
+      self.__lazyPauseAsk = { what: request.action, at: Date.now() };
       const isPaused = request.action === "PAUSE";
       console.log(`Automation ${isPaused ? "paused" : "resumed"}`);
 
@@ -4526,19 +4705,30 @@ const legacyOnMessage = (request, sender, sendResponse) => {
           : { state: "applicationState", pending: "pendingAnalytics" };
         const raw = await chrome.storage.local.get([K.state, "routeHeaders"]);
         const state = { applicationState: raw[K.state], routeHeaders: raw.routeHeaders };
+        // The job this save is for, found by its link: in a parallel run the
+        // tab may already be on its next job, and marking "the current job"
+        // as saved made that next job skip its own save.
+        const jobLink = request.analyticsData && request.analyticsData.jobLink;
+        const indexOf = (st) => {
+          const links = (st && st.links) || [];
+          if (jobLink) {
+            const i = links.findIndex((l) => l && l.url === jobLink);
+            if (i >= 0) return i;
+            return -1;
+          }
+          return st ? st.currentIndex : -1;
+        };
+        if (request.v2Id) chrome.storage.local.set({ lazyV2Id: request.v2Id }).catch(() => {});
+        if (request.analyticsData) request.analyticsData.jobId = lazyJobIdOf(jobLink, request.analyticsData.jobId);
         if (state?.applicationState?.links) {
-          const currentIndex = state.applicationState.currentIndex;
-          if (
-            state.applicationState.links[currentIndex] &&
-            state.applicationState.links[currentIndex].analyticCall
-          ) {
+          const at = indexOf(state.applicationState);
+          if (at >= 0 && state.applicationState.links[at] && state.applicationState.links[at].analyticCall && (await lazyRecorded()).has(jobLink)) {
             console.log("Analytics already completed, skipping duplicate call");
             sendResponse({ success: true, skipped: true });
             return;
           }
         }
 
-        const jobLink = request.analyticsData && request.analyticsData.jobLink;
         if (jobLink && (await lazyRecorded()).has(jobLink)) {
           sendResponse({ success: true, skipped: true });
           return;
@@ -4563,8 +4753,9 @@ const legacyOnMessage = (request, sender, sendResponse) => {
           const updatedRaw = await chrome.storage.local.get(K.state);
           const updatedState = { applicationState: updatedRaw[K.state] };
           if (updatedState?.applicationState?.links) {
-            const currentIndex = updatedState.applicationState.currentIndex;
+            const currentIndex = indexOf(updatedState.applicationState);
             if (
+              currentIndex >= 0 &&
               updatedState.applicationState.links[currentIndex] &&
               !updatedState.applicationState.links[currentIndex].analyticCall
             ) {
@@ -9157,3 +9348,32 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) =>
     ? globalThis.LazyParallel.route(request, sender, sendResponse, legacyOnMessage)
     : legacyOnMessage(request, sender, sendResponse)
 );
+
+// LAZY_PAUSE_GUARD: a run pauses only when you click Pause. Many parts of a run
+// save the whole applicationState from a copy read a moment earlier, so a copy
+// read while the run was paused could switch Pause back on after you resumed,
+// and the run then stopped on a later job for no visible reason. Any switch to
+// paused that no Pause click asked for (within 10 s) is undone.
+(() => {
+  const ASKED_MS = 10000;
+  const asked = (since) => { const a = self.__lazyPauseAsk; return !!(a && a.what === "PAUSE" && a.at >= since - ASKED_MS); };
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== "local" || !ch.applicationState) return;
+    const nv = ch.applicationState.newValue, ov = ch.applicationState.oldValue;
+    if (!nv || nv.isPaused !== true || !nv.isAutomationActive || (ov && ov.isPaused === true)) return;
+    const flip = Date.now();
+    // The pause button saves first and sends its message just after: wait for it.
+    setTimeout(async () => {
+      try {
+        if (asked(flip)) return;
+        const cur = ((await chrome.storage.local.get("applicationState")) || {}).applicationState;
+        if (!cur || cur.isPaused !== true || asked(flip)) return;
+        cur.isPaused = false;
+        await chrome.storage.local.set({ applicationState: cur });
+        try { if (self.LazyDebug) self.LazyDebug.log("run", "warn", "The run was switched to paused without a Pause click (an old saved copy); resumed it"); } catch (e) {}
+        const t = ((await chrome.storage.local.get("automationTabId")) || {}).automationTabId;
+        if (t) chrome.tabs.sendMessage(t, { type: "AUTOMATION_STATE_CHANGED", isPaused: false }).catch(() => {});
+      } catch (e) {}
+    }, 2000);
+  });
+})();

@@ -54,19 +54,63 @@
     return "";
   }
 
-  g.__lazyRestrict = { restriction, RULES };
+  // Companies never to apply to. Max's list, plus the dashboard's "companies to
+  // exclude" saved at the last search (storage lazySkipFromSearch) and any the
+  // user adds (lazySkipCompanies). The 7 Dec run applied to MongoDB 3 times
+  // because the search compared names letter for letter.
+  const SKIP_DEFAULT = ["MongoDB", "CarTrawler", "Twilio", "CVS Health", "McKesson", "Olo", "Alpaca", "Planet Labs", "Spotify"];
+  const words = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ")
+    .replace(/\b(inc|incorporated|ltd|limited|llc|llp|plc|gmbh|ag|sa|sas|srl|bv|nv|corp|corporation|co|company|holdings?|group|careers|jobs|hq|the)\b/g, " ").replace(/\s+/g, " ").trim();
+  const key = (s) => words(s).replace(/ /g, "");
+  /** The skipped company this page belongs to, or "". Board name in the link, the site name, or the title's company part. */
+  function skippedCompany(list, url, title, siteName) {
+    const keys = new Map();
+    for (const c of list || []) { const k = key(c); if (k.length >= 3) keys.set(k, String(c).trim()); }
+    if (!keys.size) return "";
+    const cands = [];
+    try {
+      const u = new URL(url);
+      const host = u.hostname.replace(/^(www|jobs|careers|boards|job-boards|apply)\./, "");
+      if (/(greenhouse|lever|ashbyhq|workable|smartrecruiters|recruitee|teamtailor|bamboohr|comeet|rippling|breezy|jobvite|icims)\./.test(u.hostname)) cands.push(u.pathname.split("/").filter(Boolean)[0] || "");
+      if (/myworkdayjobs|workday/.test(u.hostname)) cands.push(u.hostname.split(".")[0]);
+      else if (!/(greenhouse|lever|ashbyhq|workable|smartrecruiters|recruitee|teamtailor|bamboohr|comeet|rippling|breezy|jobvite|icims)\./.test(u.hostname)) cands.push(host.split(".")[0]);
+    } catch (e) {}
+    if (siteName) cands.push(siteName);
+    const t = String(title || "");
+    const at = / at ([^|\-–—]+)/i.exec(t);
+    if (at) cands.push(at[1]);
+    for (const part of t.split(/\s[|\-–—]\s/).slice(1)) cands.push(part);
+    for (const c of cands) {
+      const w = words(c);
+      if (!w) continue;
+      if (keys.has(w.replace(/ /g, ""))) return keys.get(w.replace(/ /g, ""));
+      let acc = "";
+      for (const p of w.split(" ")) { acc += p; if (keys.has(acc)) return keys.get(acc); if (acc.length > 40) break; }
+    }
+    return "";
+  }
+
+  g.__lazyRestrict = { restriction, RULES, skippedCompany, SKIP_DEFAULT };
   if (typeof document === "undefined" || !document.body || typeof chrome === "undefined" || !chrome.runtime) return;
 
   let sent = false, checks = 0;
   function check() {
     if (sent || ++checks > 8) return;
     try {
-      chrome.storage.local.get(["lazySkipRestricted"], (r) => {
-        if (sent || (r && r.lazySkipRestricted === false)) return;
-        const why = restriction((document.body && document.body.innerText) || "");
+      chrome.storage.local.get(["lazySkipRestricted", "lazySkipCompanies", "lazySkipFromSearch"], (r) => {
+        if (sent) return;
+        r = r || {};
+        let why = "";
+        const list = (Array.isArray(r.lazySkipCompanies) ? r.lazySkipCompanies : SKIP_DEFAULT).concat(Array.isArray(r.lazySkipFromSearch) ? r.lazySkipFromSearch : []);
+        let site = "";
+        try { const m = document.querySelector('meta[property="og:site_name"]'); site = (m && m.content) || ""; } catch (e) {}
+        const co = skippedCompany(list, location.href, document.title, site);
+        if (co) why = "company on your skip list (" + co + ")";
+        if (!why && r.lazySkipRestricted === false) return;
+        if (!why) why = restriction((document.body && document.body.innerText) || "");
         if (!why) return;
         sent = true;
-        const reason = "Job restricted: " + why + " (the posting says so; the application would be rejected automatically)";
+        const reason = co ? "Job skipped: " + why : "Job restricted: " + why + " (the posting says so; the application would be rejected automatically)";
         try { if (self.__lazyDbg) { self.__lazyDbg.log("job", "warn", reason); self.__lazyDbg.flush(); } } catch (e) {}
         try {
           chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", kind: "restricted", reason, site: location.hostname, url: location.href.slice(0, 300) }, (res) => {
