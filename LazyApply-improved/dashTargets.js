@@ -23,7 +23,7 @@
   window.__lazyApplyDashTargets = true;
 
   const MAIN_RE = /\/static\/js\/main\.[0-9a-f]+\.js(\?.*)?$/i;
-  const EXTRA_TARGETS = [250, 500, 700, 1000];
+  const EXTRA_TARGETS = [250, 500, 700, 1000, 2000, 5000, 10000];
 
   // [{...50 jobs...},{value:"100 jobs",label:"100 jobs",count:100,disabled:X}]
   const LIST_RE = /(\{value:"100 jobs",label:"100 jobs",count:100,disabled:([A-Za-z_$][\w$]*)\})\]/;
@@ -63,11 +63,11 @@
       const extra = EXTRA_TARGETS.map(
         (n) => `,{value:"${n} jobs",label:"${n} jobs",count:${n},disabled:${m[2]}}`
       ).join("");
-      out = out.replace(LIST_RE, `$1${extra}]`).replace(MORE_RE, "$12000$2");
+      out = out.replace(LIST_RE, `$1${extra}]`).replace(MORE_RE, "$110000$2");
       // The other two 300-job stops of "Load more": the scroll trigger, and
       // the flag that hides "Load more" once 300 jobs are listed.
-      if ((out.match(SCROLL_RE) || []).length === 1) out = out.replace(SCROLL_RE, "$12000");
-      if ((out.match(HASMORE_RE) || []).length === 1) out = out.replace(HASMORE_RE, "$12000$2");
+      if ((out.match(SCROLL_RE) || []).length === 1) out = out.replace(SCROLL_RE, "$110000");
+      if ((out.match(HASMORE_RE) || []).length === 1) out = out.replace(HASMORE_RE, "$110000$2");
       applied++;
     }
 

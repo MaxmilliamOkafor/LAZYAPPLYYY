@@ -27,9 +27,9 @@
   const SLOW_CONCURRENCY = 12;
   const DETAIL_LIMIT = 4000; // Greenhouse job pages fetched for skill matching
   const KW_TTL_MS = 7 * 24 * 3600 * 1000; // a job's description keywords do not change
-  const MAX_RESULTS = 5000;
+  const MAX_RESULTS = 20000;
   const WORKDAY_PAGE = 20; // the most Workday returns per request
-  const WORKDAY_PAGES = 10; // pages per company and keyword
+  const WORKDAY_PAGES = 25; // pages per company and keyword
   const WORKDAY_WAVE = 4; // pages fetched at once after the first
   const WORKDAY_CONCURRENCY = 48; // Workday companies searched at once (each has its own limits)
   const LEARNED_KEY = "searchBoostLearnedBoards";
@@ -2089,7 +2089,7 @@
   // it cannot apply to would only stall the queue.
   const SR_ENABLED = false;
   const SR_PAGE = 100;
-  const SR_MAX_PAGES = 8;
+  const SR_MAX_PAGES = 20;
 
   function srCountries(loc) {
     if (!loc) return [null];
@@ -2151,8 +2151,8 @@
   // Companies come from job links already seen (LazyApply's own results and
   // boolean searches read by serpHarvest.js) plus a few known ones.
   const ICIMS_SEED = ["careers-kinaxis"];
-  const ICIMS_KEYWORDS = 6; // keywords per company and search
-  const ICIMS_PAGES = 2; // result pages per keyword (about 20 jobs each)
+  const ICIMS_KEYWORDS = 40; // keywords per company and search
+  const ICIMS_PAGES = 5; // result pages per keyword (about 20 jobs each)
   const ICIMS_CC = { US: "United States", CA: "Canada", GB: "United Kingdom", UK: "United Kingdom", IE: "Ireland", IN: "India", DE: "Germany", FR: "France", NL: "Netherlands", ES: "Spain", PL: "Poland", PT: "Portugal", IT: "Italy", BE: "Belgium", CH: "Switzerland", AT: "Austria", SE: "Sweden", DK: "Denmark", NO: "Norway", FI: "Finland", CZ: "Czechia", RO: "Romania", HU: "Hungary", AU: "Australia", NZ: "New Zealand", SG: "Singapore", MX: "Mexico", BR: "Brazil", JP: "Japan", IL: "Israel", AE: "United Arab Emirates", PH: "Philippines", CR: "Costa Rica" };
   async function getText(url) {
     if (paused(url)) return null;
@@ -2234,7 +2234,7 @@
   // search its own site uses): one search per keyword, a few pages each,
   // newest dates kept. Applied to by workableAts.js on the job's own page.
   const WORKABLE_PAGES = 10;
-  const WORKABLE_KEYWORDS = 40; // keywords sent to Workable per search
+  const WORKABLE_KEYWORDS = 300; // keywords sent to Workable per search
   const WORKABLE_ENABLED = true;
   const stripHtml = (h) => String(h || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&amp;nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
   function workableJob(x) {
@@ -2493,7 +2493,7 @@
   // Each file holds about 12 hours of jobs: a month needs about 60 of them.
   // Only six columns are read, and a file whose content is already saved is
   // never read again, so after the first search only the newest files load.
-  const DB_MAX_FILES = 100;
+  const DB_MAX_FILES = 300;
   const DB_OLD_FILE_TTL = 8 * DAY; // a file of past days does not change
   const DB_AT_ONCE = 2; // each file is decoded in one go: more at once holds up the answers
   const DB_COLUMNS = ["url", "title", "company", "location", "country", "posted_at"];
@@ -2965,7 +2965,7 @@
   //     a slow site never holds up another;
   //  3. Workday, iCIMS, Workable and the job database, at the same time.
   // searchJobs() with q.stream takes what is new since the last call.
-  const SEARCH_MS = 240000; // a search reads the sites for at most this long
+  const SEARCH_MS = 480000; // a search reads the sites for at most this long
   const ABANDON_MS = 30000; // nobody asked for its jobs: it stops
   const SITE_AT_ONCE = { greenhouse: 40, ashby: 40, lever: SLOW_CONCURRENCY, rippling: 4 };
   function openSearch(q) {
