@@ -769,6 +769,8 @@
     workerTabs: () => workerIds(),
     keysFor,
     siteKey,
+    // Job Genie tailoring in this tab: the tab is working, and its job's hard limit moves on with the wait.
+    holdTab(tabId) { touch(tabId); try { const w = run && run.workers[tabId]; if (w && w.claimedAt) { const now = Date.now(); if (now - w.claimedAt > HARD_TIMEOUT_MS - 120000) w.claimedAt = now - HARD_TIMEOUT_MS + 120000; } } catch (e) {} },
     _internal: { get run() { return run; }, setPaused, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
   };
 })();

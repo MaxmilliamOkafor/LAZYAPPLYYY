@@ -547,6 +547,7 @@
         "./foreignGuard.js",
         "./resumeFetch.js",
         "./workerShim.js",
+        "./tailorSync.js",
         "./atsControls.js",
         "./jquery.min.js",
         "./atsAutomation.bundle.js",

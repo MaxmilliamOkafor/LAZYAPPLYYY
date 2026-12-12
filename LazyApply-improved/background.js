@@ -1442,6 +1442,27 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
   });
   return true;
 });
+// Job Genie is still tailoring this tab's job: Submit waits for it, and the
+// job's time limits are held meanwhile (tailorSync.js asks every 10 s).
+chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
+  if (!request || request.type !== "LAZY_TAILOR_HOLD") return;
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (tabId == null) return;
+  (async () => {
+    const room = 120000; // at least two minutes left on the clock after each hold
+    const keys = ["jobTimeoutSet", "jobTimeoutSet@w" + tabId];
+    const all = await chrome.storage.local.get(keys);
+    const out = {};
+    for (const k of keys) {
+      const jt = all[k];
+      if (jt && jt.time && jt.timeoutMs) out[k] = { ...jt, time: Math.max(jt.time, Date.now() - jt.timeoutMs + room) };
+    }
+    if (Object.keys(out).length) await chrome.storage.local.set(out);
+    try { if (self.LazyParallel && self.LazyParallel.holdTab) self.LazyParallel.holdTab(tabId); } catch (e) {}
+    sendResponse({ ok: true });
+  })().catch(() => { try { sendResponse({ ok: false }); } catch (e) {} });
+  return true;
+});
 // Job Genie (the user's own extension, and no other) fills with the same
 // answers when LazyApply is installed: these settings, inside this browser
 // only. No sign-in, token, date of birth or resume file is handed over.

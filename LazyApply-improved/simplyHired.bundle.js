@@ -113,6 +113,8 @@
   }
   /** Resolves true at once unless a captcha is on screen; then when you solved it. */
   async function waitCaptcha(say, ms) {
+    // Job Genie still tailoring this job's CV and cover letter: Submit waits for it.
+    try { const T = (typeof globalThis !== "undefined" ? globalThis : window).__lazyTailor; if (T && (T.pending() || window !== window.top)) await T.wait(say); } catch (e) {}
     const t0 = Date.now();
     let told = false;
     for (;;) {
