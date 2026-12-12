@@ -2,7 +2,8 @@
  * Dashboard additions:
  *  - "250", "500", "700" and "1000 jobs" in the "Target N jobs" list, which is
  *    hard-coded to 50 / 100;
- *  - hour and minute choices in "Date Posted" (past 15 min ... past 12 hours).
+ *  - hour and minute choices in "Date Posted": past 10 and 30 minutes, past
+ *    hour, 3, 6 and 12 hours (before LazyApply's own 24 hours / week / month / year).
  *
  * Runs in the page's own JavaScript world before the dashboard starts. It
  * holds back the dashboard's main script, fetches the same file, adds the two
@@ -37,12 +38,8 @@
 
   // Date Posted: hour and minute windows, for applying while a job is new.
   const TIME_OPTIONS = [
-    ["Past 5 minutes", "qdr:n5"],
     ["Past 10 minutes", "qdr:n10"],
-    ["Past 15 minutes", "qdr:n15"],
-    ["Past 20 minutes", "qdr:n20"],
     ["Past 30 minutes", "qdr:n30"],
-    ["Past 45 minutes", "qdr:n45"],
     ["Past hour", "qdr:h1"],
     ["Past 3 hours", "qdr:h3"],
     ["Past 6 hours", "qdr:h6"],
