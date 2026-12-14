@@ -544,6 +544,8 @@
       "js": [
         "awakeTimers.js",
         "./pickFix.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./foreignGuard.js",
         "./resumeFetch.js",
         "./workerShim.js",
@@ -568,6 +570,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./indeed.bundle.js",
         "./debug.bundle.js"
@@ -579,6 +583,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -591,6 +597,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./simplyHired.bundle.js",
         "./debug.bundle.js"
@@ -604,6 +612,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./careerBuilder.bundle.js",
         "./debug.bundle.js"
@@ -617,6 +627,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./monster.bundle.js",
         "./debug.bundle.js"
@@ -636,6 +648,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./foundit.bundle.js",
         "./debug.bundle.js"
@@ -648,6 +662,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./seek.bundle.js",
         "./debug.bundle.js"
@@ -669,6 +685,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./answerFix.js",
         "./liFix.js",
@@ -716,6 +734,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./foreignGuard.js",
         "./resumeFetch.js",
         "./jquery.min.js",
@@ -729,6 +749,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./ziprecruiter.bundle.js",
         "./debug.bundle.js"
@@ -740,6 +762,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./dice.bundle.js"
       ]
@@ -759,6 +783,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -780,6 +806,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "./jquery.min.js",
         "./glassdoor.bundle.js",
         "./debug.bundle.js"
@@ -840,6 +868,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "foreignGuard.js",
         "resumeFetch.js",
         "workerShim.js",
@@ -942,6 +972,8 @@
       ],
       "js": [
         "awakeTimers.js",
+        "jobAdGuard.js",
+        "laAdGuard.js",
         "foreignGuard.js",
         "resumeFetch.js",
         "workerShim.js",
