@@ -2259,14 +2259,20 @@
       ...textMark(time(x.created), [x.title, c.title, x.description, x.requirementsSection]),
     };
   }
-  // The place to ask Workable for: the first searched place that is not just "Remote".
-  function workablePlace(locations) {
+  // The places to ask Workable for: every searched place that is not just
+  // "Remote" (at most 4), or "" (anywhere) when there is none.
+  function workablePlaces(locations) {
+    const out = [];
     for (const l of locations || []) {
       const t = String(l || "").trim();
-      if (t && !/^\s*(fully\s+|100%?\s+)?remote(\s+only)?\s*$/i.test(t) && !ANYWHERE.has(norm(t))) return t.replace(/\b(remote|hybrid|on-?site)\b/gi, "").replace(/^[\s,/-]+|[\s,/-]+$/g, "");
+      if (t && !/^\s*(fully\s+|100%?\s+)?remote(\s+only)?\s*$/i.test(t) && !ANYWHERE.has(norm(t))) {
+        const p = t.replace(/\b(remote|hybrid|on-?site)\b/gi, "").replace(/^[\s,/-]+|[\s,/-]+$/g, "");
+        if (p && !out.some((o) => norm(o) === norm(p))) out.push(p);
+      } else if (t && ANYWHERE.has(norm(t))) return [""];
     }
-    return "";
+    return out.length ? out.slice(0, 4) : [""];
   }
+  const workablePlace = (locations) => workablePlaces(locations)[0];
   async function searchWorkable(keyword, place, remoteOnly, deadline, win) {
     const key = `boostwk:${norm(keyword)}:${norm(place)}:${remoteOnly ? 1 : 0}${textNow.key ? ":t" : ""}`;
     let list = await cacheGet(key);
@@ -2697,9 +2703,24 @@
   }
   let aaSignedOut = 0; // when aiapply.co last said "not signed in"
   let aaWaitUntil = 0; // AI Apply's daily search allowance used up until then
-  async function searchAiApply(keyword, loc, deadline, win) {
+  // Several places picked: one AI Apply search per country among them (at most
+  // 4), so a second country is not left out. One place: as before.
+  function aaCountries(locations, loc) {
+    const list = (locations || []).map((l) => String(l || "").trim()).filter(Boolean);
+    if (list.length < 2) return [aaCountry(loc)];
+    const out = [];
+    for (const l of list) {
+      const one = compileLocation([l]);
+      // A region ("Europe", "EMEA") is not one country: all countries.
+      const cc = one && !REGIONS[norm(l)] && !/^(emea|eu|european union)$/.test(norm(l)) ? aaCountry(one) : null;
+      if (!out.includes(cc)) out.push(cc);
+    }
+    // A place with no country of its own ("Remote", "Europe") searches all countries.
+    return out.includes(null) ? [null] : out.slice(0, 4);
+  }
+  async function searchAiApply(keyword, loc, deadline, win, ccFor) {
     if (Date.now() - aaSignedOut < 10 * 60000 || Date.now() < aaWaitUntil) return [];
-    const cc = aaCountry(loc);
+    const cc = ccFor !== undefined ? ccFor : aaCountry(loc);
     const key = `boostaa:${norm(keyword)}:${cc || "any"}:${loc && loc.remoteOnly ? 1 : 0}`;
     let hits = await cacheGet(key);
     if (!hits) {
@@ -3235,12 +3256,13 @@
         track(each(tenants, 6, async (t) => accept(await searchIcims(t, raw, deadline, win))).then(() => mark("icims")));
       }
       if (WORKABLE_ENABLED && !off.has("workable")) {
-        const place = workablePlace(q.locations);
-        track(each(raw.slice(0, WORKABLE_KEYWORDS), 6, async (kw) => accept(await searchWorkable(kw, place, !!(loc && loc.remoteOnly), deadline, win))).then(() => mark("workable")));
+        const places = workablePlaces(q.locations);
+        track(each(raw.slice(0, WORKABLE_KEYWORDS), 6, async (kw) => { for (const place of places) accept(await searchWorkable(kw, place, !!(loc && loc.remoteOnly), deadline, win)); }).then(() => mark("workable")));
       }
       // AI Apply's daily job catalogue (the user's own sign-in), its own switch "aiapply".
       if (!off.has("aiapply")) {
-        track(each(raw.slice(0, AA_KEYWORDS), 3, async (kw) => accept(await searchAiApply(kw, loc, deadline, win))).then(() => mark("aiapply")));
+        const aaCcs = aaCountries(q.locations, loc);
+        track(each(raw.slice(0, AA_KEYWORDS), 3, async (kw) => { for (const cc of aaCcs) accept(await searchAiApply(kw, loc, deadline, win, cc)); }).then(() => mark("aiapply")));
       }
       // The job database: big files, read after the first answers are out.
       if (!off.has("aihawkdb") && root.LazyParquet) {
@@ -3340,7 +3362,7 @@
       const shown = new Set(list);
       for (const p of holdBack ? first : first.concat(more)) if (!shown.has(p)) ready.push(p);
       for (const p of list) { const c = norm(p.j.company); perCompany.set(c, (perCompany.get(c) || 0) + 1); }
-      const placeLabel = loc ? String((q.locations || []).find((l) => String(l || "").trim()) || "").trim() : "";
+      const placeLabel = loc ? (q.locations || []).map((l) => String(l || "").trim()).filter(Boolean).join(" / ") : "";
       const jobs = list.map((p, i) =>
         toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", p.text ? `Mentions "${p.text}"` : skillNote(p.j, titles), loc)
       );
@@ -3412,7 +3434,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
+    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
   };
 
   // Background wiring: requests forwarded from the dashboard page.

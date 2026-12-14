@@ -329,6 +329,7 @@
         "dashTemplateVars.js",
         "dashSettings.js",
         "dashKeywords.js",
+        "dashLocations.js",
         "runReportCard.js",
         "dashRelay.js",
         "dashTemplates.js",
