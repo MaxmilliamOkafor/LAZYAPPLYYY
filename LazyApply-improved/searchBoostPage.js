@@ -127,6 +127,24 @@
     return null;
   }
 
+  // Several places ticked in the dashboard's Location menu (dashLocations.js).
+  // The dashboard itself keeps one place, the first one ticked; the list is
+  // used only while that place is still the dashboard's choice, so a place
+  // picked or cleared without the extension's menu is never overridden.
+  const PLACES_KEY = "lazyApplyLocations";
+  function pickedPlaces(b) {
+    const site = (Array.isArray(b.locations) ? b.locations : []).map((l) => String(l || "").trim()).filter(Boolean);
+    let list = [];
+    try {
+      const v = JSON.parse(window.localStorage.getItem(PLACES_KEY) || "[]");
+      if (Array.isArray(v)) list = v.map((l) => String(l || "").trim()).filter(Boolean);
+    } catch (e) {}
+    const seen = new Set();
+    list = list.filter((l) => !seen.has(l.toLowerCase()) && seen.add(l.toLowerCase()));
+    if (list.length < 2 || site.length !== 1 || !seen.has(site[0].toLowerCase())) return site;
+    return list;
+  }
+
   // "Python, SQL, Data" typed into one box = three keywords. No limit here.
   function splitKeywords(list) {
     const out = [];
@@ -166,9 +184,18 @@
     const sid = b.searchSessionId || "no-session";
     let r = rotations.get(sid);
     if (!r) {
+      // Several places: LazyApply's server searches one place per request, so
+      // every keyword group is asked once for each place.
+      const places = b.__allLocations && b.__allLocations.length > 1 ? b.__allLocations : null;
       const chunks = [];
-      for (let i = 0; i < all.length; i += SERVER_MAX_TITLES) chunks.push(all.slice(i, i + SERVER_MAX_TITLES));
-      r = { chunks, next: 0, page: chunks.map(() => 0), done: chunks.map(() => false), current: 0 };
+      const locs = [];
+      for (const place of places || [null]) {
+        for (let i = 0; i < all.length; i += SERVER_MAX_TITLES) {
+          chunks.push(all.slice(i, i + SERVER_MAX_TITLES));
+          locs.push(place);
+        }
+      }
+      r = { chunks, locs: places ? locs : null, next: 0, page: chunks.map(() => 0), done: chunks.map(() => false), current: 0 };
       rotations.set(sid, r);
       if (rotations.size > 20) rotations.delete(rotations.keys().next().value);
     }
@@ -184,6 +211,10 @@
     r.next = idx + 1;
     r.current = idx;
     b.titles = r.chunks[idx];
+    if (r.locs) {
+      b.locations = [r.locs[idx]];
+      b.country = countryFor(b.locations) || "";
+    }
     b.page = r.page[idx]++;
     return r;
   }
@@ -221,6 +252,11 @@
   function widenRequest(body) {
     try {
       const b = JSON.parse(body);
+      const places = pickedPlaces(b);
+      if (places.length > 1) {
+        b.locations = places;
+        Object.defineProperty(b, "__allLocations", { value: places, enumerable: false });
+      }
       // Workday / iCIMS results from the server, unless both are unticked.
       b.includeWorkdayIcimsJobs = !(atsOff.has("workday") && atsOff.has("icims"));
       if (Array.isArray(b.titles) || typeof b.titles === "string") {
@@ -230,7 +266,7 @@
           b.titles = all.slice(0, SERVER_MAX_TITLES);
           // The extension's own search below gets every keyword.
           Object.defineProperty(b, "__allTitles", { value: all, enumerable: false });
-          if (all.length > SERVER_MAX_TITLES) {
+          if (all.length > SERVER_MAX_TITLES || places.length > 1) {
             const rot = rotateTitles(b, all);
             Object.defineProperty(b, "__rotation", { value: { r: rot, idx: rot.current }, enumerable: false, configurable: true });
           }
@@ -262,7 +298,7 @@
     if (!s) {
       const query = {
         titles: req.__allTitles || splitKeywords(req.titles || []),
-        locations: req.locations || [],
+        locations: req.__allLocations || req.locations || [],
         timeFilter: req.__timeFilter || req.timeFilter || (req.filtersForBackend && req.filtersForBackend.timeFilter) || "",
         companiesToExclude: Array.isArray(req.companiesToExclude) ? req.companiesToExclude : String(req.companiesToExclude || "").split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean),
         filters: pickFilters(req.filtersForBackend),
@@ -698,7 +734,7 @@
       }
     }
     const flt = pickFilters(req && req.filtersForBackend);
-    const wantLoc = req && Array.isArray(req.locations) ? req.locations.filter(Boolean) : [];
+    const wantLoc = req && Array.isArray(req.__allLocations || req.locations) ? (req.__allLocations || req.locations).filter(Boolean) : [];
     if ((flt || wantLoc.length) && serverJobs.length) {
       const r = await askExtension(
         "filter",
@@ -719,7 +755,7 @@
         // Kept for a place named only in the description: say so on the card.
         if (wantLoc.length) {
           serverJobs = serverJobs.map((j) =>
-            j && !String(j.location || "").trim() ? { ...j, location: `${wantLoc[0]} (per job description)` } : j
+            j && !String(j.location || "").trim() ? { ...j, location: `${wantLoc.join(" / ")} (per job description)` } : j
           );
         }
       }
