@@ -82,7 +82,7 @@
     // uploaded" and "Please wait" in a [role=alert] box for screen readers;
     // those are not errors (jobs were left as "same error for 25 s: ... page
     // is loaded").
-    const NOT_ERROR = /(page is loaded|successfully uploaded|\bloading|please wait[^|]*)\s*$/i;
+    const NOT_ERROR = /(page is loaded|successfully uploaded|\bloading|please wait[^|]*|password (has been|was) (successfully )?(reset|changed|updated)\.?)\s*$/i;
     const errors = q('[data-automation-id="errorBanner"],[data-automation-id="errorMessage"],[data-automation-id*="inputAlert"],[role="alert"]')
       .map((e) => (e.innerText || e.textContent || "").trim())
       .filter((t) => t && !NOT_ERROR.test(t))
@@ -644,6 +644,7 @@
     driveReset();
     return true;
   }
+  const RESET_OK = /password (has been|was|is) (successfully )?(reset|changed|updated)|password (reset|change|update) (was )?successful/i;
   let driving = 0;
   function driveReset() {
     if (driving) return;
@@ -756,7 +757,10 @@
       if (r.stage === "done") {
         if (!doneSince) doneSince = now;
         if (now - doneSince < 5000) return;
-        const said = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | ");
+        // Workday's own confirmation ("Password has been reset") shows in an
+        // alert box on its Sign In page: that is success, not a refusal. It
+        // ended Genesys and Regeneron jobs on 14 Dec right after a good reset.
+        const said = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter((t) => t && !RESET_OK.test(t)).join(" | ");
         if (/password/i.test(said) && passwordBoxes().length) return endReset("Workday did not take the new password (\"" + said.slice(0, 120) + "\")");
         saveReset(null);
         dbg("info", "password reset done; back to the job to sign in with the new password");
