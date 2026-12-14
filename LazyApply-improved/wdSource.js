@@ -1174,8 +1174,19 @@
     const m = c && c.json && c.json.data && c.json.data.mainFileDetails;
     return m && m.location ? { url: m.location, name: m.originalname || "resume.pdf" } : null;
   }
+  // A file put into any upload box (by LazyApply's first upload, Job Genie or
+  // the user): Workday keeps its "is required" message on screen while that
+  // upload is still being processed, which once made the re-attach below put
+  // the same CV in a second time (Ferrovial JR20374, 14 Dec 2026).
+  let filePutAt = 0, errSeenAt = 0;
+  const notePut = (e) => { const t = e.target; if (t && (t.type === "file" || e.type === "drop")) filePutAt = Date.now(); };
+  document.addEventListener("change", notePut, true);
+  document.addEventListener("drop", notePut, true);
+  const UPLOADING = '[data-automation-id*="progress" i], [data-automation-id*="uploading" i], [data-automation-id*="spinner" i], [role="progressbar"]';
+  const fileNames = () => Array.from(document.querySelectorAll('[data-automation-id="file-upload-item-name"], [data-automation-id="file-upload-successful"], [data-automation-id="file-upload-item"]')).filter((x) => !x.querySelector('[data-automation-id="file-upload-item-name"]')).map((x) => norm(x.textContent));
   async function resumeFile() {
     if (busy || !left("cv", 2) || Date.now() - lastTyping < 2500) return;
+    if (Date.now() - filePutAt < 20000) { errSeenAt = 0; return; }
     // The error can be Workday's inline message or only the "Errors Found"
     // banner at the top; the upload box is then found from the page itself.
     const ERR = /(upload a file|resume|\bcv\b)[^.]{0,80}\brequired\b/i;
@@ -1190,7 +1201,10 @@
       inp = all.find((i) => /resume|\bcv\b|upload a file/i.test(words(i)) && !OTHER_FILE.test(words(i).replace(/resume\/cv|colorado residents[^.]*\./gi, ""))) || (all.length === 1 ? all[0] : null);
       f = inp && boxOf(inp);
     }
-    if (!inp || !f || f.querySelector(HAS_FILE)) return;
+    if (!inp || !f || f.querySelector(HAS_FILE) || f.querySelector(UPLOADING) || (inp.files && inp.files.length)) { errSeenAt = 0; return; }
+    // The message must still stand on a later look, not only right after a save.
+    if (!errSeenAt) { errSeenAt = Date.now(); return; }
+    if (Date.now() - errSeenAt < 3000) return;
     const part = f.closest('[role="group"][aria-labelledby]');
     const heads = part ? String(part.getAttribute("aria-labelledby")).split(/\s+/).map((id) => (document.getElementById(id) || {}).textContent || id).join(" ") : "";
     if (OTHER_FILE.test(heads + " " + ((f.querySelector("label, legend") || {}).textContent || ""))) return;
@@ -1199,7 +1213,10 @@
       const cv = await theCv();
       const r = cv && (await new Promise((res) => { try { chrome.runtime.sendMessage({ method: "getFile", fileURL: cv.url, name: cv.name }, (x) => { void chrome.runtime.lastError; res(x); }); } catch (e) { res(null); } }));
       if (!r || !r.arrayBuffer) { log("warn", "the resume is missing from the form and could not be loaded"); return; }
-      if (!inp.isConnected || f.querySelector(HAS_FILE)) return;
+      if (!inp.isConnected || f.querySelector(HAS_FILE) || f.querySelector(UPLOADING) || Date.now() - filePutAt < 20000) return;
+      const cvName = norm(String(r.fileName || cv.name || "").replace(/\.[a-z0-9]+$/i, ""));
+      if (cvName && fileNames().some((n) => n.includes(cvName))) return;
+      errSeenAt = 0;
       const dt = new DataTransfer();
       dt.items.add(new File([new Uint8Array(r.arrayBuffer).buffer], r.fileName, { type: r.type }));
       inp.files = dt.files;
@@ -1209,6 +1226,30 @@
       await sleep(3000);
     } catch (e) {
     } finally { busy = false; }
+  }
+  // The same file listed twice in one upload box (two uploads that crossed):
+  // the later copy is deleted, once per file and step.
+  const dupDone = new Set();
+  function duplicateFiles() {
+    if (busy || Date.now() - filePutAt < 4000) return;
+    const seen = new Map();
+    for (const item of document.querySelectorAll('[data-automation-id="file-upload-item"]')) {
+      if (!visible(item)) continue;
+      const nameEl = item.querySelector('[data-automation-id="file-upload-item-name"]');
+      const name = norm(nameEl ? nameEl.textContent : item.textContent);
+      if (!name) continue;
+      const box = item.closest('[data-automation-id^="formField"], [data-automation-id="attachments-FileUpload"], [data-automation-id*="ttachments"], [role="group"]') || document.body;
+      const key = name;
+      const prev = seen.get(key);
+      if (!prev || prev !== box) { if (!prev) seen.set(key, box); continue; }
+      const del = item.querySelector('[data-automation-id="delete-file"], button[aria-label*="delete" i], button[aria-label*="remove" i]');
+      const tag = stepKey() + "|" + name;
+      if (!del || dupDone.has(tag)) continue;
+      dupDone.add(tag);
+      del.click();
+      log("info", "the same file was in the upload box twice (" + name.slice(0, 50) + "): removed the second copy");
+      return;
+    }
   }
   // The phone number typed into "Phone Extension" as well: emptied.
   function phoneExtension() {
@@ -1490,7 +1531,7 @@
     }
     return list.length;
   }
-  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps, textBoxes, handOver, isSignedDate, nudgeNext, answered, eeoBoxes, eeoFields, fieldPicks, fieldRowFits };
+  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, duplicateFiles, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps, textBoxes, handOver, isSignedDate, nudgeNext, answered, eeoBoxes, eeoFields, fieldPicks, fieldRowFits };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Workday's own failed requests (wdNetWatch.js, in the page): into the debug
   // log, so the next run's export shows why Workday answers with its
@@ -1539,6 +1580,7 @@
   setInterval(citizenship, 4000);
   setInterval(skills, 4500);
   setInterval(resumeFile, 3500);
+  setInterval(duplicateFiles, 2500);
   setInterval(phoneExtension, 2000);
   setInterval(addressLine2, 2500);
   setInterval(homeCountry, 4000);
