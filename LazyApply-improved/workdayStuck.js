@@ -38,7 +38,7 @@
   const g = typeof globalThis !== "undefined" ? globalThis : window;
   if (g.__lazyStuck) return;
 
-  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000 };
+  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000, jobMax: 20 * 60000 };
   const WD_HOST = /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i;
   const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
   const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
@@ -248,7 +248,29 @@
       if (till && !s.sent && !s.early) s.early = "Workday keeps showing its error page at this company (\"Something went wrong\", even after refreshing). Not tried, so it stays open for a later run; its jobs resume after " + clock(till);
     });
     if (wd && resetState()) driveReset();
+    // The run gives each job 5 minutes in all, too short for a Workday
+    // application (sign-in, My Information, a long My Experience, questions):
+    // on 14 Dec Regeneron and Coca-Cola ended "Application took too long" while
+    // still moving on. Each new Workday step gives the job its 5 minutes again,
+    // up to 20 minutes for the whole job; a step that stops moving is still
+    // left by the rules above.
+    let lastBar = "";
+    const moreTime = () => {
+      try {
+        chrome.storage.local.get("jobTimeoutSet", (t) => {
+          const j = t && t.jobTimeoutSet;
+          if (!j || j.pausedAt) return;
+          const first = j.firstAt || j.time || Date.now();
+          if (Date.now() - first > STUCK.jobMax) return;
+          chrome.storage.local.set({ jobTimeoutSet: Object.assign({}, j, { firstAt: first, time: Date.now() }) });
+        });
+      } catch (e) {}
+    };
     const timer = setInterval(() => {
+      if (wd) {
+        const bar = ((document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent || "").replace(/\s+/g, " ").trim();
+        if (bar && bar !== lastBar) { if (lastBar) moreTime(); lastBar = bar; }
+      }
       if (wd && resetState()) { s.moved = s.busy = Date.now(); return; }
       if (wd) {
         const out = takeResetOutcome();

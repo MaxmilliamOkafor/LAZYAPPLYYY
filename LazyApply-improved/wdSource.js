@@ -32,8 +32,9 @@
     /career(s)? ?(site|web ?site|page|portal|section)|company (career|web ?site|site)|corporate (web ?site|site|career)|our (web ?site|career)|\bwebsite\b.*\bcompany\b|employer web ?site|careers$/,
     // The employer's own site ("Northern Trust Web Site"): any web site that
     // is not a job site.
-    /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?site\b/,
-    /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?site\b|online/,
+    // "Websites" (Coca-Cola: Advertising, Career Events, ..., Websites) too.
+    /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?sites?\b/,
+    /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?sites?\b|online/,
     /^other\b|^others\b/,
   ];
   const NEVER = /refer|recruit|agency|head ?hunt|employee|friend|event|fair|university|campus|linkedin|facebook|twitter|instagram|social|newspaper|radio|tv|magazine|indeed|glassdoor|monster|seek|xing|stepstone/;
@@ -78,6 +79,11 @@
     }
     return [];
   }
+  // Another question's list opened by the application script at the same
+  // moment (Genesys, 14 Dec 2026: the Country list "Select One, Afghanistan,
+  // Aland Islands, ..." was read as this question's and nothing was picked).
+  const COUNTRY = /^(select one|afghanistan|aland islands|albania|algeria|american samoa|andorra|angola|anguilla|argentina|armenia|australia|austria)$/;
+  const foreignList = (opts) => opts.filter((o) => COUNTRY.test(norm(o.getAttribute("data-automation-label") || o.textContent))).length >= 3;
   function best(opts) {
     const named = opts.map((o) => ({ o, t: norm(o.getAttribute("data-automation-label") || o.textContent) })).filter((x) => x.t && !NEVER.test(x.t));
     for (const re of PREFER) {
@@ -156,6 +162,7 @@
       // Northern Trust Web Site > Careers Web Site): when a category holds
       // nothing fair, go back and open the next fair category.
       const doneCats = new Set();
+      let foreign = false;
       for (let round = 0; round < 3 && !chosen(f); round++) {
         if (round) {
           // Back to the top level: close the category that held nothing fair.
@@ -172,6 +179,14 @@
           mark("r" + round + "L" + level + ": " + opts.map((o) => label(o).slice(0, 14)).join(","));
           // The list stayed open through Escape: read it as it is.
           if (!opts.length && level === 0) opts = options();
+          if (level === 0 && foreignList(opts)) {
+            // Not this question's list: close it, wait for the other field to
+            // settle and try again later (this try is not counted).
+            foreign = true;
+            mark("another field's list was open (" + opts.slice(0, 3).map((o) => label(o).slice(0, 14)).join(",") + "): trying again");
+            esc(); await sleep(400);
+            break;
+          }
           before = new Set(opts);
           const pick = best(level === 0 ? opts.filter((o) => !doneCats.has(label(o))) : opts);
           if (!pick) break;
@@ -182,8 +197,9 @@
           await sleep(700);
           if (chosen(f)) log("info", '"How Did You Hear About Us?" set to "' + text.slice(0, 60) + '"');
         }
-        if (!opened) break;
+        if (!opened || foreign) break;
       }
+      if (!chosen(f) && foreign) { tried.set(stepKey() + "|heardTry|", Math.max(0, (tried.get(stepKey() + "|heardTry|") || 1) - 1)); return; }
       if (!chosen(f)) { mark("no-pick"); log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); }
       else { emptied.delete(f); mark("picked"); }
       try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
