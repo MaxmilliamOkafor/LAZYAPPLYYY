@@ -314,7 +314,8 @@
         "https://beta.lazyapply.com/*"
       ],
       "js": [
-        "dashTargets.js"
+        "dashTargets.js",
+        "queueAnyAts.js"
       ],
       "run_at": "document_start",
       "world": "MAIN"
