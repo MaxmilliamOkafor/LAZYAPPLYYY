@@ -424,7 +424,16 @@
     const m = /^(?:bachelor|master|doctor|associate|b\.?\s?sc|m\.?\s?sc|b\.?\s?a|m\.?\s?a|b\.?\s?s|m\.?\s?s|b\.?\s?eng|m\.?\s?eng|ph\.?\s?d|mba)[a-z.']*(?:\s+of\s+[a-z]+)?\.?\s+(?:in\s+|of\s+)?(.{3,})$/i.exec(name);
     return m ? m[1].trim() : "";
   }
+  // The broader field a computing degree belongs to, for lists that name
+  // neither the field nor "Other" (14 Dec 2026: Regeneron, Coca-Cola and
+  // Genesys list "Artificial Intelligence and Robotics" but no "Artificial
+  // Intelligence and Machine Learning", "Machine Learning" or "Other"; the
+  // required field stayed empty and the jobs ran out of time).
+  const COMPUTING = /\b(artificial intelligence|machine learning|data science|data analytics|deep learning|computer|computing|software|informatics)\b/i;
+  const BROADER = ["Computer Science", "Computer and Information Sciences", "Computer and Information Science", "Computer Engineering", "Information Technology"];
+  const broaderFits = (picked, want) => COMPUTING.test(want) && BROADER.some((b) => norm(b) === norm(picked));
   function fieldFits(picked, want) {
+    if (broaderFits(picked, want)) return true;
     const a = fieldWords(picked), b = fieldWords(want);
     if (!a.length || !b.length) return true;
     return a.every((w) => b.includes(w)) || b.every((w) => a.includes(w));
@@ -536,9 +545,12 @@
     const box = fieldBox(f);
     if (!box || !want || fieldGaveUp.get(box) === want) return false;
     const started = Date.now();
-    const exact = (opts) => opts.find((o) => norm(label(o)) === norm(want)) || null;
-    const byFit = (opts) => exact(opts) || opts.find((o) => fieldRowFits(label(o), want)) || null;
-    const byOther = (opts) => { const i = otherOption(opts.map(label), []); return i >= 0 ? opts[i] : null; };
+    // Only this box's list: another entry's list still open (the Derby entry
+    // below) holds "Computer Science" too, and that one got picked.
+    const mine = (opts) => opts.filter((o) => { const ff = o.closest('[data-automation-id^="formField"]'); return !ff || ff === f; });
+    const exact = (opts) => mine(opts).find((o) => norm(label(o)) === norm(want)) || null;
+    const byFit = (opts) => exact(opts) || mine(opts).find((o) => fieldRowFits(label(o), want)) || null;
+    const byOther = (opts) => { opts = mine(opts); const i = otherOption(opts.map(label), []); return i >= 0 ? opts[i] : null; };
     const tries = [want].concat(want.split(/\s+(?:and|&)\s+|[;,/]/i).map((x) => x.trim()).filter((x) => x.length >= 4));
     const seen = new Set();
     let hit = null, other = null;
@@ -550,6 +562,14 @@
       if (hit) break;
     }
     if (!hit && !other && otherTyping <= started) other = await searchFor(box, "Other", byOther);
+    if (!hit && !other && COMPUTING.test(want)) {
+      const byBroad = (opts) => { opts = mine(opts); for (const b of BROADER) { const o = opts.find((x) => norm(label(x)) === norm(b)); if (o) return o; } return null; };
+      for (const q of ["Computer Science", "Computer and Information", "Information Technology"]) {
+        if (otherTyping > started) break;
+        hit = await searchFor(box, q, byBroad);
+        if (hit) { log("info", '"Field of Study": "' + want.slice(0, 60) + '" and "Other" are not in this list; using the broader field "' + label(hit).slice(0, 40) + '"'); break; }
+      }
+    }
     const pick = hit || other;
     if (pick && otherTyping <= started) {
       const text = label(pick);
