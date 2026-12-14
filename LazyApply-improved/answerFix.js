@@ -498,7 +498,10 @@
   // question about the job applied for ("if you were offered the position",
   // JLL / Pfizer 9 Dec) is still an availability question.
   const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position held|(current|present|previous|last|former|most recent) (position|role|job)|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
-  const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(t);
+  // "When are you available to start employment?" (UPS, 14 Dec 2026): the
+  // job applied for, not a past one; "employment" there is no history word.
+  const NEW_EMPLOYMENT = /\b(start|starting|begin|beginning|commence|commencing|take up|join(ing)?)( your| the| this| new| our)? (employment|work(ing)?|position|role|job)\b|\bemployment start\b/g;
+  const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(String(t).replace(NEW_EMPLOYMENT, " "));
   const CUR_TITLE_Q = /^(what is )?(your )?(current|present|most recent|latest) (job title|title|position|role|designation|job)( title)?$/;
   // ---- Questions answered from the user's own Standard answers (Yes / No).
   const NONCOMPETE_Q = /\b(non ?compete|non ?competition|non ?solicitation|restrictive covenant|garden leave)\b|\b(restrict\w*|prevent\w*|limit\w*)\b.{0,80}\b(agreement|covenant|contract)\b.{0,80}\b(employer|perform|work|job|role)\b|\bsubject to\b.{0,60}\bagreement\b.{0,80}\b(employer|restrict)/;
