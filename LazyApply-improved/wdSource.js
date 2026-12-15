@@ -1308,7 +1308,7 @@
     const parts = [pi.address, pi.city, pi.state, pi.zipCode, pi.country].map(norm).filter((x) => x && x.length > 1);
     for (const el of document.querySelectorAll('input[id*="addressLine2" i], input[name*="addressLine2" i], input[data-automation-id*="addressLine2" i]')) {
       const v = norm(el.value);
-      if (!v || (own && v === own) || (document.activeElement === el && document.hasFocus())) continue;
+      if (!v || (own && v === own) || (document.activeElement === el && document.hasFocus())) continue; if (el.required || el.getAttribute("aria-required") === "true" || (el.id && /\*\s*$/.test((document.querySelector("label[for=\"" + el.id + "\"]") || {}).textContent || ""))) continue;
       const line1 = document.querySelector('input[id*="addressLine1" i], input[name*="addressLine1" i], input[data-automation-id*="addressLine1" i]');
       const known = parts.concat(line1 ? [norm(line1.value)] : []).filter(Boolean);
       const words = v.split(" ");

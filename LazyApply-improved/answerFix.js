@@ -817,8 +817,8 @@
     const s = (v) => String(v == null ? "" : v).trim();
     if (k === "line1") return s(p.address) || null;
     if (k === "full") { const parts = [p.address, p.city, p.state && !/^(co|county)\b/i.test(s(p.state)) && s(p.country).toLowerCase() === "ireland" ? "Co. " + s(p.state) : p.state, p.zipCode, p.country].map(s).filter(Boolean); return parts.length >= 2 ? Array.from(new Set(parts)).join(", ") : null; }
-    if (k === "line2") { const own = s(p.address2 || p.addressLine2); if (own) return own; const req = !!(el && (el.required || (el.getAttribute && el.getAttribute("aria-required") === "true"))); if (!req) return own; const cty = s(p.city), st = s(p.state); return [cty, st && !/^(co|county)\b/i.test(st) && s(p.country).toLowerCase() === "ireland" ? "Co. " + st : st].filter(Boolean).join(", ") || own; }
-    if (k === "line3") return s(p.address3 || p.addressLine3);
+    if (k === "line2") { const isReq = (el) => { try { if (!el) return false; if (el.required || (el.getAttribute && el.getAttribute("aria-required") === "true")) return true; const id = el.id; const lab = id && document.querySelector("label[for=\"" + id + "\"]"); return !!(lab && /\*\s*$/.test(lab.textContent || "")); } catch (e) { return false; } }; const own = s(p.address2 || p.addressLine2); if (own || !isReq(el)) return own; return s(p.city) || own; }
+    if (k === "line3") { const isReq = (el) => { try { if (!el) return false; if (el.required || (el.getAttribute && el.getAttribute("aria-required") === "true")) return true; const id = el.id; const lab = id && document.querySelector("label[for=\"" + id + "\"]"); return !!(lab && /\*\s*$/.test(lab.textContent || "")); } catch (e) { return false; } }; const own = s(p.address3 || p.addressLine3); if (own || !isReq(el)) return own; const st = s(p.state); return (st ? (!/^(co|county)\b/i.test(st) && s(p.country).toLowerCase() === "ireland" ? "Co. " + st : st) : s(p.country)) || own; }
     if (k === "postal") return s(p.zipCode || p.zip || p.postalCode || p.postcode) || null;
     if (k === "ext") return s(p.phoneExtension);
     return null;
