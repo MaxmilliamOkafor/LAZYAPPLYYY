@@ -613,14 +613,32 @@
   }
 
   // ----------------------------------------------------- flagged dropdowns --
+  const degreeSeen = new WeakMap();
+  function eduDegreeWaiting(f, btn, q) {
+    if (!/^degree$/i.test(q)) return false;
+    const entry = btn.closest('[data-automation-id^="education"], [role="group"]') || (f.parentElement && f.parentElement.closest('[role="group"]'));
+    if (!/education/i.test(String(btn.id || "") + " " + String((entry && entry.getAttribute("data-automation-id")) || "") + " " + String((entry && entry.getAttribute("aria-labelledby")) || "") + " " + String((entry && entry.id) || ""))) return false;
+    const school = entry && Array.from(entry.querySelectorAll('input[name="schoolName"], input[id$="--schoolName"], [data-automation-id="selectedItem"]')).find((x) => String(x.value || x.textContent || "").trim());
+    if (!school) { degreeSeen.delete(btn); return false; }
+    const now = Date.now();
+    if (!degreeSeen.has(btn)) { degreeSeen.set(btn, now); return false; }
+    return now - degreeSeen.get(btn) >= 8000;
+  }
   function flaggedDropdowns() {
     const out = [];
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
       const btn = f.querySelector('button[aria-haspopup="listbox"]');
       if (!btn || !/^(select one|select|choose one)?$/i.test((btn.textContent || "").trim())) continue;
-      const err = f.querySelector('[data-automation-id="errorMessage"], [id*="error"], [aria-invalid="true"]') || btn.getAttribute("aria-invalid") === "true";
+      let err = f.querySelector('[data-automation-id="errorMessage"], [id*="error"], [aria-invalid="true"]') || btn.getAttribute("aria-invalid") === "true";
       const lab = f.querySelector("label, legend");
       const q = lab ? (lab.textContent || "").replace(/\*\s*$/, "").trim() : "";
+      // A school entry's Degree still on "Select One" 8 s after its school was
+      // typed: the first fill read the list before it opened (no options) and
+      // typed the profile's own words ("Master of Science in Artificial
+      // Intelligence..."), which no row matches. Set it now rather than after
+      // Workday refuses the page (Sharecare, 15 Dec: every Workday job lost
+      // 1-2 min to "The field Degree is required").
+      if (!err && q && eduDegreeWaiting(f, btn, q)) err = true;
       if (err && q && !QUESTION.test(q) && !LANG_LABEL.test(q)) out.push({ f, btn, q });
     }
     return out;
@@ -1567,7 +1585,7 @@
     }
     return list.length;
   }
-  g.__lazyWdSource = { skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, duplicateFiles, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps, textBoxes, handOver, isSignedDate, nudgeNext, answered, eeoBoxes, eeoFields, fieldPicks, fieldRowFits };
+  g.__lazyWdSource = { eduDegreeWaiting, flaggedDropdowns, skills, profileSkills, fieldsOfStudy, fieldFits, profileField, addressLine2, homeCountry, fairPick, pickedText, pickMonth, typeDate, citizenship, namedBoxes, resumeFile, duplicateFiles, phoneExtension, check, best, QUESTION, schools, pickSchool, otherOption, schoolCountry, wantedSchool, isSearchInput, dropdowns, sameName, dates, languages, languageProblems, langKey, workDates, userDates, ym, requiredErrors, flaggedFields, staleErrors, isTrap, traps, textBoxes, handOver, isSignedDate, nudgeNext, answered, eeoBoxes, eeoFields, fieldPicks, fieldRowFits };
   if (!/(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i.test(location.hostname) || g.top !== g) return;
   // Workday's own failed requests (wdNetWatch.js, in the page): into the debug
   // log, so the next run's export shows why Workday answers with its

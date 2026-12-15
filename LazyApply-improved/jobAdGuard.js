@@ -209,6 +209,13 @@
    * removed from the copy and commands are cut from its text. The live
    * page is not touched.
    */
+  const FOREIGN_PANEL = '[id^="ua-"], [id*="ats-tailor" i], [class*="ats-tailor" i], [id*="optimhire" i], [class*="optimhire" i], #ats-auto-banner, #ats-success-ribbon, [id^="jg-"]';
+  function foreignPanel(el) {
+    try {
+      const sel = (root.__lazyForeign && root.__lazyForeign.FOREIGN) || FOREIGN_PANEL;
+      return !!(el && el.matches && el.matches(sel));
+    } catch (e) { return false; }
+  }
   function cleanClone(live, clone, win) {
     const removed = [];
     win = win || (live && live.ownerDocument && live.ownerDocument.defaultView) || root;
@@ -217,6 +224,17 @@
       if (!a || !b) return;
       if (a.nodeType === 1) {
         if (/^(?:SCRIPT|STYLE)$/i.test(a.nodeName)) return;
+        // Another extension's panel (Jobright's #ua-* "Ultimate Autofill",
+        // ATS Tailor, Job Genie's jg-*) is not part of the job's form. Sent
+        // along, its boxes ("Saved Responses (152)", "Delay between jobs:")
+        // were read as the job's questions and the numbering no longer matched
+        // the form: Greenhouse "Location (City)" and "Country" were never asked
+        // and Submit was pressed on an empty form (14-15 Dec, 14 jobs).
+        if (foreignPanel(a)) {
+          removed.push('[other extension panel] #' + String(a.id || a.className || a.nodeName).slice(0, 60));
+          drop.push(b);
+          return;
+        }
         const why = dropElement(a, win);
         if (why) {
           const t = String(a.textContent || '').replace(/\s+/g, ' ').trim();
