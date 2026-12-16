@@ -9,7 +9,8 @@
  *  1. tries from the page 3 times (0 s, 1.5 s, 4 s);
  *  2. then asks the background (it is not bound by the job site's CORS rules);
  *  3. then uses the last copy of this resume that loaded fine in this browser
- *     (kept in chrome.storage.local "lazyResumeCache", one entry per resume).
+ *     (kept in chrome.storage.local "lazyResumeCache", one entry per resume);
+ *  4. with no saved copy yet, waits out a short outage (5, 10, 15, 25 s).
  * A copy that loaded fine is saved every time, so step 3 always has the newest.
  */
 (function () {
@@ -17,6 +18,7 @@
   const g = typeof globalThis !== "undefined" ? globalThis : window;
   if (g.__lazyResumeFetch) return;
   const CACHE = "lazyResumeCache";
+  const OUTAGE_WAITS = g.__lazyResumeOutageWaits || [5000, 10000, 15000, 25000];
   const RE = /^https:\/\/backend\.lazyapply\.com\/lazyapplyV2\/resume\/([^/?#]+)/;
   const realFetch = g.fetch.bind(g);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -89,6 +91,24 @@
     if (c && good(c.json)) {
       log("warn", "Resume: server unreachable, using the copy saved " + new Date(c.at).toLocaleString());
       return asResponse(c.json);
+    }
+    // No saved copy yet (a fresh install, Max's 14 Dec run): the server was
+    // down for ~45 s and the first 4 jobs failed ~9 s each. A short outage is
+    // waited out (about a minute) instead of failing job after job.
+    if (last !== 401 && last !== 403 && last !== 404) {
+      for (const wait of OUTAGE_WAITS) {
+        log("warn", "Resume: server not answering and no saved copy yet, trying again in " + Math.round(wait / 1000) + " s");
+        await sleep(wait);
+        try {
+          const r = await realFetch(url, Object.assign({}, opts, { headers }));
+          if (r.ok) {
+            const json = await r.clone().json().catch(() => null);
+            if (good(json)) { cachePut(id, json); log("info", "Resume: loaded after the server came back"); return r; }
+          } else if (r.status === 401 || r.status === 403 || r.status === 404) break;
+        } catch (e) {}
+        const b2 = await viaBackground(url, headers);
+        if (b2) { cachePut(id, b2); log("info", "Resume: loaded after the server came back"); return asResponse(b2); }
+      }
     }
     log("error", "Resume: server unreachable and no saved copy of this resume");
     throw new TypeError("Failed to fetch");

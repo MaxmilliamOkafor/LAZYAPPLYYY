@@ -366,8 +366,10 @@
         const r = await fetch("https://backend.lazyapply.com/lazyapplyV2/saveQuestionsV2", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + p.token }, body: JSON.stringify(body) });
         if (!r.ok) { lastErr = "HTTP " + r.status; if (r.status >= 400 && r.status < 500) break; continue; }
         const j = await r.json();
-        const by = new Map(((j && j.answers) || []).map((a) => [a.id, a.answer]));
-        for (const q of ask) q.answer = by.has(q.id) ? by.get(q.id) : null;
+        // The AI sometimes gives an id back as text ("12" for 12; Flooid,
+        // Workable, 14 Dec run): its answer was dropped and the job failed.
+        const by = new Map(((j && j.answers) || []).filter((a) => a && a.id != null).map((a) => [String(a.id), a.answer]));
+        for (const q of ask) q.answer = by.has(String(q.id)) ? by.get(String(q.id)) : null;
         lastErr = "";
         break;
       } catch (e) {

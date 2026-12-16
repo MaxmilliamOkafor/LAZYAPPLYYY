@@ -1111,7 +1111,7 @@
   const NOTICE_PERIOD_Q = /\bnotice period\b|\bhow much notice\b|\bhow (soon|quickly) (can|could) you (start|join)\b/;
   // "Incorporation date" alone is the Spanish "fecha de incorporación": the
   // day you can join (Air Liquide, 9 Dec, after the notice period question).
-  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start)|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start|availability)|availability date|date of availability|date available|available from date|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to )?(start|join)|available to start|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
   // never the availability answer.
   // A past position only ("position held", "your current position"): a
@@ -1563,7 +1563,9 @@
       const where = placeAsked(question, jobPlace).country || placeAsked("", jobPlace).country;
       const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
       const ok = where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
-      const cit = real.filter((o) => /\bcitizen\b/.test(norm(o)) && !/\b(not|non|neither)\b/.test(norm(o)));
+      // "I am a citizen ... and do not require a work permit" (PriceLabs,
+      // Workable, 14 Dec run) is the citizen option: its "not" is about the permit.
+      const cit = real.filter((o) => { const n = norm(o).replace(/\b(and |so )?(i )?(do|does|will) not (require|need)\b.*$/, ""); return /\bcitizen\b/.test(n) && !/\b(not|non|neither)\b/.test(n); });
       // "Citizen or Resident of Country" is that country's own, not the EU's.
       const euCit = cit.filter((o) => /\b(eu|eea|european)\b/.test(norm(o)));
       if (ok && !mine.includes(where)) { if (euCit.length === 1 && eu.includes(where)) return euCit[0]; return cit.length === 1 && !/\b(of|in) (the |this |that )?country\b/.test(norm(cit[0])) ? cit[0] : null; }
