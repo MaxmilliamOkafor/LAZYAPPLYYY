@@ -101,6 +101,15 @@ const store = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('__store')
     ok(!m.some((x) => x.type === 'LAZY_STUCK_SKIP'), 'not left within 12 s: ' + JSON.stringify(m));
     await p.close();
   }
+  // 6. The same banner, "Save and Continue" drawn without Workday's ids.
+  {
+    const html = PAGES.banner.replace('<button data-automation-id="pageFooterNextButton" id="next">', '<button data-automation-id="wd-CommandButton" id="next2">').replace('</h2>', '</h2><button id="lazy-x">Continue</button>');
+    const p = await page(b, html, { watch: true });
+    await p.waitForTimeout(12000);
+    const hit = await p.evaluate(() => window.__hit);
+    ok(hit.filter((x) => x === 'next2').length === 1 && !hit.includes('lazy-x'), 'Save and Continue without the ids pressed once, own panel left alone: ' + JSON.stringify(hit));
+    await p.close();
+  }
   await b.close();
   console.log('wderr: ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

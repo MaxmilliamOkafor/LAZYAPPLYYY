@@ -352,8 +352,12 @@
       const now = Date.now();
       s.retried = s.retried || {};
       if (s.retried[p.step] || now - Math.max(s.errSince || now, s.busy) < 5000 || now - s.hands < STUCK.hands) return;
-      const next = Array.from(document.querySelectorAll('[data-automation-id="pageFooterNextButton"],[data-automation-id="bottom-navigation-next-button"]'))
-        .find((b) => b.getClientRects().length && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+      // Some tenants draw "Save and Continue" without either id (16 Dec live
+      // run): the step's own button is then found by its words.
+      const usable = (b) => b.getClientRects().length && !b.disabled && b.getAttribute("aria-disabled") !== "true" && !(b.closest && b.closest("#lazy-panel,[id^=lazy],[class*=lazyapply],[id^=jg-],[id^=ua-]"));
+      const next = Array.from(document.querySelectorAll('[data-automation-id="pageFooterNextButton"],[data-automation-id="bottom-navigation-next-button"]')).find(usable)
+        || Array.from(document.querySelectorAll('button,[role="button"]')).filter(usable)
+          .find((b) => /^\s*(save and continue|next|continue)\s*$/i.test(b.textContent || ""));
       if (!next) return;
       s.retried[p.step] = true;
       s.moved = now;
