@@ -55,8 +55,15 @@
   function picked(input) {
     const shell = input.closest('[class*="select__container"], [class*="select-shell"], .select') || boxOf(input);
     const v = shell && shell.querySelector('[class*="single-value"], [class*="multi-value__label"]');
-    return v && v.textContent.trim() ? v.textContent.trim() : "";
+    if (v && v.textContent.trim()) return v.textContent.trim();
+    // Text left in the search box hides the choice, but it is still made: the
+    // box says so itself (22 Dec run: "Ireland" was typed over a chosen
+    // country again and again, 245 times in one run).
+    return shell && shell.querySelector('[class*="value-container--has-value"]') ? CHOSEN : "";
   }
+  const CHOSEN = "(chosen)";
+  // Takes our own search text out of the box again, so the choice shows.
+  function clearTyped(input) { if (input.value) typeInto(input, ""); }
   function options(input) {
     const id = input.getAttribute("aria-controls") || (input.id ? "react-select-" + input.id + "-listbox" : "");
     const own = id && document.getElementById(id);
@@ -89,8 +96,12 @@
 
   async function fixLocation(input, country) {
     if (picked(input)) return true;
-    const typed = (input.value || input.getAttribute("data-lazy-typed") || "").trim();
+    let typed = (input.value || input.getAttribute("data-lazy-typed") || "").trim();
     if (!typed) return false;
+    // LazyApply tries the country alone when the town gave no suggestions in
+    // time; "Ireland" then found "Ireland, West Virginia". The town is yours.
+    const me = (profile().resume_data || {}).personalInformation || {};
+    if (me.city && (!norm(typed).includes(norm(me.city)) || norm(typed) === norm(country))) typed = [me.city, me.country].filter(Boolean).join(", ");
     input.setAttribute("data-lazy-typed", typed);
     const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
     const city = parts[0];
@@ -118,7 +129,8 @@
   }
 
   async function fixCountry(input, country) {
-    if (picked(input) || !country) return true;
+    if (picked(input)) { clearTyped(input); return true; }
+    if (!country) return true;
     typeInto(input, country);
     let opts = await waitOptions(input, 3000);
     const n = norm(country);
@@ -141,7 +153,7 @@
       typeInto(input, country);
       for (let w = 0; !best && w < 8; w++) { await sleep(250); opts = options(input); best = inList(); }
     }
-    if (!best) { log("warn", 'no Country option for "' + country + '"'); return false; }
+    if (!best) { clearTyped(input); log("warn", 'no Country option for "' + country + '"'); return !!picked(input); }
     const text = best.textContent.trim();
     choose(best);
     await sleep(300);
@@ -154,6 +166,9 @@
   // Irish number ends in "invalid phone number").
   async function checkCode(input, country) {
     const now = picked(input), n = norm(country);
+    // Greenhouse shows the chosen phone country as its code only ("+353").
+    const dial = (/_(\d{1,4})$/.exec(String(((profile().resume_data || {}).personalInformation || {}).countryCode || "")) || [])[1];
+    if (now === CHOSEN || (dial && (/^\+\s?(\d+)$/.exec(now) || [])[1] === dial)) { clearTyped(input); input.setAttribute("data-lazy-ok", picked(input)); return; }
     if ((" " + norm(now) + " ").includes(" " + n + " ")) { input.setAttribute("data-lazy-ok", now); return; }
     typeInto(input, country);
     const opts = await waitOptions(input, 3000);
@@ -161,6 +176,7 @@
     const code = best && (/\+\s?(\d+)/.exec(best.textContent) || [])[1];
     if (!best || (code && (/\+\s?(\d+)/.exec(now) || [])[1] === code)) {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      clearTyped(input);
       input.setAttribute("data-lazy-ok", now);
       return;
     }
@@ -179,8 +195,8 @@
     const ctry = document.querySelector('input#country[role="combobox"], input#country[aria-autocomplete]');
     const locTodo = loc && !picked(loc) && (loc.value || loc.getAttribute("data-lazy-typed"));
     const phone = document.getElementById("phone");
-    const codeBad = ctry && picked(ctry) && g.__lazyProfileCountry && phone0() && ctry.getAttribute("data-lazy-ok") !== picked(ctry) && /country/i.test(labelText(ctry));
-    const ctryTodo = ctry && !picked(ctry) && phone && phone.value.trim() && /country/i.test(labelText(ctry));
+    const codeBad = ctry && picked(ctry) && g.__lazyProfileCountry && phone0() && ctry.getAttribute("data-lazy-ok") !== picked(ctry);
+    const ctryTodo = ctry && !picked(ctry) && phone && phone.value.trim();
     if (!locTodo && !ctryTodo && !codeBad) return;
     busy = true; tries++;
     try {
@@ -253,11 +269,11 @@
   // asks for your own name, email, phone or profile link is filled from your
   // LazyApply profile. Anyone else's details (a referrer, a reference) are not.
   const CONTACT = [
-    ["first", /^(legal |preferred )?first name$|^given name$|^forename$/],
-    ["last", /^(legal )?(last name|surname|family name)$/],
+    ["first", /^(legal |preferred )?first name$|^given name$|^forename$|^vorname$/],
+    ["last", /^(legal )?(last name|surname|family name)$|^(nachname|familienname)$/],
     ["name", /^(your )?(full |legal )?name$|^name and surname$|^first and last name$/],
     ["email", /^(your )?e ?mail( address)?$/],
-    ["phone", /^(your )?(mobile |cell |contact )?(phone|telephone)( number)?$|^mobile( number)?$/],
+    ["phone", /^(your )?(mobile |cell |contact )?(phone|telephone)( number)?$|^mobile( number)?$|^telefon(nummer)?$/],
     ["linkedin", /^(your )?linked ?in( profile)?( url| link)?$/],
     ["github", /^(your )?git ?hub( profile)?( url| link)?$/],
     ["website", /^(your )?(personal )?(website|portfolio)( url| link| website)?$/],
@@ -371,6 +387,7 @@
     return n;
   }
 
+  const ownText = (A, el, q) => { const d = A.schoolDate ? A.schoolDate(el.id, profile()) : null; return d !== null ? d : A.textAnswer(q, profile()); };
   // What is left to do: [{kind, el, q}].
   function todo() {
     const A = answers();
@@ -379,7 +396,7 @@
       if (!visible(el) || el.id === "candidate-location") continue;
       const q = questionOf(el);
       if (picked(el) && !(/^(yes|no)$/i.test(picked(el)) && wrongSponsor(q, picked(el), ["Yes", "No"]))) continue;
-      if (q && required(el, q) && !(el.id === "country" && /^country/i.test(q.trim()))) out.push({ kind: "combo", el, q });
+      if (q && required(el, q) && el.id !== "country") out.push({ kind: "combo", el, q });
     }
     for (const el of document.querySelectorAll("select")) {
       if (!visible(el) || (el.value && el.selectedIndex > 0)) continue;
@@ -444,8 +461,9 @@
       for (const el of document.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) {
         if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
         const q = questionOf(el);
-        if (el.type === "number" && q && !numberOnly(A.textAnswer(q, profile()))) continue;
-        if (q && required(el, q) && A.textAnswer(q, profile()) && !out.some((x) => x.el === el)) out.push({ kind: "text", el, q });
+        const own = ownText(A, el, q);
+        if (el.type === "number" && q && !numberOnly(own)) continue;
+        if (q && required(el, q) && own && !out.some((x) => x.el === el)) out.push({ kind: "text", el, q });
       }
     }
     return out;
@@ -482,7 +500,7 @@
       return true;
     }
     if (it.kind === "text") {
-      const v = A.textAnswer(q, profile());
+      const v = ownText(A, it.el, q);
       if (!v) return false;
       setText(it.el, v);
       log("info", '"' + q.slice(0, 80) + '": your standard answer');
@@ -507,7 +525,8 @@
     if (box) box.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
     const opts = await waitOptions(el, 2500);
     const texts = opts.map((o) => o.textContent.trim());
-    const ans = texts.length ? A.answerFor({ question: q, options: texts }, profile(), jobPlace()) : null;
+    const month = A.schoolDate ? A.schoolDate(el.id, profile()) : null;
+    const ans = !texts.length ? null : month !== null ? texts.find((x) => month && norm(x) === norm(month)) : A.answerFor({ question: q, options: texts }, profile(), jobPlace());
     const hit = ans && opts.find((o) => o.textContent.trim() === ans);
     if (!hit) {
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
@@ -588,6 +607,7 @@
   }
   const ATS_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com)$/i;
   const SUBMIT = /^(submit( application| your application)?|apply|send application|apply now)$/i;
+  const isSubmit = (b) => SUBMIT.test((b.textContent || b.value || "").replace(/\s+/g, " ").trim()) || !!(g.__lazyAts && g.__lazyAts.isSubmit && g.__lazyAts.isSubmit(b));
   function errorsShown() {
     const t = Array.from(document.querySelectorAll('.helper-text--error, .ashby-application-form-failure-container, [class*="_errors"], [class*="failure"], .error-message, [class*="error-message"], [class*="_errorMessage"], [role="alert"], .application-error, .iCIMS_ErrorText, .iCIMS_Error, .field-error, [class*="FieldError"], [class*="field-error"]'))
       .filter(visible).map((e) => e.textContent || "").join(" ");
@@ -742,8 +762,7 @@
   document.addEventListener("click", (e) => {
     const b = e.target && e.target.closest && e.target.closest('button, input[type="submit"]');
     if (!b || e.isTrusted) return;
-    const label = (b.textContent || b.value || "").replace(/\s+/g, " ").trim();
-    if (!SUBMIT.test(label)) return;
+    if (!isSubmit(b)) return;
     const form = document.querySelector('input[type="email"], #email, input[name="email"], input[type="file"]');
     const mine = !g.__lazyPick || g.__lazyPick.own();
     if (!mine && window === window.top && !/icims/i.test(location.hostname)) {
@@ -761,7 +780,7 @@
       e.preventDefault();
       e.stopImmediatePropagation();
       // The filler presses again by itself meanwhile: one press is enough.
-      if (!waiting) { waiting = true; g.__lazyTailor.wait().then(() => { waiting = false; const x = b.isConnected ? b : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((y) => visible(y) && SUBMIT.test((y.textContent || y.value || "").replace(/\s+/g, " ").trim())); try { if (x) x.click(); } catch (z) {} }, () => { waiting = false; }); }
+      if (!waiting) { waiting = true; g.__lazyTailor.wait().then(() => { waiting = false; const x = b.isConnected ? b : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((y) => visible(y) && isSubmit(y)); try { if (x) x.click(); } catch (z) {} }, () => { waiting = false; }); }
       return;
     }
     if (held === location.href) return;
@@ -782,7 +801,7 @@
       assist("site shows required fields").then((n) => {
         // LazyApply had pressed Submit and something was repaired since: press it once more.
         if (!n || !pressedAt || again >= 2 || !running || !pressed) return;
-        const b = pressed.isConnected ? pressed : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((x) => visible(x) && SUBMIT.test((x.textContent || x.value || "").replace(/\s+/g, " ").trim()));
+        const b = pressed.isConnected ? pressed : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((x) => visible(x) && isSubmit(x));
         if (b && !todo().length && !cvFields().some((x) => x.need && !x.attached)) { again++; log("info", "repaired what the site asked for: Submit pressed again"); b.click(); }
       });
     } }, 2000);

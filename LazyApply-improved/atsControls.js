@@ -775,6 +775,17 @@
     }
   }
 
+  // Greenhouse writes its Submit button in the job's language ("Bewerbung
+  // einreichen"); looked for in English only, those jobs were left before a
+  // single question was filled. The form's own submit button is it.
+  function isSubmit(b) {
+    try {
+      if (!/(^|\.)greenhouse\.io$/i.test(location.hostname) || !b || b.tagName !== "BUTTON" || b.getAttribute("type") !== "submit" || !(b.innerText || "").trim()) return false;
+      const f = b.closest("form");
+      return !!(f && f.querySelector("#first_name, #email") && b.getClientRects().length);
+    } catch (e) { return false; }
+  }
+
   // The application form is already open (another tab of the page was
   // switched to it, or the site shows the form straight away): fill it
   // instead of looking for an Apply button that is no longer there.
@@ -782,7 +793,7 @@
   function formOpen() {
     try {
       if (submittedPage() || !hasForm(document)) return false;
-      const submit = Array.prototype.some.call(document.querySelectorAll('button, input[type="submit"]'), (b) => b.offsetParent !== null && /submit|send application|apply now|^apply$/i.test((b.innerText || b.value || "").trim()));
+      const submit = Array.prototype.some.call(document.querySelectorAll('button, input[type="submit"]'), (b) => isSubmit(b) || (b.offsetParent !== null && /submit|send application|apply now|^apply$/i.test((b.innerText || b.value || "").trim())));
       if (!submit) return false;
       if (formOpened === location.href) return false; // once per page
       formOpened = location.href;
@@ -866,6 +877,44 @@
     }
     return false;
   }
+  // Greenhouse e-mailed a code "to confirm you're a human" after Submit. Typing
+  // it is your part: the tab comes to the front with the finished form and the
+  // run waits up to 3 minutes for the code and your Submit.
+  const codeBoxes = () => Array.from(document.querySelectorAll('input[id*="security-input"]')).filter((x) => x.getClientRects().length);
+  async function waitCode() {
+    const ms = self.__lazyCodeMs || 180000, end = Date.now() + ms;
+    const log = (l, m) => { try { if (self.__lazyDbg) self.__lazyDbg.log("job", l, m); } catch (e) {} };
+    const send = (m) => { try { chrome.runtime.sendMessage(m, () => void chrome.runtime.lastError); } catch (e) {} };
+    log("info", "Greenhouse e-mailed you a code after Submit: waiting for you to type it in");
+    send({ type: "LAZY_SHOW_TAB", why: "type the code Greenhouse e-mailed you" });
+    try { codeBoxes()[0].scrollIntoView({ block: "center" }); } catch (e) {}
+    for (let n = 0; Date.now() < end; n++) {
+      if (n % 10 === 0) {
+        send({ type: "LAZY_TAILOR_HOLD" });
+        try { chrome.storage.local.get("automationTabId", (r) => { if (r && r.automationTabId) send({ type: "AUTOMATION_CONTROL_TAB", tabId: r.automationTabId, message: { atsForm: true, automationControlMessageMain: "Greenhouse e-mailed you a code", automationControlMessage: "Type the newest code into the form and press Submit. Moving on in " + Math.max(0, Math.ceil((end - Date.now()) / 1000)) + " s if not.", automationControlProgressBar: true } }); }); } catch (e) {}
+      }
+      await new Promise((r) => setTimeout(r, Math.min(1000, ms / 5)));
+      if (confirmedPage(document)) return true;
+    }
+    return false;
+  }
+  // "There was an error processing your application. Please try again.":
+  // nothing was sent, and the site asks for one more press. One, not more.
+  const TRY_AGAIN = /error processing your application.{0,20}try again/i;
+  async function pressAgain() {
+    const b = Array.from(document.querySelectorAll("button")).find(isSubmit);
+    if (!b) return;
+    try { chrome.runtime.sendMessage({ type: "LAZY_TAILOR_HOLD" }, () => void chrome.runtime.lastError); } catch (e) {}
+    await new Promise((r) => setTimeout(r, self.__lazyAgainMs || 8000));
+    if (confirmedPage(document) || b.disabled || !b.isConnected) return;
+    try { if (self.__lazyDbg) self.__lazyDbg.log("job", "info", "Greenhouse could not process the application and asked to try again: Submit pressed once more"); } catch (e) {}
+    b.click();
+    await new Promise((r) => setTimeout(r, Math.min(3000, self.__lazyAgainMs || 3000)));
+    for (let t = 0; t < 25000; t += 500) {
+      if (confirmedPage(document) || codeBoxes().length || TRY_AGAIN.test(noConfirmReason(document))) return;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   // The page's own second pass (ghFix.js) held Submit to finish the form and
   // has not sent it yet, or sent it only seconds ago: wait for it (at most
   // 45 s) before judging the page.
@@ -897,7 +946,10 @@
         } catch (e) { old(); }
       });
     }
-    const reason = noConfirmReason(document);
+    const again = () => noConfirm(fallback);
+    if (codeBoxes().length && !noConfirm.code) { noConfirm.code = true; return waitCode().then(again, again); }
+    const reason = codeBoxes().length ? "Not sent: Greenhouse e-mailed a code to confirm you are a person, and it was not typed in within 3 minutes. Apply by hand or run this job again while you are at the computer." : noConfirmReason(document);
+    if (TRY_AGAIN.test(reason) && !noConfirm.pressed) { noConfirm.pressed = true; return pressAgain().then(again, again); }
     // Nothing on the page says why: the site is still answering (Lever, 21 Dec
     // run: the page was already leaving for the answer when it was judged
     // after 10 s). Give it up to 40 s more before the job is dropped.
@@ -1153,5 +1205,5 @@
   }
   g.__lazyPictureBox = pictureBox;
 
-  g.__lazyAts = { pressTook, pressed, wdStart, wdPopup, softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
+  g.__lazyAts = { isSubmit, pressTook, pressed, wdStart, wdPopup, softError, appliedPage, formOpen, submittedPage, jobSubmitted, rememberProfile, referralInfo, pageNotFound, applyRetry, applyWait, pageJobMeta, jobMetaFromText, jobMetaFromLd, ownMail, emailGate, emailOutcome, emailLog, jobIdFromText, jobIdFromLd, pageJobId, captureJobId, findPeopleFetch, accountPassword, workdayEmailReady, workdayAccount, saveWorkdayAccount, icimsFallback, norm, similarity, matchIndex, bestNode, sharesWord, closeList, setSpin, setDateParts, submittedMark, textOf, noConfirm, noConfirmReason, version: 1 };
 })();

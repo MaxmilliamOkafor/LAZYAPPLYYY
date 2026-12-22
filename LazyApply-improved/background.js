@@ -1521,7 +1521,7 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
     try {
       await chrome.tabs.update(tab.id, { active: true });
       if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true, drawAttention: true });
-      if (self.LazyDebug) self.LazyDebug.log("job", "info", "Brought tab " + tab.id + " forward: it needs you to tick \"Verify you are human\"");
+      if (self.LazyDebug) self.LazyDebug.log("job", "info", "Brought tab " + tab.id + " forward: it needs you to " + (request.why ? String(request.why).slice(0, 80) : "tick \"Verify you are human\""));
       sendResponse({ ok: true });
     } catch (e) { sendResponse({ ok: false }); }
   })();
@@ -2055,12 +2055,43 @@ async function backToApplication(tabId, url, link, idx) {
   await chrome.tabs.update(tabId, { url: v.url });
   return true;
 }
+// A Greenhouse job whose link jumps to the company's own site (Dropbox, Stripe,
+// Coinbase ...; 28 of 253 jobs on 22 Dec): the form that site shows in a frame
+// has its own Greenhouse address, which is opened instead. Once per job.
+// Returns "opened", "gone" (Greenhouse has no such form any more) or "".
+const ghFormTried = {}; // key: when
+const GH_FORM_AGAIN = 20 * 60000; // a later run may open it again
+function greenhouseFormUrl(jobUrl) {
+  const m = /^https:\/\/(?:job-boards|boards)(\.eu)?\.greenhouse\.io\/([^/?#]+)\/jobs\/(\d+)/i.exec(String(jobUrl || ""));
+  return m && m[2] !== "embed" ? "https://job-boards" + (m[1] || "") + ".greenhouse.io/embed/job_app?for=" + m[2] + "&token=" + m[3] : "";
+}
+async function openGreenhouseForm(tabId, link, idx) {
+  const form = greenhouseFormUrl(link && link.url);
+  if (!form || link.status === "completed" || link.status === "submit_clicked" || link.currentState === "submit_clicked") return "";
+  const key = "ghForm_" + tabId + "_" + idx + "_" + form.slice(-60);
+  let at = ghFormTried[key] || 0;
+  if (!at && chrome.storage.session) { try { at = (await chrome.storage.session.get(key))[key] || 0; } catch (e) {} }
+  if (Date.now() - at < GH_FORM_AGAIN) return "";
+  ghFormTried[key] = Date.now();
+  if (chrome.storage.session) chrome.storage.session.set({ [key]: Date.now() }).catch(() => {});
+  try {
+    const r = await fetch(form, { credentials: "omit", signal: AbortSignal.timeout(10000) });
+    if (r.status === 404 || r.status === 410) return "gone";
+  } catch (e) {} // cannot tell: the page itself will
+  if (self.LazyDebug) self.LazyDebug.log("job", "info", "The link went to the company's own site: opening Greenhouse's form for this job instead", null, { tab: tabId });
+  await chrome.tabs.update(tabId, { url: form });
+  return "opened";
+}
+const GH_GONE = "Job closed: Greenhouse no longer has a form for it";
+globalThis.openGreenhouseForm = openGreenhouseForm;
+globalThis.greenhouseFormUrl = greenhouseFormUrl;
+globalThis.GH_GONE = GH_GONE;
 globalThis.noteWorkdayApply = noteWorkdayApply;
 globalThis.jobWasSent = jobWasSent;
 globalThis.backToApplication = backToApplication;
 globalThis.strayReason = (url) => strayReason(url);
 const strayReason = (url) => /maintenance-page/i.test(url) ? "Stuck: Workday opened its maintenance page" : WD_STRAY.test(url) ? "Stuck: Workday opened the account page instead of the application (sign-in did not finish)" : "";
-async function skipToNextUrl(applicationState, tabId) {
+async function skipToNextUrl(applicationState, tabId, known) {
   console.log("Skipping current job");
 
   try {
@@ -2075,7 +2106,7 @@ async function skipToNextUrl(applicationState, tabId) {
 
     const { currentIndex, links } = applicationState;
     // Why the page is not handled, in words the run report and Debugger show.
-    let skipReason = "URL pattern not allowed";
+    let skipReason = known || "URL pattern not allowed";
     let workdayDone = false;
     try {
       const u = String((await chrome.tabs.get(tabId)).url || "");
@@ -2225,7 +2256,9 @@ chrome.tabs.onUpdated.addListener(async function (tabId, changeInfo, tab) {
               const still = (await chrome.storage.local.get("applicationState")).applicationState;
               if (!still || !still.isAutomationActive || still.currentIndex !== idx) return;
               if (await backToApplication(tabId, tab.url, (still.links || [])[idx], idx)) { skipOnce.key = ""; return; }
-              skipToNextUrl(state.applicationState, tabId);
+              const form = await openGreenhouseForm(tabId, (still.links || [])[idx], idx);
+              if (form === "opened") { skipOnce.key = ""; return; }
+              skipToNextUrl(state.applicationState, tabId, form === "gone" ? GH_GONE : "");
             }
           } catch (err) {
             console.error("Error checking tab:", err);

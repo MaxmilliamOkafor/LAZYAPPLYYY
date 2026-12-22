@@ -500,7 +500,7 @@
   // A past position only ("position held", "your current position"): a
   // question about the job applied for ("if you were offered the position",
   // JLL / Pfizer 9 Dec) is still an availability question.
-  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position held|(current|present|previous|last|former|most recent) (position|role|job)|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to)\b/;
+  const NOT_AVAIL = /\b(work experience|experience|employment|employer|job history|work history|position held|(current|present|previous|last|former|most recent) (position|role|job)|role held|previous|education|school|university|college|degree|course|study|studies|graduat\w*|attended|internship dates|mm yyyy|from to|(start|end) date (month|year))\b/;
   // "When are you available to start employment?" (UPS, 14 Dec 2026): the
   // job applied for, not a past one; "employment" there is no history word.
   const NEW_EMPLOYMENT = /\b(start|starting|begin|beginning|commence|commencing|take up|join(ing)?)( your| the| this| new| our)? (employment|work(ing)?|position|role|job)\b|\bemployment start\b/g;
@@ -612,7 +612,7 @@
   }
   // Questions answered from the extra standard answers.
   const PERMIT_HELD_Q = /\b(what|which) (type of |kind of )?(work |residence |residency )?(permit|visa|work authori[sz]ation)s?( (or |and )?(work |residence )?(permit|visa)s?)?( type)? (do|did) you (currently )?(hold|have)\b|\b(current|present) (visa|permit|immigration|residency|residence) (status|type)\b|^(visa|permit|immigration) status$/;
-  const HEARD_Q = /\bhow (did|do) you (first )?(hear|find|learn|come across)\b|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
+  const HEARD_Q = /\bhow (did|do) you (first |initially |originally )?(hear\b|(find|learn) (out )?(about|of) (us|this|the|our|your)\b|find (us|this|the|our)\b|come across\b|discover (us|this|the|our)\b)|^how did you (find out|learn)( about it)?$|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
   const DOB_Q = /\bdate of birth\b|\bbirth ?date\b|\bbirthday\b|^dob$|\bdob\b/;
   const BIRTH_COUNTRY_Q = /\b(country|place) of birth\b|\bbirth ?(country|place)\b|\bborn in\b.{0,20}\bcountry\b/;
   const REMOTE_Q = /\b(work(ing)?|role|position|job)\b.{0,30}\b(remote(ly)?|from home)\b|\bremote(ly)?\b.{0,40}\b(work|role|position|basis)\b/;
@@ -736,7 +736,7 @@
       try { page = norm(location.href + " " + document.title); } catch (e) {}
       return cur && cur.name && (" " + page + " ").includes(" " + cur.name + " ") ? "" : "N/A";
     }
-    if (HEARD_Q.test(t)) return STD.heardAbout || "Job board";
+    if (HEARD_Q.test(t) && t.split(" ").length <= 30 && !/^(please )?(describe|give|share|tell us about (a|an|your))\b/.test(t)) return STD.heardAbout || "Job board";
     // "What permit / visa do you currently hold?": none is needed where the
     // profile says the user may work; nothing when the profile does not say.
     if (PERMIT_HELD_Q.test(t)) {
@@ -957,12 +957,74 @@
     if (t.length < 100 && /\b(home|mailing|permanent|residential|residence)\b.{0,40}\baddress\b/.test(t) && !/\be ?mail\b|\bdifferent\b|\bsame\b/.test(t)) return addressAnswer("Home address", profile, null) || "";
     return "";
   }
+  // "Do you require a work permit ...?" / "Will you need sponsorship ... or can
+  // you work without it?": the need comes first, so Yes means it is needed.
+  function asksNeed(t) {
+    if (!/^(do|will|would) (you|your)\b/.test(t) || /\b(not|never) (need|require)\b/.test(t)) return false;
+    const need = t.search(/\b(need|require)\b/), wo = t.search(/\bwithout\b/);
+    return need >= 0 && (wo < 0 || need < wo);
+  }
+  const needsPermit = (t) => /\b(do|will|would) you\b.{0,50}\b(need|require)\b.{0,60}\b(work permit|visa|permission to work|work authori[sz]ation|right to work)\b/.test(t) && !/\b(have|hold)\b/.test(t) && !/\bwithout\b.{0,20}\b(need|requir)/.test(t);
+  // ---------------------------------------------------- where the user lives --
+  // 22 Dec 2026 run: for someone living in Ireland the AI picked "Alabama",
+  // "California", "AZ - Arizona" and "Ontario" as the state, "United Kingdom"
+  // as the current location and "1 - 2 years" lived in the United States.
+  // A list of states or countries gets the user's own, or its "Outside the
+  // US" / "Other" / "N/A" choice, or is left for the user. Never another place.
+  const STATES = ("alabama alaska arizona arkansas california colorado connecticut delaware florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new_hampshire new_jersey new_mexico new_york north_carolina north_dakota ohio oklahoma oregon pennsylvania rhode_island south_carolina south_dakota tennessee texas utah vermont virginia washington west_virginia wisconsin wyoming "
+    + "alberta british_columbia manitoba new_brunswick newfoundland nova_scotia ontario prince_edward_island quebec saskatchewan").split(" ").map((x) => x.replace(/_/g, " "));
+  const CA_FROM = STATES.indexOf("alberta");
+  const ABBR = new Set("al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy".split(" "));
+  const stateOf = (o) => { const n = norm(o); return STATES.find((s) => n === s || n.startsWith(s + " ") || n.endsWith(" " + s)) || (ABBR.has(n) ? n : ""); };
+  const NOT_HOME_Q = /\b(prefer\w*|willing\w*|open to|relocat\w*|interested|offices?|licen[sc]ed?|admitted|school|college|university|born|birth|travel|experience|clients?|customers?|territor\w*)\b/;
+  const LIVING_Q = /\b(states?|provinces?|resid\w*|live|living|located|based)\b/;
+  const LIVES_Q = /\b(where|which|what|in which)\b.{0,60}\b(based|located|live|living|reside|residing|residence|current location)\b|\b(are|do) you\b.{0,30}\b(based|located|living|live|residing|reside) in\b|^(your )?current (location|country)\b/;
+  const LIVED_Q = /\b(how (many|long)|years)\b.{0,80}\b(lived|resided|been living)\b/;
+  const OUTSIDE = [/\boutside\b|\b(not|non) (in |a |based in |located in |living in |residing in )?(the )?(us|u s|usa|united states)\b/, /^(not applicable|n a|na|does not apply|none)\b/, /^(other|international)\b/, /^i (do not|don t|am not)\b.{0,20}\b(live|reside|based|located|in)\b/];
+  function outsideOption(real) { for (const re of OUTSIDE) { const h = real.find((o) => re.test(norm(o)) && !stateOf(o)); if (h) return h; } return null; }
+  /** {hit} when the question is about where the user lives (hit null = left for the user), else null. */
+  function residence(t, profile, real) {
+    const home = canon(personal(profile).country || "");
+    if (!home || yesNoList(real) || !real.length) return null;
+    const states = real.filter(stateOf);
+    if (states.length >= 5 && LIVING_Q.test(t) && !NOT_HOME_Q.test(t)) {
+      const ca = states.filter((o) => STATES.indexOf(stateOf(o)) >= CA_FROM).length;
+      if (home === "united states" || (home === "canada" && ca)) return null;
+      return { hit: (REGION.test(t) && regionAnswer(profile, real)) || outsideOption(real) };
+    }
+    if (LIVED_Q.test(t)) { const c = countryNamed(t); return c && c !== home ? { hit: null } : null; }
+    if (LIVES_Q.test(t) && !NOT_HOME_Q.test(t)) {
+      const places = real.filter((o) => countryNamed(norm(o)));
+      if (places.length < 2) return null;
+      const own = real.find((o) => canon(o) === home) || real.find((o) => (" " + norm(o) + " ").replace(/ northern ireland /g, " ").includes(" " + home + " "));
+      const eu = EU.concat(EEA_EXTRA).includes(home);
+      return { hit: own || (eu && real.find((o) => /^(emea|europe)\b/.test(norm(o)))) || outsideOption(real) };
+    }
+    return null;
+  }
+  // Start / end month and year of the school entries on a Greenhouse form
+  // (start-year--0 ...): from the same school in the profile. They used to get
+  // the day you can start work ("22 January 2027", refused as a year).
+  const SCHOOL_DATE = /^(start|end)-(month|year)--(\d+)$/;
+  const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function schoolDate(id, profile) {
+    const m = SCHOOL_DATE.exec(String(id || ""));
+    if (!m) return null;
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean)[+m[3]];
+    const v = String((ed && (m[1] === "start" ? ed.startDate : ed.endDate)) || "").trim();
+    const y = (/\b(19|20)\d{2}\b/.exec(v) || [])[0] || "";
+    if (m[2] === "year") return y;
+    const iso = /^\d{4}-(\d{1,2})\b/.exec(v) || /^(\d{1,2})[\/-]\d{4}$/.exec(v);
+    if (iso) return MONTH_NAMES[+iso[1] - 1] || "";
+    return MONTH_NAMES.find((x) => new RegExp("\\b" + x.slice(0, 3), "i").test(v)) || "";
+  }
   function answerFor(q, profile, jobPlace) {
     const question = withHome(String((q && (q.question || q.label)) || ""), profile);
     const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
     const t = norm(question);
     if (!t || !opts.length) return null;
     const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
+    { const r = residence(t, profile, real); if (r) return r.hit; }
     // 0. Voluntary diversity questions.
     if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
     // 0. Total years of experience as ranges (Medtronic 9 Dec "0-1 / 1-4 /
@@ -994,7 +1056,9 @@
     if (HEARD_Q.test(t) && !STD.heardAbout) {
       const a = real.find((o) => /\bjob ?(boards?|sites?|portals?|search( engines?)?|platforms?|posting sites?)\b|\bworkable\b/.test(norm(o)))
         || real.find((o) => /\b(online|internet|web ?site)\b/.test(norm(o)) && !/\b(career|company)\b/.test(norm(o)))
-        || real.find((o) => /^other\b/.test(norm(o)));
+        || real.find((o) => /^other\b/.test(norm(o)))
+        // The run opens the company's own careers page. Never "Referral": nobody referred you.
+        || real.find((o) => /\b(careers?|company|corporate) ?(web ?)?(site|page|website)\b/.test(norm(o)));
       if (a) return a;
     }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) { const a = closest(real, STD.birthCountry); if (a) return a; }
@@ -1086,7 +1150,7 @@
         const own = reg ? norm(STD["auth" + reg]) : "";
         if (own === "yes" || own === "no") {
           // "Do you NEED a work permit / visa to work in ...?" asks it the other way round.
-          const inverted = /\b(do|will|would) you (need|require)\b/.test(t) && !/\b(have|hold)\b/.test(t);
+          const inverted = needsPermit(t);
           const ok = own === "yes" ? !inverted : inverted;
           const a = ok ? YES(opts) : NO(opts);
           if (a) return a;
@@ -1107,7 +1171,8 @@
       }
       if (yes === null && r.visa === "need sponsorship" && !r.known) yes = false;
       if (yes === null) return commonAnswer(q, question, t, profile, jobPlace, opts, real);
-      return yes ? YES(opts) || null : NO(opts) || null;
+      // "Do you require a work permit or visa?": someone free to work there does not.
+      return (needsPermit(t) ? !yes : yes) ? YES(opts) || null : NO(opts) || null;
     }
     // 3. Visa sponsorship needed: from the profile's visa requirement.
     if (SPONSOR.test(t)) {
@@ -1127,7 +1192,7 @@
       if (needs === null) return null;
       // "Can you work here WITHOUT sponsorship?" asks the opposite way round:
       // not needing sponsorship is a Yes there.
-      const inverted = /\bwithout\b.{0,60}\bsponsor/.test(t) || /\b(do not|don t|will not|won t|never) (need|require)\b.{0,40}\bsponsor/.test(t);
+      const inverted = (/\bwithout\b.{0,60}\bsponsor/.test(t) && !asksNeed(t)) || /\b(do not|don t|will not|won t|never) (need|require)\b.{0,40}\bsponsor/.test(t);
       return (inverted ? !needs : needs) ? YES(opts) || null : NO(opts) || null;
     }
     // Of working age: anyone with a job history or a degree in the profile is.
@@ -1537,6 +1602,16 @@
         }
       } catch (e) {}
       const before = q && q.answer;
+      // School dates of a Greenhouse form: the profile's, never the AI's.
+      {
+        const id = String((q && q.element && q.element.id) || ""), d = schoolDate(id, profile);
+        if (d !== null) {
+          const opts = (Array.isArray(q.options) ? q.options : []).map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o));
+          q.answer = (d && (opts.find((o) => norm(o) === norm(d)) || d)) || null;
+          try { if (self.__lazyDbg) self.__lazyDbg.log("ai", d ? "info" : "warn", 'Answer for "' + String(q.question || "").slice(0, 60) + '": ' + (d ? JSON.stringify(d) + " (this school in your profile)" : "left for you (your profile has no such date for this school)")); } catch (x) {}
+          continue;
+        }
+      }
       let why = "AI answer kept";
       let tmpOpts = false;
       try {
@@ -1621,6 +1696,13 @@
         const ours = answerFor(q, profile, place);
         const opts = q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o));
         const nq = norm(q.question);
+        // Where you live is never the AI's guess.
+        {
+          const r = residence(nq, profile, opts.filter(Boolean).filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim())));
+          if (r) { q.answer = r.hit; why = r.hit ? "where you live, from your profile" : "where you live: the list does not have it, left for you"; continue; }
+        }
+        // Nobody referred you unless you said so.
+        if (HEARD_Q.test(nq) && !STD.heardAbout && /\b(referr\w*|referral|employee|friend|recruiter|agency|conference|career fair|university)\b/.test(norm(q.answer))) { q.answer = ours || null; why = "no one referred you"; continue; }
         // A status the profile does not give is not left to the AI's guess.
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
         if (ours && (WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || NONCOMPETE_Q.test(nq) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
@@ -1663,6 +1745,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
+  g.__lazyAnswers = { residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);

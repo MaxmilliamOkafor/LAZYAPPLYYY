@@ -702,6 +702,8 @@
             };
             if (!run || !run.workers[tabId] || run.workers[tabId].idx !== idx) return;
             if (g.backToApplication && (await g.backToApplication(tabId, url, await now(), idx))) return;
+            const form = g.openGreenhouseForm ? await g.openGreenhouseForm(tabId, await now(), idx) : "";
+            if (form === "opened") return;
             await serial(async () => {
               if (!run || !run.workers[tabId] || run.workers[tabId].idx !== idx) return;
               const link = run.master.links[idx];
@@ -716,7 +718,7 @@
               await finishJob(tabId, {
                 status: "skipped",
                 list: "skippedLinks",
-                entry: { url: link.url, timestamp: new Date().toISOString(), reason: (g.strayReason && g.strayReason(url)) || "URL pattern not allowed" },
+                entry: { url: link.url, timestamp: new Date().toISOString(), reason: (g.strayReason && g.strayReason(url)) || (form === "gone" ? g.GH_GONE : "URL pattern not allowed") },
               });
             });
           }

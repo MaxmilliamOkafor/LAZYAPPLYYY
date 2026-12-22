@@ -164,7 +164,7 @@
     if (Array.isArray(v)) return v.map((x) => mask(x, extra));
     if (v && typeof v === "object") {
       const o = {};
-      for (const k of Object.keys(v)) o[k] = PRIVATE_KEY.test(k) && (typeof v[k] === "number" || (typeof v[k] === "string" && v[k])) ? "[private]" : mask(v[k], extra);
+      for (const k of Object.keys(v)) o[/@/.test(k) ? maskString(k, extra) : k] = PRIVATE_KEY.test(k) && (typeof v[k] === "number" || (typeof v[k] === "string" && v[k])) ? "[private]" : mask(v[k], extra);
       return o;
     }
     return v;

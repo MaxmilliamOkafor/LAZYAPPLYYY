@@ -62,6 +62,16 @@
     return k ? inCountry[0] || null : same.length === 1 ? same[0] : null;
   }
 
+  // A suggestion chosen by LazyApply's server is taken only when it is the
+  // user's own town or county in their own country ("Tuam, Ireland" once came
+  // back as "National University of Ireland, Galway, Ireland").
+  function cityOk(text, city, state, country) {
+    const first = norm(String(text).split(",")[0]), all = " " + norm(text) + " ", c = norm(city), k = norm(country);
+    const county = (x) => norm(x).replace(/^(county|co) /, "");
+    if (k && !all.includes(" " + k + " ")) return false;
+    return !!c && (first === c || (" " + first + " ").includes(" " + c + " ") || (!!norm(state) && county(first) === county(state)));
+  }
+
   // Clicks made by LazyApply go through its own copy of these functions (each
   // extension and the page have their own), so anything else is not ours.
   let own = 0;
@@ -143,5 +153,5 @@
     }
     return false;
   }
-  g.__lazyPick = { pick, pickBox, pickEl, pickCity, own: () => own > 0, captcha, waitCaptcha, busy, waitSubmitting, norm };
+  g.__lazyPick = { pick, pickBox, pickEl, pickCity, cityOk, own: () => own > 0, captcha, waitCaptcha, busy, waitSubmitting, norm };
 })();
