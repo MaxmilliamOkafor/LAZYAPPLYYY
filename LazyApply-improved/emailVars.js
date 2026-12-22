@@ -299,7 +299,11 @@
   function dialled(n, code) {
     if (!n || /^\+/.test(n)) return n;
     var d = /_(\d{1,4})$/.exec(String(code || ""));
-    return d ? "+" + d[1] + " " + n.replace(/^0/, "") : n;
+    if (!d) return n;
+    // Already written with the country code, without the "+" ("353850000000").
+    var digits = String(n).replace(/\D/g, "");
+    if (digits.indexOf(d[1]) === 0 && digits.length >= d[1].length + 9) return "+" + d[1] + " " + digits.slice(d[1].length);
+    return "+" + d[1] + " " + String(n).replace(/^0/, "");
   }
   function senderEmail(emailOptions, id) {
     try {

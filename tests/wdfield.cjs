@@ -36,8 +36,11 @@ async function run(b, body, act) {
   ok(r[0] === '', 'E a different subject added (Robotics) emptied: ' + r);
   r = await run(b, edu(1, 'Imperial College London', 'Computer and Information Science'), (p) => p.click('#education-1--fieldOfStudy'));
   ok(r[0] === 'Computer and Information Science', 'F a person\'s choice kept: ' + r);
-  r = await run(b, edu(2, 'University of Derby', 'Actuarial Science') + edu(1, 'Imperial College London', 'Computer Science'));
-  ok(r[0] === '' && r[1] === '', 'G matched by school name, not order: ' + r);
+  // Derby listed first on the page: its "Artificial Intelligence" fits the
+  // Imperial AI/ML master's but not Derby's Computer Science, so it is emptied
+  // only when the box is matched to its school by name, not by position.
+  r = await run(b, edu(2, 'University of Derby', 'Artificial Intelligence') + edu(1, 'Imperial College London', 'Machine Learning'));
+  ok(r[0] === 'Machine Learning' && r[1] === '', 'G matched by school name, not order: ' + r);
   await b.close();
   console.log('wdfield: ' + pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

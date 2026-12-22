@@ -36,6 +36,9 @@ const html = '<html><body><form><input type="email" value="a@b.c"><button type="
   await pg.goto('https://example.test/job2');
   await pg.evaluate(() => { window.__sent = []; window.chrome = { storage: { local: { get: (k, cb) => cb({}), set: () => {} }, onChanged: { addListener: () => {} } }, runtime: { sendMessage: (m, cb) => { window.__sent.push(m); cb && cb({ skipped: true }); }, onMessage: { addListener: () => {} }, getURL: (x) => x } }; });
   for (const f of ['pickFix.js', 'atsControls.js']) await pg.addScriptTag({ content: fs.readFileSync(ext + '/' + f, 'utf8') });
+  // v0.10.5 gives a quiet page up to 40 s more for the site's answer; the
+  // wait is cut short here (slowanswer.cjs tests the wait itself).
+  await pg.evaluate(() => { self.__lazySlowMs = 500; });
   const t0 = Date.now();
   await pg.evaluate(() => self.__lazyAts.noConfirm(() => {}));
   const k = await pg.evaluate(() => window.__sent.filter((m) => m.type === 'LAZY_STUCK_SKIP').map((m) => m.kind));
