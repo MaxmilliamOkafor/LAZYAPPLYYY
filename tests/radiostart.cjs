@@ -4,7 +4,7 @@ global.self = globalThis;
 const A = require(ext + '/answerFix.js');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
-const prof = { resume_data: { personalInformation: { city: 'Lucan', country: 'Ireland', citizenship: 'Irish' }, miscellaneous: { authorisedToWork: ['Ireland', 'United Kingdom', 'United States', 'Canada', 'EU'] } } };
+const prof = { resume_data: { personalInformation: { city: 'Swords', country: 'Ireland', citizenship: 'Irish' }, miscellaneous: { authorisedToWork: ['Ireland', 'United Kingdom', 'United States', 'Canada', 'EU'] } } };
 const radio = (question, opts, answer) => { const x = { type: 'radio', question, mainElement: [null, opts], answer }; A.fix([x], prof); return x; };
 let x = radio('If you were to receive an offer from us today, how soon can you start?', ['Tomorrow', 'Within 7 days', 'Within 14 days', 'Within 1 month', 'Within 2 months', 'More than 2 months'], 'Within 14 days');
 ok(x.answer === 'Within 1 month', 'Rwazi start -> ' + x.answer);

@@ -38,7 +38,7 @@
   const g = typeof globalThis !== "undefined" ? globalThis : window;
   if (g.__lazyStuck) return;
 
-  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000, jobMax: 20 * 60000 };
+  const STUCK = { tick: 3000, stall: 45000, error: 25000, busyError: 60000, busy: 12000, sameStep: 240000, aiMax: 150000, dead: 8000, auth: 30000, authMax: 120000, authError: 10000, hands: 60000, required: 30000, blank: 12000, jobMax: 20 * 60000 };
   const WD_HOST = /(^|\.)(myworkdayjobs|myworkdaysite|myworkday)\.com$/i;
   const OTHER_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|icims\.com|rippling\.com|smartrecruiters\.com)$/i;
   const SITE_NAME = [[/greenhouse/i, "Greenhouse"], [/lever/i, "Lever"], [/ashby/i, "Ashby"], [/icims/i, "iCIMS"], [/rippling/i, "Rippling"], [/smartrecruiters/i, "SmartRecruiters"], [/workday/i, "Workday"]];
@@ -146,11 +146,13 @@
     // automation last typed / clicked there, whichever is later, saying why.
     if (p.auth && s.refused && now - Math.max(s.refusedSince, s.busy) >= STUCK.authError && now - s.hands >= STUCK.hands) return "sign-in / sign-up error: " + s.refused.slice(0, 100);
     if (now - s.hands < STUCK.hands) return "";
+    // An AI answer on its way (or just in, about to be typed) is progress.
+    const ai = !p.auth && s.ai ? s.ai : -Infinity;
     if (p.dead) { if (s.deadSince == null) s.deadSince = now; if (now - s.deadSince >= STUCK.dead) return p.dead; } else s.deadSince = null;
     if (p.errors) {
       if (p.errors !== s.errText) { s.errText = p.errors; s.errSince = now; }
       if (p.auth && now - s.errSince >= STUCK.authError) return "sign-in / sign-up error: " + p.errors.slice(0, 80);
-      if (now - Math.max(s.errSince, s.moved) >= (busy ? STUCK.busyError : STUCK.error)) return "same error for " + (busy ? 60 : 25) + " s: " + p.errors.slice(0, 80);
+      if (now - Math.max(s.errSince, s.moved, ai) >= (busy ? STUCK.busyError : STUCK.error)) return "same error for " + (busy ? 60 : 25) + " s: " + p.errors.slice(0, 80);
     } else { s.errText = ""; s.errSince = null; }
     // 30 s with neither the screen changing nor the automation typing / clicking
     // there, or 2 min on sign-in screens in total (a create-account loop).
@@ -161,7 +163,7 @@
     }
     // Only the automation's own activity kept it going: cap it per step.
     if (!p.auth && p.step != null && now - s.moved >= STUCK.stall && now - s.stepSince >= STUCK.sameStep) return "same step for 4 min";
-    if (now - Math.max(s.moved, p.auth ? -Infinity : s.busy) >= STUCK.stall) return "no progress for 45 s";
+    if (now - Math.max(s.moved, ai, p.auth ? -Infinity : s.busy) >= STUCK.stall) return "no progress for 45 s";
     return "";
   }
 
@@ -175,8 +177,17 @@
     // Counted from when the automation last typed / clicked on the page: Ashby
     // and Greenhouse show "required" errors as soon as the form opens, and
     // jobs were left ~35 s in while LazyApply was still filling them.
-    if (now - Math.max(s.errSince, s.moved, s.busy) >= STUCK.required) return "required question left unanswered: " + p.required.slice(0, 100);
+    if (now - Math.max(s.errSince, s.moved, s.busy, s.ai || -Infinity) >= STUCK.required) return "required question left unanswered: " + p.required.slice(0, 100);
     return "";
+  }
+
+  // When the AI was last at work for this page: now while a request is open
+  // (for up to 150 s), else when the last one ended.
+  function aiSeen(now) {
+    const a = g.__lazyAi;
+    if (!a) return -Infinity;
+    if (a.open > 0) return Math.min(now, a.since + STUCK.aiMax);
+    return a.last || -Infinity;
   }
 
   function fresh(now) {
@@ -285,7 +296,7 @@
       let why = s.early || "";
       let p = null;
       if (!why)
-      try { p = probe(document); why = (wd ? step : stepOther)(s, p, Date.now()); } catch (e) { return; }
+      try { p = probe(document); s.ai = aiSeen(Date.now()); why = (wd ? step : stepOther)(s, p, Date.now()); } catch (e) { return; }
       if (wd && p && p.submitted && !s.heldCleared) { s.heldCleared = true; errorHold.clear(location.hostname); }
       if (wd && p && !why && p.pageError === "banner") retryNext(p);
       if (!why) return;
@@ -796,6 +807,6 @@
     }, 1000);
   }
 
-  g.__lazyStuck = { probe, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS, startReset, resetState, PW_REFUSED };
+  g.__lazyStuck = { probe, aiSeen, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS, startReset, resetState, PW_REFUSED };
   try { watch(); } catch (e) {}
 })();

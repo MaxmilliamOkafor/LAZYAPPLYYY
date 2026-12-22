@@ -27,7 +27,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
   for (let t = 0; t < 30 && !sent; t++) await pg.waitForTimeout(500);
   ok(sent > 0, 'Ashby went on to send the application (captcha / submit request seen)');
   const v = await pg.evaluate(() => ({ name: document.querySelector('#_systemfield_name').value, email: document.querySelector('#_systemfield_email').value }));
-  ok(v.name === 'Maxmilliam Okafor' && v.email === 'maxokafordev@gmail.com', 'filled ' + JSON.stringify(v));
+  ok(v.name === 'Alexander Example' && v.email === 'alex.example@example.com', 'filled ' + JSON.stringify(v));
   ok(!/thank you|application (was )?submitted/i.test(await pg.evaluate(() => document.body.innerText.slice(0, 600))), 'headless never completes (captcha)');
   await b.close();
   console.log(fail ? 'ashbypress: ' + pass + ' passed, ' + fail + ' failed' : 'ashbypress: ' + pass + ' passed, 0 failed');

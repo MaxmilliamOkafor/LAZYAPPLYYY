@@ -587,6 +587,9 @@
   // ------------------------------------------------------------- pages --
   const formEl = () => document.querySelector('form[data-ui="application-form"]') || [...document.querySelectorAll("form")].find((f) => f.querySelector('input[name="firstname"], input[name="email"]'));
   const SUCCESS_RE = /thank(s| you) for (applying|your application|your interest)|application (has been |was )?(submitted|received|sent)|we('|’)ve received your application|successfully applied/i;
+  // The page Workable itself opens once an application is in: ".../apply?success"
+  // (21 Dec run: such a job was written down as "No Submit button").
+  const sentPage = () => /[?&]success(=|&|$)/i.test(location.search) || !!document.querySelector('[data-ui="application-submitted"], [data-ui="success"]') || (!formEl() && SUCCESS_RE.test(document.body.innerText || ""));
   const CLOSED_RE = /(job|position|role) (is )?no longer (available|accepting|open)|this job (has )?(expired|closed)|page (you are looking for )?(was )?not found|not accepting applications/i;
   const ALREADY_RE = /already applied/i;
   // Workable's own refusal after Submit. It comes after many applications in
@@ -886,7 +889,17 @@
       if (missing.length) log("warn", "No answer for required: " + missing.join(" | "));
 
       if (captcha()) return leave("failed", "Workable showed a captcha (not solved by the automation)", "captcha");
-      const submit = [...document.querySelectorAll("button")].find((x) => visible(x) && (x.getAttribute("data-ui") === "application-form-submit" || /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")));
+      const applied = async () => {
+        await markCompleted(p);
+        log("info", "Applied");
+        await say("Application submitted", "Moving to the next job...", false);
+        await sleep(1500);
+        return nextJob();
+      };
+      // Submit by its name, else the form's own submit button (other languages).
+      const findSubmit = () => [...document.querySelectorAll("button")].find((x) => visible(x) && (x.getAttribute("data-ui") === "application-form-submit" || /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || ""))) || [...((formEl() || document.createElement("form")).querySelectorAll('button[type="submit"]'))].filter(visible).pop();
+      const submit = await waitFor(() => (sentPage() ? "sent" : findSubmit()), 12000, 500);
+      if (submit === "sent") { log("info", "Workable already shows this application as sent"); return applied(); }
       if (!submit) return leave("failed", "No Submit button on the Workable form", "submit");
       await say("Submitting...", "");
       const T = globalThis.__lazyTailor;
@@ -905,7 +918,7 @@
       }
       const outcome = await waitFor(() => {
         const now = text();
-        if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+        if (sentPage()) return "ok";
         // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
         if (SUCCESS_RE.test(now) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
         if (captcha()) return "captcha";
@@ -922,7 +935,7 @@
       let late = null;
       if (!outcome && stuckBtn()) {
         late = await waitFor(() => {
-          if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+          if (sentPage()) return "ok";
           if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
           if (humanCheck()) return "human";
           return stuckBtn() ? null : "moved";
@@ -949,11 +962,13 @@
         await sleep(20000);
         const before2 = text();
         const btn = submitBtn();
-        if (btn && btn.isConnected && visible(btn) && !btn.disabled) {
+        // The answer can come during the pause: never send it a second time.
+        if (sentPage()) again = "ok";
+        else if (btn && btn.isConnected && visible(btn) && !btn.disabled) {
           btn.click();
           const t2 = Date.now();
           again = await waitFor(() => {
-            if (document.querySelector('[data-ui="application-submitted"], [data-ui="success"]')) return "ok";
+            if (sentPage()) return "ok";
             if (SUCCESS_RE.test(text()) && (!SUCCESS_RE.test(beforeText) || !formEl())) return "ok";
             if (ALREADY_RE.test(text()) && !ALREADY_RE.test(before2)) return "ok";
             if (captcha()) return "captcha";

@@ -36,6 +36,7 @@
     /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?sites?\b/,
     /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?sites?\b|online/,
     /^other\b|^others\b/,
+    /\b(corporate|company|external) careers?\b/, // "External Career Site", cut or worded otherwise
   ];
   const NEVER = /refer|recruit|agency|head ?hunt|employee|friend|event|fair|university|campus|linkedin|facebook|twitter|instagram|social|newspaper|radio|tv|magazine|indeed|glassdoor|monster|seek|xing|stepstone/;
 
@@ -71,13 +72,54 @@
   }
   // Options that appeared after `before` (a list left open by another
   // question must not be read as this one's).
-  async function freshOptions(before, ms) {
+  // "No Items." is what Workday shows until the rows arrive, not a row.
+  const NO_ROWS = /^\s*no (items|results|matches)( found)?\.?\s*$/i;
+  async function freshOptions(before, ms, mine) {
+    const now = () => { const l = options().filter((o) => !before.has(o) && !NO_ROWS.test(o.textContent || "")); return mine ? mine(l) : l; };
     for (let t = 0; t < ms; t += 200) {
       await sleep(200);
-      const now = options().filter((o) => !before.has(o));
-      if (now.length) { await sleep(150); return options().filter((o) => !before.has(o)); }
+      if (now().length) { await sleep(150); return now(); }
     }
     return [];
+  }
+  const listOf = (o) => o.closest('[role="listbox"], [data-automation-id="activeListContainer"], [data-automation-id="responsiveMonikerPrompt"]');
+  // The rows of the list a button opened: the one it names, else the one that
+  // starts with "Select One". Several lists can be open while the application
+  // script fills the page ("County" was given the site's language menu).
+  function rowsOfButton(btn) {
+    return (l) => {
+      const id = btn.getAttribute("aria-controls") || btn.getAttribute("aria-owns");
+      const named = id && document.getElementById(id);
+      if (named) { const r = l.filter((o) => named.contains(o)); if (r.length) return r; }
+      const groups = [...new Set(l.map(listOf))].map((x) => l.filter((o) => listOf(o) === x));
+      if (groups.length < 2) return l;
+      const own = groups.filter((r) => /^select one$/i.test((r[0].textContent || "").trim()));
+      return own.length === 1 ? own[0] : [];
+    };
+  }
+  // The rows of a search list: a dropdown's list ("Select One, ...") open at
+  // the same time is another question's, and so is the site's own menu.
+  function rowsOfSearch(l) {
+    const groups = [...new Set(l.map(listOf))].map((x) => l.filter((o) => listOf(o) === x));
+    if (groups.length < 2) return l;
+    const own = groups.filter((r) => !r.some((o) => /^select one$/i.test((o.textContent || "").trim())) && !r.some((o) => /^(change email|delete my info\w*|english)$/i.test((o.textContent || "").trim())));
+    return own.length ? [].concat(...own) : l;
+  }
+  // Workday draws only the rows in view: scroll the list until one fits.
+  async function bestBelow(opts, skip) {
+    let sc = opts[0] && listOf(opts[0]) || (opts[0] && opts[0].parentElement);
+    while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
+    if (!sc || sc === document.body) return null;
+    const rows = () => options().filter((o) => sc.contains(o) && !(skip && skip(o)));
+    for (let n = 0; n < 60; n++) {
+      if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+      sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
+      sc.dispatchEvent(new Event("scroll", { bubbles: true }));
+      await sleep(150);
+      const hit = best(rows());
+      if (hit) return hit;
+    }
+    return null;
   }
   // Another question's list opened by the application script at the same
   // moment (Genesys, 14 Dec 2026: the Country list "Select One, Afghanistan,
@@ -85,6 +127,10 @@
   const COUNTRY = /^(select one|afghanistan|aland islands|albania|algeria|american samoa|andorra|angola|anguilla|argentina|armenia|australia|austria)$/;
   const foreignList = (opts) => opts.filter((o) => COUNTRY.test(norm(o.getAttribute("data-automation-label") || o.textContent))).length >= 3;
   function best(opts) {
+    // Your own standard answer first, whatever it is.
+    let own = "";
+    try { own = norm(g.__lazyAnswers && g.__lazyAnswers.STD && g.__lazyAnswers.STD.heardAbout); } catch (e) {}
+    if (own) { const h = opts.find((o) => norm(o.getAttribute("data-automation-label") || o.textContent) === own) || opts.find((o) => norm(o.getAttribute("data-automation-label") || o.textContent).startsWith(own + " ")); if (h) return h; }
     const named = opts.map((o) => ({ o, t: norm(o.getAttribute("data-automation-label") || o.textContent) })).filter((x) => x.t && !NEVER.test(x.t));
     for (const re of PREFER) {
       const hit = named.find((x) => re.test(x.t));
@@ -175,10 +221,10 @@
         if (!options().length) { box.focus(); press(box); }
         let opened = false;
         for (let level = 0; level < 3 && !chosen(f); level++) {
-          let opts = await freshOptions(before, 6000);
+          let opts = await freshOptions(before, 6000, rowsOfSearch);
           mark("r" + round + "L" + level + ": " + opts.map((o) => label(o).slice(0, 14)).join(","));
           // The list stayed open through Escape: read it as it is.
-          if (!opts.length && level === 0) opts = options();
+          if (!opts.length && level === 0) opts = rowsOfSearch(options());
           if (level === 0 && foreignList(opts)) {
             // Not this question's list: close it, wait for the other field to
             // settle and try again later (this try is not counted).
@@ -188,7 +234,8 @@
             break;
           }
           before = new Set(opts);
-          const pick = best(level === 0 ? opts.filter((o) => !doneCats.has(label(o))) : opts);
+          const done = level === 0 ? (o) => doneCats.has(label(o)) : null;
+          const pick = best(done ? opts.filter((o) => !done(o)) : opts) || (await bestBelow(opts, done));
           if (!pick) break;
           const text = label(pick);
           if (level === 0) doneCats.add(text);
@@ -362,7 +409,8 @@
       hit = await searchFor(box, q, (o) => { const h = byName(o); if (!h && !other) other = byOther(o); return h; });
       if (hit) break;
     }
-    if (!hit && !other && otherTyping <= started) {
+    if (!hit && otherTyping <= started) {
+      other = null; // a row from an earlier search now holds something else
       for (const q of ["Other", "Others"]) {
         other = await searchFor(box, q, byOther);
         if (other) break;
@@ -434,6 +482,9 @@
   const broaderFits = (picked, want) => COMPUTING.test(want) && BROADER.some((b) => norm(b) === norm(picked));
   function fieldFits(picked, want) {
     if (broaderFits(picked, want)) return true;
+    // "Other" is what pickField takes when the list has no such field. It was
+    // then emptied here as "not your field", and picked again, over and over.
+    if (OTHER_SCHOOL.test(String(picked || "").trim()) || /^others?\b/i.test(String(picked || "").trim())) return true;
     const a = fieldWords(picked), b = fieldWords(want);
     if (!a.length || !b.length) return true;
     return a.every((w) => b.includes(w)) || b.every((w) => a.includes(w));
@@ -561,7 +612,9 @@
       hit = await searchFor(box, q, (o) => { const h = byFit(o); if (!h && !other) other = byOther(o); return h; });
       if (hit) break;
     }
-    if (!hit && !other && otherTyping <= started) other = await searchFor(box, "Other", byOther);
+    // A row seen in an earlier search is no longer that row (Workday reuses its
+    // rows for the next results): "Other" is always searched for again.
+    if (!hit && otherTyping <= started) other = await searchFor(box, "Other", byOther);
     if (!hit && !other && COMPUTING.test(want)) {
       const byBroad = (opts) => { opts = mine(opts); for (const b of BROADER) { const o = opts.find((x) => norm(label(x)) === norm(b)); if (o) return o; } return null; };
       for (const q of ["Computer Science", "Computer and Information", "Information Technology"]) {
@@ -573,11 +626,30 @@
     const pick = hit || other;
     if (pick && otherTyping <= started) {
       const text = label(pick);
-      try { pick.scrollIntoView({ block: "nearest" }); } catch (e) {}
-      press(pick);
-      await sleep(700);
-      if (chosen(f)) {
-        log("info", '"Field of Study" set to "' + text.slice(0, 60) + '"' + (hit ? "" : " (" + want.slice(0, 50) + " is not in this list)"));
+      // Workday redraws the list while it filters and reuses its rows, so the
+      // row found can hold another field by the time it is pressed ("Other"
+      // pressed, "Artificial Intelligence and Robotics" taken). The row is read
+      // again once the list is still, and what the box holds is checked after.
+      let row = pick;
+      for (let k = 0, was = ""; k < 8; k++) {
+        const now = mine(options()).map(label).join("|");
+        if (k && now === was) break;
+        was = now;
+        await sleep(250);
+      }
+      row = mine(options()).find((o) => norm(label(o)) === norm(text)) || (pick.isConnected && norm(label(pick)) === norm(text) ? pick : null);
+      if (row) {
+        try { row.scrollIntoView({ block: "nearest" }); } catch (e) {}
+        press(row);
+        await sleep(700);
+      }
+      const took = chosen(f) ? pickedText(f) : "";
+      if (took && norm(took) !== norm(text) && !fieldFits(took, want)) {
+        log("warn", '"Field of Study": "' + text.slice(0, 60) + '" was pressed but the box took "' + took.slice(0, 60) + '"; taken out again');
+        unpick(f);
+        await sleep(400);
+      } else if (took) {
+        log("info", '"Field of Study" set to "' + took.slice(0, 60) + '"' + (hit ? "" : " (" + want.slice(0, 50) + " is not in this list)"));
         escKey(box);
         return true;
       }
@@ -658,7 +730,7 @@
       for (const it of list) {
         const before = new Set(options());
         press(it.btn);
-        const opts = await freshOptions(before, 3000);
+        const opts = await freshOptions(before, 3000, rowsOfButton(it.btn));
         const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
         const ans = texts.length ? A.answerFor({ question: it.q, options: texts, element: it.f }, profile || { resume_data: {} }, place) : null;
         const i = ans ? texts.indexOf(ans) : -1;
@@ -858,7 +930,7 @@
   // ---------------------------------------------------- work-history dates --
   // "My Experience": the From / To boxes of the jobs were filled one entry out
   // of step (a current job has no To box, and the later values moved up one:
-  // SolimHealth 08/2022 - 04/2021, Accenture 07/2022 - 07/2022), so Workday
+  // Initrode 08/2022 - 04/2021, Accenture 07/2022 - 07/2022), so Workday
   // refused the page ("Must end after start date", "From is required").
   // Each entry is matched to the profile job by its own Company / Job Title
   // and its dates are typed again from that job when they differ.
@@ -1318,7 +1390,7 @@
   }
 
   // "Address Line 2" holding what is already in the other boxes (NT, 9 Dec:
-  // "Lucan, Dublin, K78 Y940, Ireland"): emptied. A real second line (a flat
+  // "Swords, Dublin, K67 X000, Ireland"): emptied. A real second line (a flat
   // number the profile gives) is kept.
   function addressLine2() {
     const pi = (profile && profile.resume_data && profile.resume_data.personalInformation) || {};

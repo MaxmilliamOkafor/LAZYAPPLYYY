@@ -17,7 +17,7 @@ const LOGIN = '/en-US/x/login?redirect=' + encodeURIComponent(JOB);
 const page = (body) => '<html><body>' + body + '</body></html>';
 const signin = page(`<h2>Sign In</h2><div data-automation-id="signInContent">
 <div role="alert" id="msg">You may have entered the wrong email address or password or your account might be locked.</div>
-<input data-automation-id="email" value="maxokafordev@gmail.com"><input data-automation-id="password" type="password" value="old">
+<input data-automation-id="email" value="alex.example@example.com"><input data-automation-id="password" type="password" value="old">
 <div style="position:relative"><div data-automation-id="signInSubmitButton" role="button">Sign In</div></div>
 <button data-automation-id="createAccountLink">Create Account</button>
 <button data-automation-id="forgotPasswordLink" id="forgot">Forgot your password?</button></div>

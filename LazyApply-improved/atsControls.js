@@ -898,6 +898,20 @@
       });
     }
     const reason = noConfirmReason(document);
+    // Nothing on the page says why: the site is still answering (Lever, 21 Dec
+    // run: the page was already leaving for the answer when it was judged
+    // after 10 s). Give it up to 40 s more before the job is dropped.
+    if (/^No confirmation after Submit/.test(reason) && !noConfirm.slow) {
+      noConfirm.slow = true;
+      return (async () => {
+        try { chrome.runtime.sendMessage({ type: "LAZY_TAILOR_HOLD" }, () => void chrome.runtime.lastError); } catch (e) {}
+        for (let t = 0; t < (self.__lazySlowMs || 40000); t += 500) {
+          await new Promise((r) => setTimeout(r, 500));
+          if (confirmedPage(document) || !/^No confirmation after Submit/.test(noConfirmReason(document))) break;
+        }
+        return noConfirm(fallback);
+      })();
+    }
     try { if (self.__lazyDbg) { self.__lazyDbg.log("job", "warn", reason); self.__lazyDbg.snapshot("No confirmation: " + reason); self.__lazyDbg.flush(); } } catch (e) {}
     return new Promise((done) => {
       const old = () => { try { Promise.resolve(fallback && fallback()).then(done, done); } catch (e) { done(); } };

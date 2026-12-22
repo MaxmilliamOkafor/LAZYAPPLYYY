@@ -32,7 +32,7 @@ function stub(store) {
         get(k, cb) { const ks = Array.isArray(k)?k:[k]; const o={}; ks.forEach(x=>{ if(x in S) o[x]=JSON.parse(JSON.stringify(S[x])); }); setTimeout(()=>cb(o),1); },
         set(o, cb) { Object.assign(S, JSON.parse(JSON.stringify(o))); save(); cb && setTimeout(cb,1); },
         remove(k, cb) { (Array.isArray(k)?k:[k]).forEach(x=>delete S[x]); save(); cb && setTimeout(cb,1); } } } };
-    globalThis.__lazyResumeFetch = async () => ({ ok: true, json: async () => ({ data: { resumeId: 'r1', resumeName: 'P', resume_data: { personalInformation: { firstName: 'Max', lastName: 'Okafor', email: 'm@x.io', phone: '874261508', country: 'Ireland', city: 'Lucan' } } } }) });
+    globalThis.__lazyResumeFetch = async () => ({ ok: true, json: async () => ({ data: { resumeId: 'r1', resumeName: 'P', resume_data: { personalInformation: { firstName: 'Max', lastName: 'Example', email: 'm@x.io', phone: '850000000', country: 'Ireland', city: 'Swords' } } } }) });
   })();`;
 }
 const baseStore = (url, o) => { o = o || {}; const st = {

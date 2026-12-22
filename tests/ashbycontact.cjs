@@ -4,7 +4,7 @@
 const ext = process.argv[2];
 const { chromium } = require('playwright-core');
 const fs = require('fs');
-const prof = { resume_data: { personalInformation: { firstName: 'Maxmilliam', lastName: 'Okafor', email: 'maxokafordev@gmail.com', phoneNumber: '874261508', countryCode: 'ireland_353', city: 'Lucan', country: 'Ireland', citizenship: 'Ireland' }, miscellaneous: { linkedinUrl: 'https://www.linkedin.com/in/maxokafor/', githubUrl: 'https://github.com/MaxmilliamOkafor', portfolioUrl: 'https://maxmilliamlabs-ai.web.app/', authorisedToWork: ['Ireland', 'United Kingdom', 'United States', 'Germany', 'Canada'], visaRequirement: 'Not Required' } } };
+const prof = { resume_data: { personalInformation: { firstName: 'Alexander', lastName: 'Example', email: 'alex.example@example.com', phoneNumber: '850000000', countryCode: 'ireland_353', city: 'Swords', country: 'Ireland', citizenship: 'Ireland' }, miscellaneous: { linkedinUrl: 'https://www.linkedin.com/in/alex-example/', githubUrl: 'https://github.com/AlexExample', portfolioUrl: 'https://alex-example.example.com/', authorisedToWork: ['Ireland', 'United Kingdom', 'United States', 'Germany', 'Canada'], visaRequirement: 'Not Required' } } };
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 (async () => {
@@ -29,16 +29,16 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
       return { name: val('#_systemfield_name'), email: val('#_systemfield_email'), li: li ? li.value : '(no box)', auth: yn ? yn.textContent.trim() : null, submitted: /application (was )?submitted|thank/i.test(document.body.innerText.slice(0, 400)) };
     });
     console.log(' ', JSON.stringify(v), 'answered', n);
-    ok(v.name === 'Maxmilliam Okafor', 'name ' + v.name);
-    ok(v.email === 'maxokafordev@gmail.com', 'email ' + v.email);
-    ok(v.li === 'https://www.linkedin.com/in/maxokafor/', 'linkedin ' + v.li);
+    ok(v.name === 'Alexander Example', 'name ' + v.name);
+    ok(v.email === 'alex.example@example.com', 'email ' + v.email);
+    ok(v.li === 'https://www.linkedin.com/in/alex-example/', 'linkedin ' + v.li);
     ok(v.auth === auth, id.slice(0, 8) + ' auth ' + v.auth + ' wanted ' + auth);
     ok(!v.submitted, 'never submitted');
   }
   // the rules themselves
   const k = await pg.evaluate(() => ['Name', 'Full Name', 'First name', 'Surname', 'E-mail address', 'LinkedIn Profile URL', 'Phone number', 'Referrer name', 'Reference email', 'Name of current employer', 'GitHub', 'Website'].map((q) => window.__lazyGhFix.contactKind(q)));
   ok(JSON.stringify(k) === JSON.stringify(['name', 'name', 'first', 'last', 'email', 'linkedin', 'phone', '', '', '', 'github', 'website']), 'kinds ' + JSON.stringify(k));
-  ok(await pg.evaluate(() => window.__lazyGhFix.contactValue('phone')) === '+353874261508', 'phone value');
+  ok(await pg.evaluate(() => window.__lazyGhFix.contactValue('phone')) === '+353850000000', 'phone value');
   await b.close();
   console.log(fail ? fail + ' failed, ' + pass + ' passed' : 'all ' + pass + ' ashbycontact checks pass');
 })().catch((e) => { console.log('ERROR ' + e.message); process.exit(1); });

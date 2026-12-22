@@ -47,7 +47,7 @@ for (const file of ['answerFix.js', 'atsAutomation.bundle.js']) {
     { question: 'Role Description', type: 'textarea', element: box('workExperience-28--roleDescription', 'Designed the payments platform for a retail bank.', 'TEXTAREA'), answer: "Held primary on-call responsibility... for Meta's ads" },
     { question: 'Month', type: 'text', element: box('workExperience-15--startDate-dateSectionMonth-input', '8'), answer: '1' },
     { question: 'Year', type: 'text', element: box('workExperience-15--startDate-dateSectionYear-input', '2022'), answer: '2023' },
-    { question: 'Location', type: 'text', element: box('workExperience-45--location', ''), answer: 'Lucan, Ireland' },
+    { question: 'Location', type: 'text', element: box('workExperience-45--location', ''), answer: 'Swords, Ireland' },
     { question: 'School or University*', type: 'text', element: box('education-160--school', 'Imperial College London'), answer: 'University of Derby' },
     { question: 'What is your current job title?', type: 'text', element: box('input-77', ''), answer: 'Engineer' },
   ];

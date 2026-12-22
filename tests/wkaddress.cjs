@@ -49,7 +49,7 @@ function stub(store) {
         get(k, cb) { const ks = Array.isArray(k)?k:[k]; const o={}; ks.forEach(x=>{ if(x in S) o[x]=JSON.parse(JSON.stringify(S[x])); }); setTimeout(()=>cb(o),1); },
         set(o, cb) { Object.assign(S, JSON.parse(JSON.stringify(o))); cb && setTimeout(cb,1); },
         remove(k, cb) { (Array.isArray(k)?k:[k]).forEach(x=>delete S[x]); cb && setTimeout(cb,1); } } } };
-    globalThis.__lazyResumeFetch = async () => ({ ok: true, json: async () => ({ data: { resumeId: 'r1', resumeName: 'P', resume_data: { personalInformation: { firstName: 'Max', lastName: 'Okafor', email: 'm@x.io', phone: '874261508', country: 'Ireland', city: 'Lucan', address: '37 Newnham Rd', state: 'Co. Dublin' }, additionalContext: 'Career goals: senior roles. Employment history: no gaps.' } } }) });
+    globalThis.__lazyResumeFetch = async () => ({ ok: true, json: async () => ({ data: { resumeId: 'r1', resumeName: 'P', resume_data: { personalInformation: { firstName: 'Max', lastName: 'Example', email: 'm@x.io', phone: '850000000', country: 'Ireland', city: 'Swords', address: '37 Sample Rd', state: 'Co. Dublin' }, additionalContext: 'Career goals: senior roles. Employment history: no gaps.' } } }) });
   })();`;
 }
 const baseStore = (url) => Object.assign({
@@ -70,8 +70,8 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
   const r = await page.evaluate(() => ({ v: window.__vals || [], S: window.__S }));
   const [first, last, email, address, headline, summary] = r.v;
   ok(!/Career goals|Employment history/.test(summary || ''), 'private Additional Context never put in Summary: ' + summary);
-  ok(address === '37 Newnham Rd, Lucan, Co. Dublin, Ireland', 'address from the profile, not the IP guess: ' + address);
-  ok(first === 'Max' && last === 'Okafor' && email === 'm@x.io', 'name and e-mail from the profile: ' + [first, last, email].join(' | '));
+  ok(address === '37 Sample Rd, Swords, Co. Dublin, Ireland', 'address from the profile, not the IP guess: ' + address);
+  ok(first === 'Max' && last === 'Example' && email === 'm@x.io', 'name and e-mail from the profile: ' + [first, last, email].join(' | '));
   ok(headline === 'Data person', 'headline already filled is kept: ' + headline);
   ok(r.S.applicationState.links[0].status === 'completed', 'applied: ' + r.S.applicationState.links[0].status);
 

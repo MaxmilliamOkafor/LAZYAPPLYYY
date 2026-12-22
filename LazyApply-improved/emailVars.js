@@ -31,7 +31,7 @@
     "Details to locate my application:",
     "{{reference_block}}",
     "",
-    "I submitted my application through the careers page using the email ID: (maxokafordev@gmail.com).",
+    "I submitted my application through the careers page using the email ID: ({{my_apply_email}}).",
     "",
     "{{attachment_note}}",
     "",
@@ -39,10 +39,10 @@
     "",
     "Kind regards,",
     "",
-    "Maxmilliam",
-    "+353 874 261 508",
-    "Maxokafordev@gmail.com",
-    "https://www.linkedin.com/in/maxokafor/",
+    "{{my_first_name}}",
+    "{{my_phone}}",
+    "{{my_apply_email}}",
+    "{{my_linkedin}}",
   ].join("\n");
 
   function str(v) {
@@ -205,7 +205,8 @@
       attachment_note: attachFor(ctx) ? "I have attached my CV in case it helps." : "",
       my_first_name: first,
       my_name: (first + " " + last).trim(),
-      my_phone: pick(pi, ["phoneNumber", "phone", "mobile"]),
+      my_phone: dialled(pick(pi, ["phoneNumber", "phone", "mobile"]), pi.countryCode),
+      my_apply_email: pick(pi, ["email", "emailAddress"]) || myEmail, // the address the application was sent with
       my_email: myEmail,
       my_linkedin: pick(misc, ["linkedinUrl", "linkedin"]) || pick(pi, ["linkedinUrl", "linkedin"]),
       // Only a headline you wrote: a bare resume title ("Software Engineer") reads badly here.
@@ -294,6 +295,12 @@
     } catch (e) {}
   }
 
+  // "850000000" with the profile's "ireland_353" -> "+353 850000000".
+  function dialled(n, code) {
+    if (!n || /^\+/.test(n)) return n;
+    var d = /_(\d{1,4})$/.exec(String(code || ""));
+    return d ? "+" + d[1] + " " + n.replace(/^0/, "") : n;
+  }
   function senderEmail(emailOptions, id) {
     try {
       for (var i = 0; i < emailOptions.length; i++) {

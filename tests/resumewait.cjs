@@ -12,13 +12,19 @@ async function scenario(downFor, status) {
   // Simulated clock: every sleep moves it on at once.
   let now = 0, calls = 0;
   const g = {};
-  g.setTimeout = (fn, ms) => { now += ms || 0; return setImmediate(fn); };
+  // Timers fire in order of their time, once nothing else is under way, and can
+  // be cancelled (a time limit that is no longer needed must not move the clock).
+  let q = [], id = 0, on = false;
+  const idle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+  const pump = async () => { if (on) return; on = true; for (;;) { await idle(); if (!q.length) break; q.sort((x, y) => x.at - y.at); const t = q.shift(); now = Math.max(now, t.at); t.fn(); } on = false; };
+  g.setTimeout = (fn, ms) => { q.push({ id: ++id, fn, at: now + (ms || 0) }); pump(); return id; };
+  g.clearTimeout = (n) => { q = q.filter((t) => t.id !== n); };
   g.fetch = async () => { calls++; if (now < downFor) { if (status) return new Response('x', { status }); throw new TypeError('Failed to fetch'); } return new Response(JSON.stringify(RES), { status: 200 }); };
   const store = {};
   g.chrome = { runtime: { lastError: null, sendMessage(m, cb) { g.fetch().then(async (r) => cb(r.ok ? { ok: true, json: await r.json() } : { ok: false })).catch(() => cb({ ok: false })); } },
     storage: { local: { get(k, cb) { cb({ [k]: store[k] }); }, set(o) { Object.assign(store, o); } } } };
-  const f = new Function('globalThis', 'setTimeout', 'chrome', 'Response', src.replace('const g = typeof globalThis !== "undefined" ? globalThis : window;', 'const g = globalThis;'));
-  f(g, g.setTimeout, g.chrome, Response);
+  const f = new Function('globalThis', 'setTimeout', 'clearTimeout', 'chrome', 'Response', src.replace('const g = typeof globalThis !== "undefined" ? globalThis : window;', 'const g = globalThis;'));
+  f(g, g.setTimeout, g.clearTimeout, g.chrome, Response);
   try { const r = await g.__lazyResumeFetch(URL1, { headers: {} }); return { ok: true, json: await r.json(), now, calls, cached: !!(store.lazyResumeCache && store.lazyResumeCache['d5c5be80-9bce-11f0-abd4-7ba6a07855d5']) }; }
   catch (e) { return { ok: false, err: e.message, now, calls }; }
 }

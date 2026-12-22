@@ -44,6 +44,41 @@
   const lastSeen = new Map();
   const touch = (tabId) => lastSeen.set(Number(tabId), Date.now());
   const PENDING = new Set(["pending", undefined, null, ""]);
+  const OPEN_MS = 90 * 1000; // a job page that has not opened at all by then: the tab is dead
+  const say = (lvl, msg) => { try { if (self.LazyDebug) self.LazyDebug.log("job", lvl, msg); } catch (e) {} };
+
+  // ------------------------------------------------------- server check --
+  // LazyApply's own server gives the resume and the AI answers. While it was
+  // down (21 Dec, 18:07-18:29) the run went on and lost 27 jobs. Now a job is
+  // handed out only when the server answers; any answer below 500 counts.
+  const PROBE_URL = "https://backend.lazyapply.com/workday-content/ids";
+  const DOWN_MAX = 45 * 60 * 1000; // after this a job is tried anyway
+  const health = { at: 0, up: true };
+  async function probeOnce() {
+    let t;
+    try {
+      const c = new AbortController();
+      t = setTimeout(() => c.abort(), 8000);
+      const r = await fetch(PROBE_URL, { cache: "no-store", credentials: "omit", signal: c.signal });
+      return r.status < 500;
+    } catch (e) {
+      return false;
+    } finally { clearTimeout(t); }
+  }
+  async function serverUp() {
+    if (typeof fetch !== "function" || typeof AbortController !== "function") return true;
+    if (Date.now() - health.at < 30000) return health.up;
+    const was = health.up;
+    let up = await probeOnce();
+    if (!up && was) { await new Promise((res) => setTimeout(res, 2000)); up = await probeOnce(); } // one lost request is not an outage
+    health.up = up;
+    health.at = Date.now();
+    if (run) {
+      if (!up && !run.downSince) { run.downSince = Date.now(); say("warn", "LazyApply's server is not answering: no new job is opened until it does"); }
+      if (up && run.downSince) { say("info", "LazyApply's server answers again after " + Math.round((Date.now() - run.downSince) / 60000) + " min; the run goes on"); run.downSince = 0; }
+    }
+    return up;
+  }
 
   const store = chrome.storage.local;
   const g = globalThis;
@@ -268,6 +303,13 @@
       await save();
       return;
     }
+    if (run.master.links.some((l) => PENDING.has(l.status)) && !(await serverUp()) && Date.now() - (run.downSince || Date.now()) < DOWN_MAX) {
+      w.waiting = true;
+      w.why = "Waiting: LazyApply's server is not answering. The run goes on by itself when it does";
+      await save();
+      broadcast();
+      return;
+    }
     const taken = new Set(workerIds().map((id) => run.workers[id].idx).filter((i) => i != null));
     const busySites = new Set(workerIds().filter((id) => id !== tabId).map((id) => run.workers[id].site).filter(Boolean));
     const links = run.master.links;
@@ -329,6 +371,7 @@
     w.idx = pick;
     w.site = siteKey(links[pick].url);
     w.claimedAt = Date.now();
+    w.openedAt = 0; // set when the browser reports the job's page (onTabUpdated)
     touch(tabId);
     w.creditsAtClaim = run.master.emailApplyDetails && typeof run.master.emailApplyDetails.creditsRemaining === "number" ? run.master.emailApplyDetails.creditsRemaining : null;
     links[pick].status = "pending";
@@ -389,9 +432,55 @@
         const w = m && run.workers[m[1]];
         const l = w && w.idx != null && ch[k].newValue && ch[k].newValue.links && ch[k].newValue.links[w.idx];
         if (l && l.status === "completed") w.doneIdx = w.idx;
+        if (l && (l.status === "submit_clicked" || l.currentState === "submit_clicked")) w.submitIdx = w.idx;
       }
     });
   } catch (e) {}
+  // The tab's job goes back in the list untouched. The page is closed first, so
+  // the old one can never go on and send an application that is tried again.
+  async function putBack(tabId) {
+    const w = run.workers[tabId];
+    const link = run.master.links[w.idx];
+    link.status = "pending";
+    link.currentState = "pending";
+    link.lazyAgain = (link.lazyAgain || 0) + 1;
+    w.idx = null;
+    w.site = "";
+    await store.remove([wkey("applicationState", tabId)]);
+    try { await chrome.tabs.update(tabId, { url: "about:blank" }); } catch (e) {}
+    await save();
+    await claimNext(tabId);
+    broadcast();
+  }
+  // A tab that no longer opens pages (21 Dec: tab 1 froze at 18:30 and used up
+  // 27 jobs in 2 h 45 min) is swapped for a new one, and its job tried there.
+  async function replaceTab(tabId) {
+    const w = run.workers[tabId];
+    const link = run.master.links[w.idx];
+    let win = null;
+    try {
+      const old = await chrome.windows.get(w.windowId).catch(() => null);
+      const at = old && old.width ? { left: old.left, top: old.top, width: old.width, height: old.height } : {};
+      win = await chrome.windows.create({ url: "about:blank", focused: false, ...at });
+    } catch (e) { win = await chrome.windows.create({ url: "about:blank", focused: false }).catch(() => null); }
+    const tab = win && win.tabs && win.tabs[0];
+    if (!tab || !run || !run.workers[tabId]) return false;
+    say("warn", "Tab " + w.slot + " stopped opening pages: replaced with a new tab, its job is tried again");
+    try { await chrome.tabs.update(tab.id, { autoDiscardable: false }); } catch (e) {}
+    link.status = "pending";
+    link.currentState = "pending";
+    link.lazyAgain = (link.lazyAgain || 0) + 1;
+    delete run.workers[tabId];
+    run.workers[tab.id] = { slot: w.slot, windowId: win.id, idx: null, site: "", claimedAt: 0, waiting: false, lane: w.lane };
+    run.windows = run.windows.filter((x) => x !== w.windowId).concat(win.id);
+    lastSeen.delete(tabId);
+    await save();
+    await store.remove(["applicationState", "automationTabId", "automationControlJobDetails", "jobTimeoutSet", "automationControlMessage", "automationControlProgressBar", "toBeClosedTabId"].map((k) => wkey(k, tabId)));
+    chrome.windows.remove(w.windowId).catch(() => {}); // not waited for: a frozen page can hold this up
+    await claimNext(tab.id);
+    broadcast();
+    return true;
+  }
   async function finishJob(tabId, forced) {
     if (!run || !run.workers[tabId]) return;
     const w = run.workers[tabId];
@@ -401,6 +490,14 @@
     const ws = ((await store.get(key)) || {})[key];
     const link = run.master.links[idx];
     const got = ws && ws.links && ws.links[idx];
+    // Lost to the server outage, and Submit never pressed: the job goes back in
+    // the list (twice at most) instead of being counted as failed.
+    const outcome = forced ? (/^Stuck: (no progress|same step|nothing happened)/.test((forced.entry && forced.entry.reason) || "") || forced.status === "timeout" ? "lost" : "") : got && got.status === "failed" ? "lost" : "";
+    if (outcome && w.doneIdx !== idx && w.submitIdx !== idx && !(got && /submit_clicked|completed/.test(got.status + " " + got.currentState)) && (link.lazyAgain || 0) < 2 && !(await serverUp())) {
+      say("warn", "Job " + (idx + 1) + ": lost to LazyApply's server not answering, so it goes back in the list");
+      await putBack(tabId);
+      return;
+    }
     if (got) Object.assign(link, got);
     if (forced) link.status = forced.status;
     if (forced && forced.status === "completed") link.currentState = "completed";
@@ -580,6 +677,7 @@
     touch(tabId);
     if (!tab || !tab.url || run.workers[tabId].idx == null) return true;
     if (!(changeInfo.url || changeInfo.status === "complete")) return true;
+    if (!run.workers[tabId].openedAt && !/^about:/i.test(tab.url)) { run.workers[tabId].openedAt = Date.now(); save(); }
     if (changeInfo.status === "complete" && /^https?:/i.test(tab.url)) {
       g.executeScripts(tabId, [{ file: "jquery.min.js" }, { file: "inject-autofill-template.js" }, { file: "autoFillTemplate.bundle.js" }]);
     }
@@ -671,6 +769,10 @@
         const jt = ((await store.get(key)) || {})[key];
         // The background just restarted (nothing remembered yet): start counting now.
         if (!lastSeen.has(id)) touch(id);
+        // The job's page never opened: the tab itself is dead, not the job.
+        if (w.openedAt === 0 && w.claimedAt && Date.now() - w.claimedAt > OPEN_MS && (run.master.links[w.idx].lazyAgain || 0) < 2) {
+          if (await replaceTab(id)) continue;
+        }
         const seen = Math.max(lastSeen.get(id) || 0, w.claimedAt || 0);
         const quiet = Date.now() - seen > QUIET_MS;
         const late = (jt && jt.time && Date.now() - jt.time > jt.timeoutMs) || Date.now() - w.claimedAt > HARD_TIMEOUT_MS || quiet;
@@ -771,6 +873,6 @@
     siteKey,
     // Job Genie tailoring in this tab: the tab is working, and its job's hard limit moves on with the wait.
     holdTab(tabId) { touch(tabId); try { const w = run && run.workers[tabId]; if (w && w.claimedAt) { const now = Date.now(); if (now - w.claimedAt > HARD_TIMEOUT_MS - 120000) w.claimedAt = now - HARD_TIMEOUT_MS + 120000; } } catch (e) {} },
-    _internal: { get run() { return run; }, setPaused, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS },
+    _internal: { get run() { return run; }, setPaused, claimNext, finishJob, watch, onTabRemoved, serial, lastSeen, QUIET_MS, OPEN_MS, health },
   };
 })();

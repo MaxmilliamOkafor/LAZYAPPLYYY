@@ -210,8 +210,17 @@
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
+    // The element's own id decides. The question comes second: for a box that
+    // already holds text it is that text, and a description with "from" or "to"
+    // in it was read as a date box and overwritten with "04/2021" (21 Dec run).
+    const byId = fieldName(id);
+    if (byId) return byId;
     const q = str(question).toLowerCase();
-    const t = id + " | " + q;
+    const byText = q.length <= 80 ? fieldName(q) : "";
+    // A big text box is never a date, title or company, whatever its text says.
+    return /^textarea$/i.test(el.tagName || "") && byText !== "description" ? "" : byText;
+  }
+  function fieldName(t) {
     if (/jobtitle|job title/.test(t)) return "title";
     if (/companyname|\bcompany\b/.test(t)) return "company";
     if (/currentlyworkhere|currently work/.test(t)) return "current";

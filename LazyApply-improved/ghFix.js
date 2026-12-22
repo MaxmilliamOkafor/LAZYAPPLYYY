@@ -5,7 +5,7 @@
  *  - "Location (City)": the script types the profile's city, but Greenhouse
  *    only accepts a city picked from its suggestions. When the box holds typed
  *    text and nothing is picked, search again (the city's first part, e.g.
- *    "Lucan" for "Lucan, County Dublin") and pick the suggestion that matches
+ *    "Swords" for "Swords, County Dublin") and pick the suggestion that matches
  *    the city, preferring one in the profile's country.
  *  - "Country" (next to the phone number): when it is empty while the phone is
  *    filled, pick the profile's country.
@@ -98,10 +98,13 @@
     const queries = Array.from(new Set([typed, city].filter(Boolean)));
     for (const q of queries) {
       typeInto(input, q);
-      const opts = await waitOptions(input, 5000);
+      let opts = await waitOptions(input, 5000);
       if (!opts.length) continue;
       const nc = norm(city);
-      const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
+      const near = () => opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + nc + " "));
+      let hits = near();
+      // The suggestions of the text before this one can still be showing.
+      for (let w = 0; !hits.length && w < 12; w++) { await sleep(250); opts = options(input); hits = near(); }
       const best = (g.__lazyPick && g.__lazyPick.pickCity(hits, city, want)) || (want && hits.find((o) => norm(o.textContent).includes(want))) || (want ? null : hits[0]);
       if (best) {
         const text = best.textContent.trim();
@@ -128,7 +131,16 @@
       if (!opts.length) input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
       if (!opts.length) opts = await waitOptions(input, 3000);
     }
-    const best = opts.find((o) => norm(o.textContent) === n) || opts.find((o) => norm(o.textContent).startsWith(n + " ")) || opts.find((o) => norm(o.textContent).startsWith(n));
+    const inList = () => opts.find((o) => norm(o.textContent) === n) || opts.find((o) => norm(o.textContent).startsWith(n + " ")) || opts.find((o) => norm(o.textContent).startsWith(n));
+    let best = inList();
+    // The list was read before it was filtered, or the text typed went to a
+    // box Greenhouse had just drawn again: type it once more and wait.
+    for (let k = 0; !best && k < 3; k++) {
+      typeInto(input, "");
+      await sleep(250);
+      typeInto(input, country);
+      for (let w = 0; !best && w < 8; w++) { await sleep(250); opts = options(input); best = inList(); }
+    }
     if (!best) { log("warn", 'no Country option for "' + country + '"'); return false; }
     const text = best.textContent.trim();
     choose(best);
@@ -204,7 +216,8 @@
     const l = box && box.querySelector("label, legend, [class*='label']");
     return (l && l.textContent.trim()) || el.getAttribute("aria-label") || "";
   }
-  const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || /\*\s*$/.test(q);
+  const STAR = /[*✱]\s*$/; // Lever marks a required question with a heavy asterisk
+  const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || STAR.test(q);
   function answers() { return g.__lazyAnswers || null; }
   function profile() { return g.__lazyAnsProfile || { resume_data: {} }; }
   // The job's place from the page's own job data (schema.org JobPosting):
@@ -288,7 +301,9 @@
   }
   // ------------------------------------------------ resume really attached --
   const CV = /\b(resume|cv|curriculum vitae|lebenslauf)\b/i;
-  const FILE = /\.(pdf|docx?|rtf|odt|txt)\b/i;
+  // Lever prints the name against the next words ("CV.pdfATTACH RESUME/CV"):
+  // read as "no file", so every Lever CV was attached twice and waited for.
+  const FILE = { test: (t) => /\.(pdf|docx?|rtf|odt|txt)(?![a-z])/.test(t) || /\.(PDF|DOCX?|RTF|ODT|TXT)(?![A-Z])/.test(t) };
   function cvFields() {
     const out = [];
     for (const inp of document.querySelectorAll('input[type="file"]')) {
@@ -388,7 +403,7 @@
     }
     for (const [, radios] of groups) {
       const box = radios[0].closest('fieldset, [class*="_fieldEntry"], .application-question, [class*="question"], .field');
-      const lg = box && box.querySelector("legend, label:not(:has(input)), [class*='_label'], [class*='question-label']");
+      const lg = box && box.querySelector("legend, label:not(:has(input)), [class*='_label'], [class*='question-label'], [class*='application-label']");
       const q = (lg && lg.textContent.trim()) || "";
       const on = radios.find((r) => r.checked), txt = (r) => ((r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label") || { textContent: r.value }).textContent.trim();
       if (on) { if (wrongSponsor(q, txt(on), radios.map(txt))) out.push({ kind: "radio", radios, q }); continue; }
@@ -397,7 +412,7 @@
       // A lone "I agree" / "I acknowledge" choice under a notice: the notice is accepted.
       const lone = radios.length === 1 && /^(yes,? )?(i )?(agree|acknowledge|accept|understand|confirm)\b/i.test(txt(radios[0])) && !NO_CONSENT.test(norm(q));
       if (lone && q) { out.push({ kind: "agree", el: radios[0], q }); continue; }
-      if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || /\*\s*$/.test(q) || reqLabel)) out.push({ kind: "radio", radios, q });
+      if (q && (radios.some((r) => r.required || r.getAttribute("aria-required") === "true") || STAR.test(q) || reqLabel)) out.push({ kind: "radio", radios, q });
     }
     // Ashby's Yes / No buttons with neither chosen.
     for (const wrap of document.querySelectorAll('[class*="_yesno"], [class*="yesno" i]')) {
@@ -437,7 +452,7 @@
   }
   async function answerOne(it) {
     const A = answers();
-    const q = it.q.replace(/\s*\*\s*$/, "");
+    const q = it.q.replace(/\s*[*✱]\s*$/, "");
     if (it.kind === "consent") {
       it.el.click();
       if (it.el.checked) log("info", 'ticked the required box "' + q.slice(0, 80) + '"');

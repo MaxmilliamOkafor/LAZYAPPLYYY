@@ -20,7 +20,16 @@
   const CACHE = "lazyResumeCache";
   const OUTAGE_WAITS = g.__lazyResumeOutageWaits || [5000, 10000, 15000, 25000];
   const RE = /^https:\/\/backend\.lazyapply\.com\/lazyapplyV2\/resume\/([^/?#]+)/;
-  const realFetch = g.fetch.bind(g);
+  // A server that accepts the request and never answers (18:07-18:25 on 21 Dec)
+  // must not hold the job: 20 s, then the next step (the saved copy) is used.
+  const FETCH_LIMIT = g.__lazyFetchLimit || 20000;
+  const plainFetch = g.fetch.bind(g);
+  const realFetch = (url, opts) => {
+    if (!RE.test(String(url)) || typeof AbortController === "undefined") return plainFetch(url, opts);
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), FETCH_LIMIT);
+    return plainFetch(url, Object.assign({}, opts, { signal: c.signal })).finally(() => clearTimeout(t));
+  };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const log = (lvl, msg) => { try { if (g.__lazyDbg) g.__lazyDbg.log("net", lvl, msg); } catch (e) {} };
 
@@ -125,14 +134,31 @@
    * Wraps an axios-style call (the AI answers request) so a dropped request
    * is tried again: 3 tries, on network errors and 5xx only.
    */
+  // An answer still on its way is work, not a stuck page: workdayStuck.js reads
+  // this (21 Dec run: 37 My Experience pages were left while it was awaited).
+  const ai = (g.__lazyAi = g.__lazyAi || { open: 0, since: 0, last: 0 });
+  const AI_LIMIT = g.__lazyAiLimit || (/myworkday(jobs|site)?\.com$/i.test((g.location && g.location.hostname) || "") ? 150000 : 100000);
+  function limited(p, ms, what) {
+    let t;
+    return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => { const e = new Error(what + " took over " + Math.round(ms / 1000) + " s"); e.lazyTimeout = true; no(e); }, ms); })]).finally(() => clearTimeout(t));
+  }
   function retry(fn) {
+    const ask = asking(fn);
+    return async function () {
+      if (!ai.open++) ai.since = Date.now();
+      try { return await ask.apply(this, arguments); }
+      finally { ai.open = Math.max(0, ai.open - 1); ai.last = Date.now(); }
+    };
+  }
+  function asking(fn) {
     return async function () {
       let err;
       for (const wait of [0, 2000, 5000]) {
         if (wait) await sleep(wait);
-        try { return await fn.apply(this, arguments); }
+        try { return await limited(fn.apply(this, arguments), AI_LIMIT, "AI answers"); }
         catch (e) {
           err = e;
+          if (e && e.lazyTimeout) { log("warn", "AI answers: no answer in " + Math.round(AI_LIMIT / 1000) + " s"); throw e; }
           const st = e && e.response && e.response.status;
           if (st && st < 500) throw e;
         }

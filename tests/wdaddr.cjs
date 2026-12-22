@@ -9,13 +9,13 @@ const ans = fs.readFileSync(dir + '/answerFix.js', 'utf8');
 const src = fs.readFileSync(dir + '/wdSource.js', 'utf8');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('ok   ' + m); } else { fail++; console.log('FAIL ' + m); } };
-const PROFILE = { resume_data: { personalInformation: { address: '21 Mount Andrew Crescent', city: 'Lucan', country: 'Ireland', countryCode: 'ireland_353', state: 'Dublin', zipCode: 'K78 Y940' } } };
+const PROFILE = { resume_data: { personalInformation: { address: '21 Sample Crescent', city: 'Swords', country: 'Ireland', countryCode: 'ireland_353', state: 'Dublin', zipCode: 'K67 X000' } } };
 const page = (oneBox) => `<html><body>
 <div data-automation-id="formField-country"><label>Country*</label><button id="country--country" aria-haspopup="listbox">France</button></div>
-<div data-automation-id="formField-addressLine1"><label>Address Line 1*</label><input id="address--addressLine1" value="21 Mount Andrew Crescent"></div>
-<div data-automation-id="formField-addressLine2"><label>Address Line 2</label><input id="address--addressLine2" value="Lucan, Dublin, K78 Y940, Ireland"></div>
+<div data-automation-id="formField-addressLine1"><label>Address Line 1*</label><input id="address--addressLine1" value="21 Sample Crescent"></div>
+<div data-automation-id="formField-addressLine2"><label>Address Line 2</label><input id="address--addressLine2" value="Swords, Dublin, K67 X000, Ireland"></div>
 <div data-automation-id="formField-addressLine2b"><label>Address Line 2</label><input id="other--addressLine2" value="Apartment 4"></div>
-<div data-automation-id="formField-ext"><label>Phone Extension</label><input id="phoneNumber--extension" value="874261508"></div>
+<div data-automation-id="formField-ext"><label>Phone Extension</label><input id="phoneNumber--extension" value="850000000"></div>
 <div data-automation-id="formField-start"><label>When are you available to start?*</label>
 ${oneBox ? '<input type="text" data-automation-id="dateWidgetInputBox" placeholder="MM/DD/YYYY" value="01/09/">' :
 '<input data-automation-id="dateSectionMonth-input" value="01"><input data-automation-id="dateSectionDay-input" value="09"><input data-automation-id="dateSectionYear-input" value="">'}
@@ -51,7 +51,7 @@ async function run(b, oneBox) {
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] });
   const a = await run(b, false);
   ok(a.country === 'Ireland', 'Country France -> Ireland: ' + a.country);
-  ok(a.l1 === '21 Mount Andrew Crescent', 'Address Line 1 kept');
+  ok(a.l1 === '21 Sample Crescent', 'Address Line 1 kept');
   ok(a.l2 === '', 'Address Line 2 repeating the address emptied: ' + JSON.stringify(a.l2));
   ok(a.l2b === 'Apartment 4', 'a real second line kept: ' + JSON.stringify(a.l2b));
   ok(a.ext === '', 'phone emptied from Phone Extension');
@@ -59,9 +59,9 @@ async function run(b, oneBox) {
   const c = await run(b, true);
   ok(c.box && c.box.replace(/\D/g, '') === c.want.join(''), 'one-box start date typed in full: ' + JSON.stringify(c.box));
   global.self = global; require(dir + '/answerFix.js'); const A = globalThis.__lazyAnswers;
-  const qs = [{ question: 'Address Line 2', answer: 'Lucan, Dublin, K78 Y940, Ireland', type: 'text' }, { question: 'Phone Extension', answer: '874261508', type: 'text' },
+  const qs = [{ question: 'Address Line 2', answer: 'Swords, Dublin, K67 X000, Ireland', type: 'text' }, { question: 'Phone Extension', answer: '850000000', type: 'text' },
     { question: 'Country', options: ['France', 'Ireland'], answer: 'France' }, { question: 'Country Phone Code', options: ['France (+33)', 'Ireland (+353)'], answer: 'France (+33)' },
-    { question: 'County', options: ['Cork', 'Dublin'], answer: null }, { question: 'Postal Code', answer: 'K78', type: 'text' }, { question: 'Address Line 1', answer: 'Lucan', type: 'text' },
+    { question: 'County', options: ['Cork', 'Dublin'], answer: null }, { question: 'Postal Code', answer: 'K78', type: 'text' }, { question: 'Address Line 1', answer: 'Swords', type: 'text' },
     { question: 'Why do you want this job?', answer: 'Because.', type: 'text' }];
   A.fix(qs, PROFILE);
   const got = Object.fromEntries(qs.map((q) => [q.question, q.answer]));
@@ -70,8 +70,8 @@ async function run(b, oneBox) {
   ok(got['Country'] === 'Ireland', 'answers: Country Ireland');
   ok(got['Country Phone Code'] === 'Ireland (+353)', 'answers: phone code Ireland (+353)');
   ok(got['County'] === 'Dublin', 'answers: County Dublin');
-  ok(got['Postal Code'] === 'K78 Y940', 'answers: Postal Code');
-  ok(got['Address Line 1'] === '21 Mount Andrew Crescent', 'answers: Address Line 1');
+  ok(got['Postal Code'] === 'K67 X000', 'answers: Postal Code');
+  ok(got['Address Line 1'] === '21 Sample Crescent', 'answers: Address Line 1');
   ok(got['Why do you want this job?'] === 'Because.', 'answers: other text untouched');
   await b.close();
   console.log('wdaddr: ' + pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);

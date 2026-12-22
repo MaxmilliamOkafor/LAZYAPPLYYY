@@ -15,7 +15,7 @@ const LOGIN = '/en-US/x/login?redirect=' + encodeURIComponent(JOB);
 const page = (body) => '<html><body>' + body + '</body></html>';
 const signin = page(`<h2>Sign In</h2><div data-automation-id="signInContent">
 <div role="alert" id="msg">You may have entered the wrong email address or password or your account might be locked.</div>
-<input data-automation-id="email" value="maxokafordev@gmail.com"><input data-automation-id="password" type="password" value="old">
+<input data-automation-id="email" value="alex.example@example.com"><input data-automation-id="password" type="password" value="old">
 <div style="position:relative"><div data-automation-id="signInSubmitButton" role="button">Sign In</div></div>
 <button data-automation-id="createAccountLink">Create Account</button>
 <button data-automation-id="forgotPasswordLink" id="forgot">Forgot your password?</button></div>
@@ -76,11 +76,11 @@ async function run(b, name, opt, secs) {
     run(b, 'dead always', { store: { lazyAtsPassword: PW }, dead: 9 }, 60),
   ]);
   // 1. reset works
-  ok(a.email === 'maxokafordev@gmail.com', 'reset asked for the account email: ' + a.email);
+  ok(a.email === 'alex.example@example.com', 'reset asked for the account email: ' + a.email);
   ok(a.verify.length === 1 && a.verify[0].purpose === 'reset' && a.verify[0].tenant === 'acme', 'Gmail asked for the reset email ' + JSON.stringify(a.verify));
   ok(a.newpw && JSON.parse(JSON.stringify(a.newpw)).every((v) => v === PW) && a.newpw.length === 2, 'both new-password boxes got the LazyApply password ' + JSON.stringify(a.newpw));
   const acc = (a.store.lazyAtsAccounts || {})['workday:acme'];
-  ok(acc && acc.password === PW && acc.email === 'maxokafordev@gmail.com', 'account saved for the company');
+  ok(acc && acc.password === PW && acc.email === 'alex.example@example.com', 'account saved for the company');
   ok(!(a.store.lazyWdSignin || {}).acme, 'old sign-in failure for the company cleared');
   ok(a.url === H + JOB, 'back on the job after the reset: ' + a.url);
   ok(a.skip.length === 0, 'job not skipped: ' + JSON.stringify(a.skip));

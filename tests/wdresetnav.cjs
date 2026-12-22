@@ -41,7 +41,7 @@ const readGmail = ver.slice(fa, end + 1);
 const q = /const query = (.+);/.exec(ver);
 ok(/subject:\\"candidate account\\"/.test(q ? q[1] : ''), 'search also finds "candidate account" emails sent from a company domain');
 
-const gmail = (threads) => `<html><head><title>Search results - maxokafordev@gmail.com - Gmail</title></head><body>
+const gmail = (threads) => `<html><head><title>Search results - alex.example@example.com - Gmail</title></head><body>
 <input name="q" value="from:(myworkday.com OR otp.workday.com)"><div role="main"><table><tbody id="list"></tbody></table><div id="view"></div></div>
 <script>
 const T = ${JSON.stringify(threads)};

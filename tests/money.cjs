@@ -5,8 +5,8 @@ const A = require(ext + '/answerFix.js');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 const prof = { resume_data: {
-  personalInformation: { city: 'Lucan', country: 'Ireland' },
-  workExperience: [{ jobTitle: 'Senior Software Engineer', company: 'Meta', currentlyWorkHere: true, endDate: '' }, { jobTitle: 'AI Product Manager', company: 'SolimHealth', endDate: '2022-12' }],
+  personalInformation: { city: 'Swords', country: 'Ireland' },
+  workExperience: [{ jobTitle: 'Senior Software Engineer', company: 'Meta', currentlyWorkHere: true, endDate: '' }, { jobTitle: 'AI Product Manager', company: 'Initrode', endDate: '2022-12' }],
   miscellaneous: { expectedSalaryAmount: '60000', expectedSalaryCurrency: 'EUR' } } };
 const T = (q, ctx) => A.textAnswer(q, prof, ctx);
 const run = (qs) => { const list = qs.map(([question, answer, type]) => ({ question, answer, type, options: [] })); A.fix(list, prof); return list.map((x) => x.answer); };

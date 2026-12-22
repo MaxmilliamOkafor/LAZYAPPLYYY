@@ -42,10 +42,10 @@ const page = (prefilled) => `
 </script></body></html>`;
 
 const resume = {
-  personalInformation: { firstName: 'Max', lastName: 'Okafor', email: 'm@x.io', phone: '874261508', country: 'Ireland', city: 'Lucan' },
+  personalInformation: { firstName: 'Max', lastName: 'Example', email: 'm@x.io', phone: '850000000', country: 'Ireland', city: 'Swords' },
   workExperience: [
     { jobTitle: 'Senior Software Engineer', company: 'Meta', description: 'Built ML systems.', startDate: '2023-01-01', currentlyWorkHere: true },
-    { jobTitle: 'AI Product Manager', company: 'SolimHealth', description: 'Led AI products.', startDate: '2020-03', endDate: '2022-12-01' },
+    { jobTitle: 'AI Product Manager', company: 'Initrode', description: 'Led AI products.', startDate: '2020-03', endDate: '2022-12-01' },
     { jobTitle: 'Engineer', company: 'A', startDate: '2018-01', endDate: '2019-01' },
     { jobTitle: 'Intern', company: 'B', startDate: '2017-01', endDate: '2017-06' },
   ],
