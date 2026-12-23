@@ -47,6 +47,7 @@
             titles: (d.payload && d.payload.titles) || [],
             jobTitles: Array.isArray(d.payload && d.payload.jobTitles) ? d.payload.jobTitles : [],
             texts: Array.isArray(d.payload && d.payload.texts) ? d.payload.texts : undefined,
+            links: Array.isArray(d.payload && d.payload.links) ? d.payload.links : undefined,
             jobs: Array.isArray(d.payload && d.payload.jobs) ? d.payload.jobs : undefined,
             filters: (d.payload && d.payload.filters) || null,
             locations: Array.isArray(d.payload && d.payload.locations) ? d.payload.locations : [],
@@ -71,10 +72,12 @@
     ["workday", "Workday"], ["greenhouse", "Greenhouse"], ["lever", "Lever"], ["ashby", "Ashby"],
     ["icims", "iCIMS"], ["workable", "Workable"], ["rippling", "Rippling"],
     ["other", "Other sites (Wellfound, VivaHR)"],
+    ["skipapplied", "Leave out jobs I already applied to, and companies whose application limit I reached"],
     ["fulltext", "Also find jobs that name the keyword in their text, like a Google search"],
     ["aihawkdb", "AIHawk job database (5M+ public postings, refreshed every 5 h)"],
     ["aiapply", "AI Apply jobs (fresh every day; sign in at aiapply.co in this browser)"],
   ];
+  const OPTIONS = new Set(["fulltext", "skipapplied"]); // choices, not job sites
   const offOf = (v) => Object.keys(v && typeof v === "object" ? v : {}).filter((k) => v[k] === false);
   const sendAts = () => {
     if (!alive()) return;
@@ -268,7 +271,7 @@
     const boxes = () => [...root.querySelectorAll("input[data-ats]")];
     const showAts = (v) => {
       for (const b of boxes()) b.checked = !(v && v[b.dataset.ats] === false);
-      const off = boxes().filter((b) => !b.checked && b.dataset.ats !== "fulltext").map((b) => b.parentElement.textContent.trim());
+      const off = boxes().filter((b) => !b.checked && !OPTIONS.has(b.dataset.ats)).map((b) => b.parentElement.textContent.trim());
       $("ast").textContent = off.length ? "Left out: " + off.join(", ") + "." : "Searching every site.";
     };
     try { chrome.storage.local.get(ATS_KEY, (r) => showAts(r && r[ATS_KEY])); } catch (e) {}
@@ -280,7 +283,7 @@
       const v = {};
       for (const b of boxes()) if (!b.checked) v[b.dataset.ats] = false;
       // At least one site stays on, or a search could find nothing at all.
-      if (boxes().every((b) => !b.checked || b.dataset.ats === "fulltext")) {
+      if (boxes().every((b) => !b.checked || OPTIONS.has(b.dataset.ats))) {
         e.target.checked = true;
         $("ast").textContent = "At least one job site has to stay ticked.";
         return;

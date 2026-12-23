@@ -43,6 +43,11 @@
   // application script writing its progress.
   const lastSeen = new Map();
   const touch = (tabId) => lastSeen.set(Number(tabId), Date.now());
+  try {
+    chrome.runtime.onMessage.addListener((m, sender) => {
+      if (m && m.type === "LAZY_ALIVE" && sender && sender.tab && sender.tab.id != null) touch(sender.tab.id);
+    });
+  } catch (e) {}
   const PENDING = new Set(["pending", undefined, null, ""]);
   const OPEN_MS = 90 * 1000; // a job page that has not opened at all by then: the tab is dead
   const say = (lvl, msg) => { try { if (self.LazyDebug) self.LazyDebug.log("job", lvl, msg); } catch (e) {} };
@@ -829,7 +834,17 @@
       if (run.master.isPaused) { paused = true; return; }
       const w = run.workers[id];
       const link = run.master.links[w.idx];
-      if (kind === "applied") {
+      // "Already applied" on the page this run's own Submit led to: that is its confirmation.
+      const now = ((await store.get(wkey("applicationState", id))) || {})[wkey("applicationState", id)];
+      const cur = now && now.links && now.links[w.idx];
+      const pressed = w.submitIdx === w.idx || (cur && /submit_clicked/.test(cur.status + " " + cur.currentState));
+      if (kind === "already" && !pressed) {
+        if (self.LazyApplied) self.LazyApplied.add(link.url, "already");
+        await finishJob(id, { status: "skipped", list: "skippedLinks", entry: { url: link.url, timestamp: new Date().toISOString(), reason: "Already applied: " + reason } });
+        done = true;
+        return;
+      }
+      if (kind === "applied" || kind === "already") {
         link.currentState = "completed";
         await finishJob(id, { status: "completed" });
         done = true;
@@ -841,10 +856,21 @@
           message: { automationControlMessageMain: String(site || "The job site").slice(0, 30) + " got stuck (" + reason + ")", automationControlMessage: "Moving to the next job...", automationControlProgressBar: false },
         })
         .catch(() => {});
+      if (self.LazyApplied) {
+        const held = await self.LazyApplied.hold(link.url, link.companyName || link.company, reason);
+        // Not the jobs other tabs are on: only those not started.
+        if (held && g.lazyHoldCompany) {
+          const busyNow = workerIds().map((x) => run.workers[x].idx).filter((x) => x != null);
+          const was = busyNow.map((i) => run.master.links[i].status);
+          busyNow.forEach((i) => { run.master.links[i].status = "working"; });
+          g.lazyHoldCompany(run.master, held, w.idx);
+          busyNow.forEach((i, n) => { run.master.links[i].status = was[n]; });
+        }
+      }
       await finishJob(id, {
         status: "skipped",
         list: "skippedLinks",
-        entry: { url: link.url, timestamp: new Date().toISOString(), reason: "Stuck: " + reason },
+        entry: { url: link.url, timestamp: new Date().toISOString(), reason: (kind === "answer" ? "Needs you: " : "Stuck: ") + reason },
       });
       done = true;
     });

@@ -32,6 +32,9 @@
     stuck: "Stuck, skipped",
     timeout: "Took too long",
     redirected: "Not an application page",
+    already: "Already applied before",
+    needs_you: "Needs an answer from you",
+    limit: "Company's application limit",
     skipped: "Skipped",
     not_reached: "Not reached",
   };
@@ -58,6 +61,9 @@
     if (s === "expired" || cs === "button_not_found") return { outcome: "closed", reason: "No Apply button on the job page (job closed or expired)." };
     const why = str(sk.reason || link.error || "");
     if (/^Stuck/i.test(why)) return { outcome: "stuck", reason: why.replace(/^Stuck:\s*/i, "") };
+    if (/^Already applied:/i.test(why)) return { outcome: "already", reason: why.replace(/^Already applied:\s*/i, "") };
+    if (/^Needs you:/i.test(why)) return { outcome: "needs_you", reason: why.replace(/^Needs you:\s*/i, "") };
+    if (/^Company limit reached/i.test(why)) return { outcome: "limit", reason: why };
     if (/not allowed|redirect/i.test(why) || (cs === "redirected" && !why && !/myworkday(jobs|site)?\.com/i.test(link.url || ""))) return { outcome: "redirected", reason: "The link went to a page that is not an application form (" + str(link.lastUrl || "company site, sign-in or job board", 80) + ")." };
     if (/not found|closed|gone|removed|expired/i.test(why)) return { outcome: "closed", reason: why };
     if (s === "skipped") return { outcome: "skipped", reason: why || "Skipped by the automation." };

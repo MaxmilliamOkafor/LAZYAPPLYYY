@@ -59,6 +59,38 @@
   // is kept: without it the job ended as "stuck on sign-in for 30 s", the
   // company was not remembered, and the other password was never tried.
   const AUTH_REFUSED = /(you may have entered the wrong email address or password[^.]*|your account might be locked|verify your account before you sign in[^.]*|an email has been sent to you\. please verify your account|account (is |has been )?locked)/i;
+  // The job was applied to in an earlier run: Workday says so instead of
+  // showing a form or an Apply button (22 Dec 2026: 14 jobs waited 45 s to
+  // 4 min on this and were counted as failed).
+  const ALREADY = /\byou['’]ve already applied for this job\b|\byou have already applied (for|to) this (job|position)\b|\byou applied for this job on\b/i;
+  function alreadyApplied(doc) {
+    doc = doc || document;
+    const vis = (el) => !!(el && el.getClientRects && el.getClientRects().length);
+    if (!ALREADY.test(((doc.body && doc.body.innerText) || "").slice(0, 8000))) return false;
+    if (Array.from(doc.querySelectorAll('a[data-automation-id="adventureButton"], [data-automation-id="applyManually"]')).some((b) => vis(b) && /^\s*apply/i.test(b.textContent || ""))) return false;
+    const own = "#lazy-panel,[id^=lazy],[class*=lazyapply]";
+    return !Array.from(doc.querySelectorAll('input:not([type=hidden]), textarea, [data-automation-id^="formField"]')).some((f) => vis(f) && !f.closest(own));
+  }
+  // The required questions Workday names in its errors.
+  function requiredNames(text) {
+    const out = new Set();
+    for (const m of String(text || "").matchAll(/The field (.+?) is required and must have a value/gi)) out.add(m[1].replace(/\s+/g, " ").trim());
+    return Array.from(out).sort();
+  }
+  const DOB_NAME = /^(your )?(date of birth|birth ?date|dob|geburtsdatum|date de naissance|fecha de nacimiento)$/i;
+  // The same question still empty each time Next was pressed: nothing here can
+  // answer it. The job is left naming it, not after 4 minutes of pressing.
+  function hopeless(s, names, now, dobKnown) {
+    const key = names.join(" | ");
+    if (!key) return "";
+    if (key !== s.reqKey) { s.reqKey = key; s.reqFrom = s.presses || 0; s.reqSince = now; return ""; }
+    if (now - s.hands < STUCK.hands) return "";
+    const n = (s.presses || 0) - s.reqFrom;
+    const dob = names.find((x) => DOB_NAME.test(x));
+    if (dob && !dobKnown && now - s.reqSince >= 8000) return "asks for your date of birth, which is not saved: add it under Standard answers on the Credentials page";
+    if (n >= 3 && now - s.reqSince >= 40000 && now - (s.pressedAt || 0) >= 6000) return "required question left unanswered: " + key.slice(0, 120);
+    return "";
+  }
   const SUBMITTED = /application (has been |was )?(successfully )?submitted|thank you for (applying|your application)|you('ve| have) (already )?applied/i;
   const AUTH_IDS = '[data-automation-id="signInContent"],[data-automation-id="createAccountContent"],[data-automation-id="signInSubmitButton"],[data-automation-id="createAccountSubmitButton"],[data-automation-id="signInLink"],[data-automation-id="createAccountLink"]';
 
@@ -243,6 +275,20 @@
     const site = (SITE_NAME.find(([re]) => re.test(location.hostname)) || [0, "The job site"])[1];
     const s = fresh(Date.now());
     const touch = (e) => { if (e.isTrusted) s.hands = Date.now(); };
+    // Tells the run this tab is at work (parallelApply.js): it only saw
+    // storage writes, and left 14 jobs after "5 minutes" of steady typing on
+    // a long page (22 Dec 2026).
+    let beat = 0;
+    const alive = () => {
+      const now = Date.now();
+      if (now - beat < 25000 || (Math.max(s.busy, aiSeen(now)) < now - 25000 && s.moved < now - 25000)) return;
+      beat = now;
+      try { chrome.runtime.sendMessage({ type: "LAZY_ALIVE" }, () => void chrome.runtime.lastError); } catch (e) {}
+    };
+    document.addEventListener("click", (e) => {
+      const b = !e.isTrusted && e.target && e.target.closest && e.target.closest('button,[role="button"]');
+      if (b && (/^(pageFooterNextButton|bottom-navigation-next-button)$/.test(b.getAttribute("data-automation-id") || "") || /^\s*(save and continue|next|continue)\s*$/i.test(b.textContent || ""))) { s.presses = (s.presses || 0) + 1; s.pressedAt = Date.now(); }
+    }, true);
     ["keydown", "mousedown", "touchstart"].forEach((t) => document.addEventListener(t, touch, true));
     // Events the automation fires (not the user's) on the form: it is busy.
     const work = (e) => { if (!e.isTrusted && e.target && e.target.nodeType === 1 && !(e.target.closest && e.target.closest("#lazy-panel,[id^=lazy],[class*=lazyapply]"))) s.busy = Date.now(); };
@@ -277,7 +323,17 @@
         });
       } catch (e) {}
     };
+    let doneBefore = 0;
     const timer = setInterval(() => {
+      alive();
+      if (wd && !s.sent && /\/job\//.test(location.pathname) && alreadyApplied(document)) {
+        if (++doneBefore >= 2) {
+          s.sent = true;
+          doneBefore = -20; // asked again a minute later when the run did not take it
+          leave("you already applied to this job (Workday says so)", "already");
+        }
+        return;
+      } else if (doneBefore > 0) doneBefore = 0;
       if (wd) {
         const bar = ((document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent || "").replace(/\s+/g, " ").trim();
         if (bar && bar !== lastBar) { if (lastBar) moreTime(); lastBar = bar; }
@@ -297,6 +353,11 @@
       let p = null;
       if (!why)
       try { p = probe(document); s.ai = aiSeen(Date.now()); why = (wd ? step : stepOther)(s, p, Date.now()); } catch (e) { return; }
+      if (wd && !why && p && !p.auth && !p.submitted) {
+        const A = g.__lazyAnswers;
+        why = hopeless(s, requiredNames(((document.body && document.body.innerText) || "").slice(0, 60000)), Date.now(), !!(A && A.dobDate && A.dobDate()));
+        if (why) { s.sent = true; leave(why, "answer"); return; }
+      }
       if (wd && p && p.submitted && !s.heldCleared) { s.heldCleared = true; errorHold.clear(location.hostname); }
       if (wd && p && !why && p.pageError === "banner") retryNext(p);
       if (!why) return;
@@ -424,11 +485,11 @@
         return false;
       }
     }
-    function leave(why) {
-      if (wd && !s.early) rememberBad(why);
+    function leave(why, kind) {
+      if (wd && !s.early && !kind) rememberBad(why);
       try { if (self.__lazyDbg) { self.__lazyDbg.log("stuck", "warn", site + " stuck, asking to skip: " + why); self.__lazyDbg.snapshot("Stuck: " + why); self.__lazyDbg.flush(); } } catch (e) {}
       try {
-        chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", reason: why, site, url: location.href.slice(0, 300) }, (r) => {
+        chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", reason: why, kind: kind || undefined, site, url: location.href.slice(0, 300) }, (r) => {
           void chrome.runtime.lastError;
           if (r && r.skipped) {
             clearInterval(timer);

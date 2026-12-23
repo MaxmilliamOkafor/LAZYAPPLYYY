@@ -1370,7 +1370,9 @@
   }
 
   // ------------------------------------------------------------- loaders --
+  // Names of the companies in searchBoostBoards.js, then the ones set by hand.
   const COMPANY_NAMES = {
+    ...(root.LAZYAPPLY_BOARD_NAMES || {}),
     "screenpointmedical": "ScreenPoint Medical",
     "evenup": "EvenUp",
     "elevenlabs": "ElevenLabs",
@@ -1716,6 +1718,46 @@
   // Workday has no "list every job" API, but each company's career site has
   // a keyword search (the same one its own page uses), so it is asked per
   // searched keyword, filtered to the searched country when the site allows.
+  // Countries each company was seen hiring in (searchBoostBoards.js: two-letter
+  // codes, in the order of its board list). Used only for the reading order:
+  // companies with jobs where you search first, so a slow site (Workday
+  // answers about 3 requests a second) gives those before anything else.
+  const EU_CC = "IE GB DE FR ES NL BE LU IT PT AT CH PL CZ SK HU RO BG GR HR SI SE DK NO FI EE LV LT CY MT IS".split(" ");
+  function searchedCountries(locations) {
+    const out = new Set();
+    for (const l of Array.isArray(locations) ? locations : [locations]) {
+      if (/\b(emea|europe|european union|eu|eea)\b/i.test(l || "")) EU_CC.forEach((c) => out.add(c));
+      const c = l && api.countryOf(l);
+      if (c) out.add(String(c).toUpperCase().replace("UK", "GB"));
+    }
+    return out;
+  }
+  let seenIn = null;
+  function countriesOf(kind, token) {
+    if (!seenIn) {
+      seenIn = new Map();
+      const all = root.LAZYAPPLY_BOARD_COUNTRIES || {};
+      for (const k of Object.keys(all)) {
+        const list = String(all[k]).split(",");
+        (BASE_BOARDS[k] || []).forEach((t, i) => { if (list[i]) seenIn.set(k + ":" + t, list[i]); });
+      }
+    }
+    return seenIn.get(kind + ":" + token);
+  }
+  // 0: hires there; 1: not known; 2: seen hiring only elsewhere.
+  function nearRank(kind, token, ccs) {
+    const s = countriesOf(kind, token);
+    if (!s) return 1;
+    for (let i = 0; i < s.length; i += 2) if (ccs.has(s.slice(i, i + 2))) return 0;
+    return 2;
+  }
+  function nearFirst(kind, tokens, ccs) {
+    if (!ccs || !ccs.size) return tokens;
+    const g = [[], [], []];
+    for (const t of tokens) g[nearRank(kind, t, ccs)].push(t);
+    return g[0].concat(g[1], g[2]);
+  }
+
   const REGION_TERMS = new Set(["emea","europe","eu","apac","asia","americas","north america","nordics","dach"]);
 
   function workdayAge(postedOn) {
@@ -1834,7 +1876,9 @@
       if (a && Object.keys(a).length) has.push(ts);
       else if (a === undefined) unknown.push(ts);
     }));
-    return has.concat(unknown);
+    const at = new Map(sites.map((ts, i) => [ts, i])); // as they came: hiring there first
+    const order = (a, b) => at.get(a) - at.get(b);
+    return has.sort(order).concat(unknown.sort(order));
   }
 
   // Background map of every Workday company's offices, read slowly (about one
@@ -1851,7 +1895,9 @@
       const pausedTill = s ? (await s.get("wdMapPausedTill")).wdMapPausedTill || 0 : 0;
       if (Date.now() < pausedTill || Date.now() < wdPace.until) return { ok: true, paused: true };
       const learned = await getLearned();
-      const all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+      let all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+      // Companies hiring where you last searched are mapped first.
+      try { const p = s && (await s.get("lazyLastSearchPlace")).lazyLastSearchPlace; if (p) all = nearFirst("workday", all, searchedCountries(String(p).split(" | "))); } catch (e) {}
       const todo = [];
       for (const ts of all) {
         const [tenant, site] = ts.split("/");
@@ -2422,12 +2468,17 @@
     // behind them: Ashby started only after a minute or more. Lever now loads
     // in its own small pool beside the shared queue, and the quick sites
     // (Greenhouse, Ashby, Rippling) go through the shared queue first.
-    const tasks = { fast: [], slow: [] };
+    // Greenhouse, with 6,000 companies at 14 a second, has its own queue too:
+    // Ashby would never get its turn. Companies hiring where you last
+    // searched are loaded first.
+    const tasks = { fast: [], slow: [], gh: [] };
+    let ccs = null;
+    try { const p = hasChrome && (await chrome.storage.local.get("lazyLastSearchPlace")).lazyLastSearchPlace; if (p) ccs = searchedCountries(String(p).split(" | ")); } catch (e) {}
     for (const kind of ["greenhouse", "ashby", "rippling", ...Object.keys(LOADERS).filter((k) => !["greenhouse", "ashby", "rippling"].includes(k))]) {
       if (!LOADERS[kind] || kindOff(off, kind)) continue;
-      const tokens = [...new Set([...(BASE_BOARDS[kind] || []), ...(learned[kind] || [])])];
+      const tokens = nearFirst(kind, [...new Set([...(BASE_BOARDS[kind] || []), ...(learned[kind] || [])])], ccs);
       boards += tokens.length;
-      for (const t of tokens) (SLOW_KINDS.has(kind) ? tasks.slow : tasks.fast).push([kind, t]);
+      for (const t of tokens) (kind === "greenhouse" ? tasks.gh : SLOW_KINDS.has(kind) ? tasks.slow : tasks.fast).push([kind, t]);
     }
     let unread = 0;
     const one = async ([kind, t]) => {
@@ -2435,7 +2486,7 @@
       if (!list.length && paused(({ greenhouse: "https://boards-api.greenhouse.io/", lever: "https://api.lever.co/", ashby: "https://api.ashbyhq.com/", rippling: "https://api.rippling.com/" })[kind] || "")) unread++;
       for (const j of list) if (!keep || keep(j)) out.push(j);
     };
-    const done = await Promise.all([runPool(tasks.fast, CONCURRENCY, deadline, one), runPool(tasks.slow, SLOW_CONCURRENCY, deadline, one)]);
+    const done = await Promise.all([runPool(tasks.fast, CONCURRENCY, deadline, one), runPool(tasks.slow, SLOW_CONCURRENCY, deadline, one), runPool(tasks.gh, 40, deadline, one)]);
     return { jobs: out.slice(), boards, complete: done.every(Boolean) && !unread };
   }
 
@@ -2460,7 +2511,7 @@
       const { boards, complete } = await loadAll(Date.now() + 150000, (j) => {
         if (j.platform === "greenhouse" && j.kw === null && j.posted > since && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w))) fresh.push(j);
         return false;
-      });
+      }, 2 * 3600000); // what was read in the past two hours is kept, so each round goes on where the last one stopped
       // Descriptions of new technical jobs, so skill searches ("python",
       // "sql") match from the cache. Cached for KW_TTL_MS; newest first.
       fresh.sort((a, b) => b.posted - a.posted);
@@ -3022,7 +3073,20 @@
     const wake = () => { for (const w of [...waiters]) w(); };
     const over = () => st.stopped || Date.now() > deadline || (Date.now() - st.touched > ABANDON_MS && (st.stopped = true));
 
+    // Jobs already applied to, and companies whose application limit is
+    // reached (appliedMemory.js), unless the user unticked it.
+    let memory = q.appliedMemory || null;
+    const M = root.LazyApplied;
+    const leftOut = { applied: new Set(), limit: new Set() };
+    const mine = (j, count) => {
+      const why = memory && M ? M.leftOut(memory, j.url, j.company) : "";
+      if (why && count) leftOut[why].add(jobKey(j.url));
+      return !!why;
+    };
+    const noteMine = (j) => { if (memory && cheap0(j)) mine(j, true); };
     const cheap = (j) =>
+      cheap0(j) && !mine(j);
+    const cheap0 = (j) =>
       j.url &&
       j.title &&
       !known.has(jobKey(j.url)) &&
@@ -3158,7 +3222,7 @@
         // Title first: the quickest test, and it drops the most.
         const best = scoreOf(j);
         if (!best && !(skillTitles.length && j.kw === null && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w)) && skillTitles.some((m) => couldMatchWithDetails(j, m)))) { byText(j); continue; }
-        if (!cheap(j)) continue;
+        if (!cheap(j)) { if (best) noteMine(j); continue; }
         if (best) keep(j, best);
         else {
           const id = jobKey(j.url);
@@ -3186,6 +3250,7 @@
     const work = async () => {
       const learned = await getLearned();
       const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
+      if (!memory && M && hasChrome && !off.has("skipapplied")) { try { memory = await M.read(); } catch (e) {} }
       const raw = textTitles.map((m) => m.raw);
       textOn = !off.has("fulltext") && raw.length > 0;
       tnow = useText(textOn ? raw : []);
@@ -3193,7 +3258,8 @@
       const mark = (name) => { st.timing[name] = Date.now() - started; };
 
       // Company boards (Greenhouse, Ashby, Lever, Rippling).
-      const tokensOf = (k) => [...new Set([...(BASE_BOARDS[k] || []), ...(learned[k] || [])])];
+      const ccs = searchedCountries(q.locations);
+      const tokensOf = (k) => nearFirst(k, [...new Set([...(BASE_BOARDS[k] || []), ...(learned[k] || [])])], ccs);
       for (const kind of Object.keys(LOADERS)) {
         if (kindOff(off, kind)) continue;
         const tokens = tokensOf(kind);
@@ -3273,7 +3339,7 @@
             if (over()) return false;
             st.read++;
             const b = scoreOf(j);
-            if (b) { if (cheap(j)) { keep(j, b); newBoard(j); } }
+            if (b) { if (cheap(j)) { keep(j, b); newBoard(j); } else noteMine(j); }
             else if (textOn && recent(j)) {
               // A new company of the searched place: its whole board is read.
               if (LOADERS[j.platform] && !knownBoards.has(j.platform + ":" + j.board) && cheap(j)) newBoard(j);
@@ -3370,6 +3436,7 @@
       return {
         jobs,
         matched: total,
+        leftOut: { applied: leftOut.applied.size, limit: leftOut.limit.size },
         scanned: st.read,
         read: st.read,
         unread: st.done ? st.unread : 0,
@@ -3434,7 +3501,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo },
+    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst },
   };
 
   // Background wiring: requests forwarded from the dashboard page.
@@ -3494,7 +3561,15 @@
         try {
           if (Array.isArray(request.jobs)) sendResponse({ ok: true, keep: filterJobs(request.jobs, request.filters, request.locations) });
           else {
-            getAtsOff().then((off) => sendResponse({ ok: true, keep: filterTitles(request.titles, request.jobTitles, off.has("fulltext") ? null : request.texts) })).catch(() => sendResponse({ ok: false }));
+            getAtsOff().then(async (off) => {
+              const keep = filterTitles(request.titles, request.jobTitles, off.has("fulltext") ? null : request.texts);
+              const M = root.LazyApplied;
+              if (M && Array.isArray(request.links) && request.links.length === keep.length && !off.has("skipapplied")) {
+                const mem = await M.read();
+                request.links.forEach((l, i) => { if (keep[i] && l && M.leftOut(mem, l[0], l[1])) keep[i] = false; });
+              }
+              sendResponse({ ok: true, keep });
+            }).catch(() => sendResponse({ ok: false }));
             return true;
           }
         } catch (e) {

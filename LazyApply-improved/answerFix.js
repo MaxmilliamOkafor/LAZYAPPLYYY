@@ -702,6 +702,15 @@
     ctx = ctx || {};
     { const a = textFacts(t, profile); if (a) return a; }
     // The unit of the salary ("hourly or monthly?"): the one the form's amounts use.
+    // "What is your base salary expectation (annual or monthly)?" asks for the
+    // amount: "Annual" was typed there (22 Dec 2026, 8 Johnson & Johnson jobs).
+    if (UNIT_Q.test(t) && SALARY_Q.test(t) && /^(what|how much|please (enter|state|give|share|provide|indicate) your)\b/.test(t) && !/\b(unit|basis|frequency|specify (if|whether)|(is|are) (this|it|the (amount|figure|salary|expectation))|(given|provided|stated|expressed) (as|in|per|hourly|monthly|annual\w*))\b/.test(t)) {
+      const u = unitsOffered(t);
+      const me = ownMoney(profile);
+      const unit = me && u[me.unit] ? me.unit : u.year ? "year" : u.month ? "month" : u.day ? "day" : "hour";
+      const a = moneyAnswer(t, question, profile, Object.assign({}, ctx, { unit }));
+      return a && /\d/.test(a) && !/\b(per|a) (year|month|day|hour)\b|annual|monthly/i.test(a) ? a + " per " + unit : a;
+    }
     if (UNIT_Q.test(t) && /\b(salary|expect\w*|rate|pay|paid|compensation|remuneration|amount|figure|given|provided)\b/.test(t)) {
       const u = unitsOffered(t);
       const want = ctx.unit && u[ctx.unit] ? ctx.unit : u.year ? "year" : u.month ? "month" : u.day ? "day" : "hour";
@@ -1342,7 +1351,8 @@
       ["science", /\bsciences?\b|\bm ?sc\b|\bb ?sc\b|^ms\b|^m s\b|^bs\b|^b s\b|\bms$|\bm s$|\bbs$|\bb s$/],
     ];
     const kinds0 = (x) => KINDS.filter(([, re]) => re.test(x)).map(([k]) => k);
-    const tidy = (o) => norm(String(o).replace(/[‘’]/g, "'"));
+    // "Masters (±18 years of education)": how long it takes is not its subject.
+    const tidy = (o) => norm(String(o).replace(/[‘’]/g, "'").replace(/\([^()]*\b(years?|yrs|jahre|ans|años)\b[^()]*\)/gi, " "));
     // "Bachelor's (B.A., B.S., B.B.A.)": a bracketed list of examples names the
     // level, not one kind of degree; only the words outside it count.
     const EXAMPLES = /\([^()]*,[^()]*\)/g;
@@ -1352,10 +1362,16 @@
     const mine = kinds(want.replace(/\b(in|of) .*$/, (x) => (/^of (science|arts|engineering|laws?|business administration|philosophy|education|fine arts|research|technology|commerce)\b/.test(x) ? x.replace(/ in .*$/, "") : "")));
     const PARTIAL = /\b(student|studying|in progress|ongoing|current|currently|pursuing|incomplete|some|partial|not completed|less than|below|certificate|certification|diploma|candidate|to)\b/;
     const levels = (x) => [/\b(doctors?|phd|doctorate|doctoral)\b/, /\b(masters?|msc|post ?graduate)\b/, /\b(bachelors?|bsc|undergraduate)\b/].filter((re) => re.test(x)).length;
+    // A named degree must be the user's own: "Master of Medical Science" was
+    // taken for a Master of Science (22 Dec 2026, Johnson & Johnson), since
+    // both end in "Science". Every word of an option is either a plain degree
+    // word or a word of the user's own degree.
+    const PLAIN = /^(a|an|the|of|in|and|or|s|degree|degrees|level|masters?|bachelors?|doctors?|doctorate|doctoral|postgraduate|post|graduate|undergraduate|university|equivalent|e|g|eg|taught|honou?rs?|hons|science|sciences|arts|engineering|laws?|philosophy|business|administration|msc|bsc|m|b|sc|ms|bs|ma|ba|meng|beng|eng|mba|bba|phd|ph|d|mphil|mres|isced|eqf|nfq|rqf|bac|niveau|\d+)$/;
+    const ownWords = (o) => tidy(String(o).replace(/\([^()]*\)/g, " ")).split(" ").every((w) => !w || PLAIN.test(w) || (" " + want + " ").includes(" " + w + " "));
     const same = opts.filter((o) => rank(tidy(o)) === r && levels(tidy(o)) < 2 && !PARTIAL.test(tidy(o)));
-    const only = same.filter((o) => { const k = optKinds(o); return k.length === 1 && mine.includes(k[0]); });
+    const only = same.filter((o) => { const k = optKinds(o); return k.length === 1 && mine.includes(k[0]) && ownWords(o); });
     const listed = same.filter((o) => { const k = optKinds(o); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|,/i.test(o); });
-    const general = same.filter((o) => !optKinds(o).length);
+    const general = same.filter((o) => !optKinds(o).length && (!/^(masters?|bachelors?|doctor)( s)? (of|in) /.test(tidy(o)) || ownWords(o)));
     const plain = (l) => l.find((o) => /^(master|bachelor|doctor(ate)?)s?( s)?( degree)?$/.test(tidy(o))) || l.find((o) => /\b(degree|master s|bachelor s)\b/.test(tidy(o))) || l[0];
     return only[0] || plain(general) || listed[0] || opts.find((o) => /^other( master s?)?( degree)?$/.test(tidy(o))) || null;
   }
@@ -1599,6 +1615,22 @@
           }
           q.answer = has || null;
           continue;
+        }
+        // The same for its languages and links: a later look at the page gave
+        // every language "English" and every link the LinkedIn address, and
+        // Workday refused the repeats (22 Dec 2026: Citi, Santander, Marsh).
+        const many = /^(language|webAddress)-\d+--(language|url)$/i.exec(id);
+        const S = many && self.__lazyWdSections, at = S && S.entryOf && S.entryOf(el);
+        if (many && at && !q.__lazyFromProfile) {
+          const list = /^lang/i.test(many[1]) ? S.languages(profile).map((x) => x.language) : S.links(profile);
+          const mine = list[at.index];
+          if (list.length) {
+            if (mine && String(q.answer || "") !== mine) {
+              try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 40) + "\" (entry " + (at.index + 1) + "): " + JSON.stringify(mine.slice(0, 60)) + " from your profile, so no two entries are the same"); } catch (e) {}
+            }
+            q.answer = mine || null;
+            continue;
+          }
         }
       } catch (e) {}
       const before = q && q.answer;

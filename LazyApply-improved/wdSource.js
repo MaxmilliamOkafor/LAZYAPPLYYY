@@ -83,6 +83,16 @@
     return [];
   }
   const listOf = (o) => o.closest('[role="listbox"], [data-automation-id="activeListContainer"], [data-automation-id="responsiveMonikerPrompt"]');
+  // The site's own menus (Settings: "Change Email"; the page's language:
+  // "Deutsch (Deutschland), English, ..."): never a question's list. The
+  // application script opens them while it reads the page, and "Degree" was
+  // given them 10 times on 22 Dec 2026 and left empty.
+  function siteMenu(rows) {
+    const t = rows.map((o) => String(o.getAttribute("data-automation-label") || o.textContent || "").trim());
+    if (t.some((x) => /^(change email|change password|delete my information)$/i.test(x))) return true;
+    if (rows.some((o) => o.closest('[data-automation-id="utilityMenu"], [data-automation-id="settingsMenu"], [aria-labelledby="languageSelectorButton"], [aria-labelledby="settingsSelectorButton"]'))) return true;
+    return t.some((x) => /\u200f/.test(x)) && t.some((x) => /^(english|deutsch|espa\u00f1ol|fran\u00e7ais)\b/i.test(x));
+  }
   // The rows of the list a button opened: the one it names, else the one that
   // starts with "Select One". Several lists can be open while the application
   // script fills the page ("County" was given the site's language menu).
@@ -91,8 +101,8 @@
       const id = btn.getAttribute("aria-controls") || btn.getAttribute("aria-owns");
       const named = id && document.getElementById(id);
       if (named) { const r = l.filter((o) => named.contains(o)); if (r.length) return r; }
-      const groups = [...new Set(l.map(listOf))].map((x) => l.filter((o) => listOf(o) === x));
-      if (groups.length < 2) return l;
+      const groups = [...new Set(l.map(listOf))].map((x) => l.filter((o) => listOf(o) === x)).filter((r) => !siteMenu(r));
+      if (groups.length < 2) return groups[0] || [];
       const own = groups.filter((r) => /^select one$/i.test((r[0].textContent || "").trim()));
       return own.length === 1 ? own[0] : [];
     };
@@ -730,7 +740,14 @@
       for (const it of list) {
         const before = new Set(options());
         press(it.btn);
-        const opts = await freshOptions(before, 3000, rowsOfButton(it.btn));
+        let opts = await freshOptions(before, 3000, rowsOfButton(it.btn));
+        // Another menu was open in its place: closed, and this one opened again.
+        for (let again = 0; again < 2 && !opts.length; again++) {
+          try { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); it.btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          await sleep(900);
+          press(it.btn);
+          opts = await freshOptions(new Set(), 2500, rowsOfButton(it.btn));
+        }
         const texts = opts.map((o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim());
         const ans = texts.length ? A.answerFor({ question: it.q, options: texts, element: it.f }, profile || { resume_data: {} }, place) : null;
         const i = ans ? texts.indexOf(ans) : -1;
@@ -886,7 +903,7 @@
     return { fields, bad, seen, dupShown };
   }
   async function languages() {
-    if (busy || !left("lang", 4) || Date.now() - lastTyping < 2500) return;
+    if (busy || !left("lang", 4) || Date.now() - lastTyping < 1500) return;
     const { bad, seen } = languageProblems();
     if (!bad.length) return;
     busy = true; count("lang");
@@ -923,6 +940,43 @@
         press(opts[i]);
         await sleep(600);
         log("info", '"Language" ' + (it.blank ? "(empty)" : "(repeated)") + ' set to "' + texts[i].slice(0, 40) + '"');
+      }
+    } catch (e) {} finally { busy = false; }
+  }
+
+  // ---------------------------------------------------------------- links --
+  // "You can't add duplicate website URLs" (22 Dec 2026: Marsh, Citi, HP): each
+  // entry gets the next link of the profile, and an entry too many is removed.
+  // Nothing is touched until Workday itself refuses the page.
+  const urlKey = (u) => String(u || "").trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/[/?#]+$/, "");
+  async function websites() {
+    const S = g.__lazyWdSections;
+    if (busy || !S || !S.links || !left("web", 3) || Date.now() - lastTyping < 1500) return;
+    if (!/duplicate website/i.test(refusals())) return;
+    const boxes = Array.from(document.querySelectorAll('input[id^="webAddress-"][id$="--url"]')).filter(visible);
+    if (boxes.length < 2) return;
+    const seen = new Set(), again = [];
+    for (const b of boxes) { const k = urlKey(b.value); if (!k || seen.has(k)) again.push(b); else seen.add(k); }
+    // The LinkedIn address also has its own box on some sites.
+    const own = Array.from(document.querySelectorAll('input[id*="linkedInAccount" i]')).filter(visible).map((x) => urlKey(x.value)).filter(Boolean);
+    if (!again.length) again.push(...boxes.filter((b) => own.includes(urlKey(b.value))));
+    if (!again.length) return;
+    busy = true; count("web");
+    try {
+      const free = S.links(profile).filter((u) => !seen.has(urlKey(u)) && !own.includes(urlKey(u)));
+      const drop = [];
+      for (const b of again) {
+        const u = free.shift();
+        if (!u) { drop.push(b); continue; }
+        selfTyping++;
+        try { b.focus(); pdv().set.call(b, u); b.dispatchEvent(new Event("input", { bubbles: true })); b.dispatchEvent(new Event("change", { bubbles: true })); b.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); b.blur(); } finally { selfTyping--; }
+        await sleep(250);
+        log("info", 'repeated website changed to "' + u.slice(0, 60) + '" (the next link in your profile)');
+      }
+      for (const b of drop.reverse()) {
+        const at = S.entryOf(b), grp = at && at.group;
+        const del = grp && (grp.querySelector('button[data-automation-id="panel-set-delete-button"]') || Array.from(grp.querySelectorAll("button")).find((x) => /^delete$/i.test((x.textContent || "").trim())));
+        if (del) { press(del); await sleep(700); log("info", "repeated website entry removed (every link in your profile is already listed)"); }
       }
     } catch (e) {} finally { busy = false; }
   }
@@ -1158,7 +1212,16 @@
   }
   function formFieldFor(lab) {
     const box = lab.htmlFor ? document.getElementById(lab.htmlFor) : null;
-    return lab.closest('[data-automation-id^="formField"]') || (box && box.closest('[data-automation-id^="formField"]')) || null;
+    const f = lab.closest('[data-automation-id^="formField"]') || (box && box.closest('[data-automation-id^="formField"]'));
+    if (f) return f;
+    // Some sites draw a question without that wrapper (Thomson Reuters'
+    // skills box, 22 Dec 2026): the smallest part of the page holding this
+    // label and a box, and no other question's label.
+    for (let n = lab.parentElement, k = 0; n && n !== document.body && k < 6; n = n.parentElement, k++) {
+      if (Array.from(n.querySelectorAll("label, legend")).some((l) => l !== lab && !lab.contains(l) && visible(l) && labKey(l.textContent) !== labKey(lab.textContent))) return null;
+      if (n.querySelector('input:not([type="hidden"]), textarea, button[aria-haspopup="listbox"]')) return n;
+    }
+    return null;
   }
   // The text and date boxes of the questions an error names.
   function namedBoxes(name) {
@@ -1517,10 +1580,34 @@
             }
           }
         }
-        if (hit) { try { hit.scrollIntoView({ block: "nearest" }); } catch (e) {} press(hit); await sleep(700); }
+        let said = "";
+        if (hit) {
+          said = (hit.textContent || "").trim();
+          try { hit.scrollIntoView({ block: "nearest" }); } catch (e) {}
+          press(hit);
+          for (let t = 0; t < 1500 && !chosen(f); t += 250) await sleep(250);
+          // Thermo Fisher (22 Dec 2026): "Ireland" is a heading that opens its
+          // own short list ("Citizen (Ireland)", "Permanent Resident ..."). Only
+          // the plain citizen entry is taken, never another status.
+          if (!chosen(f)) {
+            const NOT = /\b(non|not|no|resident|residence|refugee|asylum|visa|permit|former|dual|temporary|student|naturali[sz]ed|pending|applicant)\b/;
+            let sub = null;
+            for (let t = 0; t < 2500 && !sub; t += 250) {
+              const l = options().filter((o) => o !== hit && !NOT.test(txt(o)));
+              sub = l.find((o) => /\bcitizen(ship)?\b|\bnational(ity)?\b/.test(txt(o)) && want.some((w) => (" " + txt(o) + " ").includes(" " + w + " "))) || l.find((o) => /^(a )?citizen(ship)?$/.test(txt(o)));
+              if (!sub) await sleep(250);
+            }
+            // A row that only answers to its own round button.
+            const at = sub || hit;
+            const dot = at.isConnected && (at.querySelector('input[type="radio"], input[type="checkbox"]') || (at.closest('[role="option"]') || at).querySelector('input[type="radio"], input[type="checkbox"]'));
+            if (sub) { said = (sub.textContent || "").trim(); press(sub); for (let t = 0; t < 1500 && !chosen(f); t += 250) await sleep(250); }
+            if (!chosen(f) && dot) { dot.click(); await sleep(700); }
+          }
+        }
+        const seenRows = chosen(f) ? "" : options().map((o) => (o.textContent || "").trim().slice(0, 40)).slice(0, 12).join(" / ");
         try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
-        if (hit && chosen(f)) log("info", '"' + name.slice(0, 60) + '" set to "' + (hit.textContent || "").trim().slice(0, 60) + '" (citizenship in your profile)');
-        else log("warn", '"' + name.slice(0, 60) + '": no option names your citizenship (' + own + "): left for you");
+        if (hit && chosen(f)) log("info", '"' + name.slice(0, 60) + '" set to "' + said.slice(0, 60) + '" (citizenship in your profile)');
+        else log("warn", '"' + name.slice(0, 60) + '": ' + (hit ? 'pressed "' + said.slice(0, 40) + '" but Workday did not take it' : "no option names your citizenship (" + own + ")") + ": left for you | rows: " + seenRows);
       } catch (e) {} finally { busy = false; }
     }
   }
@@ -1562,7 +1649,13 @@
           box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
           await freshOptions(before, 2500);
           let hit = null;
-          for (let t = 0; t < 3000 && !hit; t += 300) { hit = options().find((o) => skillKey(o.getAttribute("data-automation-label") || o.textContent) === want); if (!hit) await sleep(300); }
+          for (let t = 0; t < 3000 && !hit; t += 300) {
+            const named = (o) => String(o.getAttribute("data-automation-label") || o.textContent || "");
+            // "Python (Programming Language)" is Python: what a bracket adds
+            // only says what kind of skill it is.
+            hit = options().find((o) => skillKey(named(o)) === want) || options().find((o) => skillKey(named(o).replace(/\s*\([^()]*\)\s*$/, "")) === want);
+            if (!hit) await sleep(300);
+          }
           if (hit) { press(hit); got.push((hit.textContent || sk).trim()); await sleep(600); }
           try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
           await sleep(200);
@@ -1595,6 +1688,7 @@
     return boxes.length > 0 && boxes.every((x) => String(x.value || "").trim());
   }
   const flaggedNow = () => Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => visible(f) && Array.from(f.querySelectorAll('[data-automation-id="errorMessage"]')).some(visible));
+  const refusals = () => Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" ");
   let nudgeSig = "", nudgeSince = 0;
   function nudgeNext() {
     if (busy || Date.now() - lastTyping < 6000 || Date.now() - otherTyping < 6000 || !left("nudge", 2)) return false;
@@ -1602,6 +1696,9 @@
     const flagged = flaggedNow();
     if (!banner && !flagged.length) { nudgeSig = ""; return false; }
     if (!flagged.every(answered)) { nudgeSig = ""; return false; }
+    // An error naming a question that still holds nothing, wherever it is drawn.
+    for (const name of requiredErrors()) for (const l of labelsFor(name)) { const f = formFieldFor(l); if (f && !answered(f)) { nudgeSig = ""; return false; } }
+    if (/duplicate (language|website)/i.test(refusals())) { nudgeSig = ""; return false; }
     if (unsaved().length) return false; // the text boxes are handed over first
     const sig = stepKey() + "|" + flagged.map((f) => f.getAttribute("data-automation-id") + "=" + (f.textContent || "").length).join(",");
     if (sig !== nudgeSig) { nudgeSig = sig; nudgeSince = Date.now(); return false; }
@@ -1716,6 +1813,7 @@
   setInterval(dropdowns, 5000);
   setInterval(dates, 4000);
   setInterval(languages, 4000);
+  setInterval(websites, 3000);
   setInterval(fieldsOfStudy, 4000);
   setInterval(eeoBoxes, 4500);
   setInterval(fieldPicks, 4000);

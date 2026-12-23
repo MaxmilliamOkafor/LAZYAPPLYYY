@@ -40,6 +40,12 @@ try {
 } catch (error) {
   console.error("Search boost failed to load", error);
 }
+// Jobs already applied to and companies at their limit: left out of searches.
+try {
+  importScripts("appliedMemory.js");
+} catch (error) {
+  console.error("Applied-jobs memory failed to load", error);
+}
 // Optional LeadOcean contact finder for referral emails (see leadOcean.js).
 try {
   importScripts("emailVars.js", "leadOcean.js", "ownMail.js");
@@ -1276,8 +1282,21 @@ self.lazyJobIdOf = lazyJobIdOf;
 // The page's own save can miss (it marked the wrong job of a parallel tab as
 // saved), so this runs after every applied job and only skips links already
 // saved; your account itself refuses a second copy of the same job.
+// The other jobs of a company that just said its application limit is reached.
+function lazyHoldCompany(state, companyKey, exceptIdx) {
+  let n = 0;
+  (state.links || []).forEach((l, i) => {
+    if (!l || i === exceptIdx || (l.status && l.status !== "pending") || self.LazyApplied.company(l.companyName || l.company, l.url) !== companyKey) return;
+    l.status = "skipped";
+    (state.skippedLinks = state.skippedLinks || []).push({ url: l.url, title: l.title, timestamp: new Date().toISOString(), reason: "Company limit reached: it refused another application of yours in this run" });
+    n++;
+  });
+  return n;
+}
+self.lazyHoldCompany = lazyHoldCompany;
 function lazyRecordApplied(link, emailApply, opts) {
   if (!link || !link.url) return;
+  try { if (self.LazyApplied) self.LazyApplied.add(link.url, "applied"); } catch (e) {}
   const snap = { url: link.url, jobBoard: link.jobBoard, jobId: lazyJobIdOf(link.url, link.jobId), title: link.title, companyName: link.companyName };
   const wait = opts && opts.now ? 0 : 20000;
   const done = (ok) => { try { opts && opts.onDone && opts.onDone(ok); } catch (e) {} };
@@ -1549,12 +1568,29 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
       jobTimeoutCheckRunning = true;
       try {
         const restricted = request.kind === "restricted" || request.kind === "unconfirmed";
-        if (request.kind === "applied") {
+        const cur = (st.links && st.links[st.currentIndex]) || {};
+        if (request.kind === "already" && !/submit_clicked/.test(cur.status + " " + cur.currentState)) {
+          if (self.LazyApplied) self.LazyApplied.add(cur.url, "already");
+          const ok = await moveOnFromJob(st.currentIndex, { main: "Already applied to this job", status: "skipped", list: "skippedLinks", reason: "Already applied: " + reason });
+          return sendResponse({ skipped: !!ok });
+        }
+        if (request.kind === "answer") {
+          const ok = await moveOnFromJob(st.currentIndex, { main: "This job " + reason.slice(0, 90), status: "skipped", list: "skippedLinks", reason: "Needs you: " + reason });
+          return sendResponse({ skipped: !!ok });
+        }
+        if (request.kind === "applied" || request.kind === "already") {
           const lk = st.links && st.links[st.currentIndex];
           if (lk) lk.currentState = "completed";
           if (lk) await chrome.storage.local.set({ applicationState: st });
           const ok = await moveOnFromJob(st.currentIndex, { main: "Applied", status: "completed", list: "appliedLinks", reason });
           return sendResponse({ skipped: !!ok });
+        }
+        if (self.LazyApplied) {
+          const held = await self.LazyApplied.hold(cur.url, cur.companyName || cur.company, reason);
+          if (held) {
+            const now = (await chrome.storage.local.get("applicationState")).applicationState;
+            if (now && Array.isArray(now.links) && lazyHoldCompany(now, held, st.currentIndex)) await chrome.storage.local.set({ applicationState: now });
+          }
         }
         const ok = await moveOnFromJob(st.currentIndex, restricted
           ? { main: (request.kind === "unconfirmed" ? "" : "Skipped: ") + reason.slice(0, 80), status: "skipped", list: "skippedLinks", reason }
@@ -2065,7 +2101,29 @@ function greenhouseFormUrl(jobUrl) {
   const m = /^https:\/\/(?:job-boards|boards)(\.eu)?\.greenhouse\.io\/([^/?#]+)\/jobs\/(\d+)/i.exec(String(jobUrl || ""));
   return m && m[2] !== "embed" ? "https://job-boards" + (m[1] || "") + ".greenhouse.io/embed/job_app?for=" + m[2] + "&token=" + m[3] : "";
 }
-async function openGreenhouseForm(tabId, link, idx) {
+// The company's page can report "loaded" twice: the second report, while the
+// form was still being opened, skipped the job ("URL pattern not allowed").
+// Both now get the same answer, until the tab has left the company's page.
+const ghOpening = {};
+function openGreenhouseForm(tabId, link, idx) {
+  const k = tabId + "|" + idx + "|" + ((link && link.url) || "");
+  if (!ghOpening[k]) {
+    ghOpening[k] = (async () => {
+      const from = ((await chrome.tabs.get(tabId).catch(() => null)) || {}).url;
+      const did = await openGreenhouseForm1(tabId, link, idx);
+      return { did, from };
+    })();
+    ghOpening[k].then(async ({ did, from }) => {
+      for (let t = 0; did === "opened" && t < 5000; t += 100) {
+        await new Promise((r) => setTimeout(r, 100));
+        const now = await chrome.tabs.get(tabId).catch(() => null);
+        if (!now || now.url !== from) break;
+      }
+    }).catch(() => {}).then(() => { delete ghOpening[k]; });
+  }
+  return ghOpening[k].then((r) => r.did);
+}
+async function openGreenhouseForm1(tabId, link, idx) {
   const form = greenhouseFormUrl(link && link.url);
   if (!form || link.status === "completed" || link.status === "submit_clicked" || link.currentState === "submit_clicked") return "";
   const key = "ghForm_" + tabId + "_" + idx + "_" + form.slice(-60);

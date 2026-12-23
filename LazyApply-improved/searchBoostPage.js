@@ -88,7 +88,7 @@
   window.addEventListener("message", (e) => {
     if (e.source !== window || !e.data || e.data.__lazyBoost !== "ats" || !Array.isArray(e.data.off)) return;
     const was = [...atsOff].sort().join();
-    atsOff = new Set(e.data.off.map(String).filter((k) => k !== "fulltext")); // not a site
+    atsOff = new Set(e.data.off.map(String).filter((k) => k !== "fulltext" && k !== "skipapplied")); // not a site
     textOff = e.data.off.includes("fulltext");
     if (was !== [...atsOff].sort().join()) dbg("info", "Job sites to search: " + (atsOff.size ? "left out " + [...atsOff].map((k) => ATS_NAMES[k] || k).join(", ") : "all"), { off: [...atsOff] });
   });
@@ -344,6 +344,7 @@
           if (r && r.ok) {
             s.read = Math.max(s.read || 0, Number(r.read) || 0);
             s.unread = Number(r.unread) || 0;
+            if (r.leftOut) s.leftOut = r.leftOut;
           }
           if (!r || !r.ok || !(Number(r.read) || r.jobs.length || r.partial)) {
             s.lost = (s.lost || 0) + 1;
@@ -725,7 +726,7 @@
       // name what was searched ("Nurse Practitioner" is not "Registered Nurse").
       const kws = (req && req.__allTitles) || splitKeywords((req && req.titles) || []);
       const titles = serverJobs.map((j) => String((j && (j.title || j.jobTitle)) || ""));
-      const r = await askExtension("filter", { titles: kws, jobTitles: titles, texts: serverJobs.map((j) => [j && j.company, j && j.description].filter(Boolean).join(" ").slice(0, 3000)) }, 5000);
+      const r = await askExtension("filter", { titles: kws, jobTitles: titles, texts: serverJobs.map((j) => [j && j.company, j && j.description].filter(Boolean).join(" ").slice(0, 3000)), links: serverJobs.map((j) => [String((j && (j.apply_url || j.link || j.url)) || ""), String((j && j.company) || "")]) }, 5000);
       if (r && r.ok && Array.isArray(r.keep) && r.keep.length === serverJobs.length) {
         serverJobs = serverJobs.filter((_, i) => r.keep[i]);
       } else {
@@ -855,6 +856,8 @@
       else showNotice(
         `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${textOff ? "" : " or text"}${when}${where} on the sites LazyApply can apply to ` +
           `(${sitesSearched()}). The target did not hold any back.` +
+          (s.leftOut && s.leftOut.applied ? ` ${s.leftOut.applied} more fit but were left out: you already applied to them.` : "") +
+          (s.leftOut && s.leftOut.limit ? ` ${s.leftOut.limit} more are at companies whose application limit you reached.` : "") +
           (s.unread ? ` ${s.unread} company job boards did not answer in time, so search again in a minute to include them.` : "")
       );
       dbg("info", "Search ended short of the target: " + s.sent + "/" + target, { titles: kws.length, timeFilter: tf, locations: wantLoc });

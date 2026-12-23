@@ -9,8 +9,8 @@
   if (window.__lazyRunCard || window.top !== window) return;
   window.__lazyRunCard = true;
 
-  const ORDER = ["applied", "unconfirmed", "failed", "closed", "stuck", "timeout", "redirected", "skipped", "not_reached"];
-  const COLOR = { applied: "#3ddc84", unconfirmed: "#9cc9ff", failed: "#ff6b6b", closed: "#a9a9a9", stuck: "#f5a623", timeout: "#f5a623", redirected: "#c39bff", skipped: "#a9a9a9", not_reached: "#777" };
+  const ORDER = ["applied", "unconfirmed", "failed", "closed", "stuck", "timeout", "redirected", "needs_you", "already", "limit", "skipped", "not_reached"];
+  const COLOR = { applied: "#3ddc84", unconfirmed: "#9cc9ff", failed: "#ff6b6b", closed: "#a9a9a9", stuck: "#f5a623", timeout: "#f5a623", redirected: "#c39bff", needs_you: "#ffd166", already: "#8fd3a8", limit: "#a9a9a9", skipped: "#a9a9a9", not_reached: "#777" };
   let host = null, shown = 0;
   const DBG_URL = chrome.runtime.getURL("debugger.html");
 
