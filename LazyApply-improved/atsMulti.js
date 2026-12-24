@@ -40,20 +40,20 @@
     { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "form", "spl-form"] },
     { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'] },
     { id: "talemetry", host: /^apply\.(app\.jobvite|talemetry)\.com$/i, open: [], form: ["form"] },
-    { id: "join", host: /(^|\.)join\.com$/i, open: ['button[data-testid="ApplyButton"]'], form: ["form"] },
+    { id: "join", host: /(^|\.)join\.com$/i, open: ['[data-testid="ApplyButton"]'], form: ["form"] },
     { id: "pinpoint", host: /(^|\.)pinpointhq\.com$/i, open: ['a.external-button[href$="/applications/new"]', 'a[href$="/applications/new"]'], form: ["form#application-form"] },
     { id: "personio", host: /(^|\.)jobs\.personio\.(de|com)$/i, open: ['a.action-form-toggle[href*="/apply"]', 'a.action-btn-wrapper[href*="/apply"]', 'a[href$="/apply"]'], form: ['form[class*="DynamicForm_formContainer"]', 'form:has(input[name="first_name"])'] },
-    { id: "softgarden", host: /(^|\.)softgarden\.(io|de)$/i, open: ['a[href*="applyonline/click?jp="]', "a#applynow", "a.bewerben-btn"], form: ['form:has(button.btn-submit)', "form"] },
+    { id: "softgarden", host: /(^|\.)softgarden\.(io|de)$/i, open: ['a[href*="applyonline/click?jp="]', "a#applynow", "a.bewerben-btn", 'a[href*="softgarden"][href*="/application/"]'], form: ['form:has(button.btn-submit)', "form"] },
     { id: "recruitee", host: /(^|\.)recruitee\.com$|^careers\.hostaway\.com$|^jobs\.synera\.ai$/i, open: ['button[data-testid="header-tab-apply-button"]', 'button[data-cy="apply-button"]'], form: ["form#offer-application-form"] },
     { id: "breezy", host: /(^|\.)breezy\.hr$/i, open: ['a.button.apply[href$="/apply"]', 'a.button[href$="/apply"]'], form: ['form:has(input[name="cName"])', 'form:has(input[name="cEmail"])'] },
     { id: "bamboohr", host: /(^|\.)bamboohr\.com$/i, open: ['[data-bi-id="careers-site-apply-button"]'], form: ["form#job-application-form"] },
     { id: "hibob", host: /(^|\.)careers\.hibob\.com$/i, open: ["a.mat-mdc-tab-link.application", 'button.primary[type="button"]:not([id])'], form: ["form.form-root"], multiForm: true },
     { id: "jobylon", host: /^emp\.jobylon\.com$/i, open: ['a[href^="/applications/jobs/"]'], form: ["form:has(#id_first_name)"] },
     { id: "comeet", host: /(^|\.)comeet\.(co|com)$/i, open: ['button#showApplyForm[data-qa="applyButton"]'], form: ['form#applyForm:has(input[name="firstName"])', "form#applyForm"], frames: ["comeet.co"], toggle: true },
-    { id: "zohorecruit", host: /(^|\.)zohorecruit\.(com|eu|in|ca|com\.au|com\.cn|jp)$/i, open: ["#detail-page-applybtn"], form: ["rec-form-component", "form"] },
+    { id: "zohorecruit", host: /(^|\.)zohorecruit\.(com|eu|in|ca|com\.au|com\.cn|jp)$/i, open: ["#detail-page-applybtn", ".cw-aply-job-action"], form: ["rec-form-component", "form"] },
     { id: "paylocity", host: /(^|\.)paylocity\.com$/i, open: ['a.apply-link-marker[href*="/Recruiting/Jobs/Apply/"]', 'a[href*="/Recruiting/Jobs/Apply/"]'], form: ["form"], next: ['[data-automation-id="btnNext"]'], submit: ["#btn-submit"] },
     { id: "oracle", host: /(^|\.)(oraclecloud\.(com|eu)|careers\.oracle\.com)$/i, open: ['button.apply-now-button:not([type="submit"])'], form: [".apply-flow", "form", ".candidate-self-service"], submit: ["button.apply-flow-pagination__submit-button"], next: ["button.apply-flow-pagination__button--primary"] },
-    { id: "dayforce", host: /^jobs\.dayforcehcm\.com$/i, open: ['button[type="button"][test-id="apply-button"]'], form: ["#jobPostingApplication", "form#personalInfo"], stop: ['[test-id="logged-out-content-register"]', '[test-id="logged-out-content-signin-button"]'] },
+    { id: "dayforce", host: /^jobs\.dayforcehcm\.com$/i, open: ['button[type="button"][test-id="apply-button"]', 'button[test-id="apply-without-account"]'], form: ["#jobPostingApplication", "form#personalInfo"], next: ['button[test-id="application-next-step"]'], update: ['button[test-id$="-update-button"]'], stop: ['[test-id="logged-out-content-register"]', '[test-id="logged-out-content-signin-button"]'] },
     { id: "trakstar", host: /(^|\.)hire\.trakstar\.com$/i, open: ["a.js-apply-for-job"], form: ["form#job_application_form"] },
     { id: "freshteam", host: /(^|\.)freshteam\.com$/i, open: ['a[onclick*="showApplicantForm"]'], form: ['form[name="applicant_form"]'] },
     { id: "jobscore", host: /(^|\.)jobscore\.com$/i, open: ['a.js-btn-apply[href*="/apply_flow/applications/go"]'], form: ["form#newApplication"] },
@@ -65,12 +65,13 @@
     { id: "jazzhr", host: /(^|\.)applytojob\.com$/i, open: ['a[href*="/apply/"][class*="apply"]'], form: ["form#form_submit_new_resume"] },
     { id: "gohire", host: /^(jobs|app)\.gohire\.io$/i, open: [".jp-sidebar-primary-btn", ".jp-footer-primary-btn"], form: ["form:has(input#email)", "form"], frames: ["app.gohire.io"] },
     { id: "polymer", host: /(^|\.)polymer\.co$/i, open: [], form: ['#apply[data-testid="apply-app-container"] form', "form"] },
-    { id: "manatal", host: /(^|\.)careers-page\.com$/i, open: [], form: ["form"] },
+    { id: "manatal", host: /(^|\.)careers-page\.com$/i, open: ['a[href$="/apply"]'], form: ["form"] },
     { id: "teamdash", host: /(^|\.)teamdash\.com$/i, open: [], form: ["form"] },
     { id: "traffit", host: /(^|\.)traffit\.com$/i, open: [], form: ["form"] },
     { id: "heyrecruit", host: /(^|\.)heyrecruit\.de$/i, open: [], form: ["form"] },
     { id: "hrmanager", host: /^candidate\.hr-manager\.net$/i, open: [], form: ["form"] },
-    { id: "isolved", host: /(^|\.)isolvedhire\.com$/i, open: [], form: ["form"] },
+    { id: "isolved", host: /(^|\.)isolvedhire\.com$/i, open: [], form: ['form:has(input[type="file"])', 'form:has(input[name*="first" i])'], stop: [".identity-choice__option"] },
+    { id: "careerplug", host: /(^|\.)careerplug\.com$/i, open: ['a[href*="/apps/new"]'], form: ['form[action*="/apps"]', 'form:has(input[type="file"])'] },
     { id: "gem", host: /^jobs\.gem\.com$/i, open: [], form: ["form"] },
     { id: "revolutpeople", host: /(^|\.)(revolutpeople|people-jobs)\.com$/i, open: [], form: ["form"] },
     { id: "adp", host: /^(myjobs|workforcenow)\.adp\.com$/i, open: [], form: ["form"] },
@@ -113,7 +114,11 @@
     } catch (e) {}
   }
   const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-  const clean = (s) => norm(s).replace(/^\*\s*/, "").replace(/\s*\*\s*$/, "").replace(/\s*\(required\)\s*$/i, "");
+  // "Required" as sites write it beside a question, in the languages they use.
+  const REQ_WORD = "required|requis|obligatoire|p(?:å|a)krevd|obligatorisk|pflichtfeld|erforderlich|verplicht|obligatorio|obbligatorio|obrigat(?:ó|o)rio|kr(?:ä|a)vs|pakollinen|wymagane";
+  const REQ_HEAD = new RegExp("^[*\\s]*\\(?(?:" + REQ_WORD + ")\\)?[.:*\\s]+(?=\\S)", "i");
+  const REQ_TAIL = new RegExp("\\s*(?:\\*\\s*\\(?(?:" + REQ_WORD + ")\\)?|\\((?:" + REQ_WORD + ")\\))\\s*$", "i");
+  const clean = (s) => norm(s).replace(/[\u200b\u200c\ufeff]/g, "").trim().replace(/^\*\s*/, "").replace(REQ_HEAD, "").replace(REQ_TAIL, "").replace(/\s*\*\s*$/, "").replace(/\s*:\s*$/, "");
   const low = (s) => clean(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const visible = (el) => {
     if (!el || !el.isConnected) return false;
@@ -287,7 +292,7 @@
     const pi = rd.personalInformation || {};
     const mi = rd.miscellaneous || {};
     const work = (Array.isArray(rd.workExperience) ? rd.workExperience : []).filter(Boolean);
-    const now = work.find((w) => w.current || w.currentlyWorking || /present|current/i.test(String(w.endDate || ""))) || work[0] || {};
+    const now = work.find((w) => w.current || w.currentlyWorking || w.currentlyWorkHere || /present|current/i.test(String(w.endDate || ""))) || work[0] || {};
     const first = norm(pi.firstName || pi.first_name);
     const last = norm(pi.lastName || pi.last_name);
     const ph = phoneParts(pi.phoneNumber || pi.phone || "", pi.country);
@@ -296,6 +301,7 @@
       city: norm(pi.city), state: norm(pi.state || pi.region || pi.county), country: norm(pi.country), zip: norm(pi.zipCode || pi.zipcode || pi.postalCode),
       address: norm(pi.address || pi.streetAddress || ""), location: [pi.city, pi.state, pi.country].map(norm).filter(Boolean).join(", "),
       linkedin: norm(mi.linkedinUrl || pi.linkedin || pi.linkedinUrl), github: norm(mi.githubUrl || pi.github), website: norm(mi.portfolioUrl || mi.websiteUrl || mi.otherUrl || pi.website), twitter: norm(mi.twitterUrl || ""),
+      jobStart: norm(now.startDate), jobEnd: /present|current/i.test(String(now.endDate || "")) || now.currentlyWorkHere || now.currentlyWorking || now.current ? "present" : norm(now.endDate), working: !!(now.companyName || now.company) && !!(/present|current/i.test(String(now.endDate || "")) || now.currentlyWorkHere || now.currentlyWorking || now.current),
       title: norm(now.jobTitle || now.title || pi.title || pi.headline), company: norm(now.companyName || now.company || ""),
       today: new Date().toISOString().slice(0, 10),
     };
@@ -305,9 +311,30 @@
   function rootOf(el) { const r = el.getRootNode && el.getRootNode(); return r && r.querySelector ? r : document; }
   const byId = (el, id) => { const r = rootOf(el); return (r.getElementById ? r.getElementById(id) : r.querySelector("#" + CSS.escape(id))) || document.getElementById(id); };
   function labelText(el) {
+    let t = rawLabel(el);
+    // BambooHR: "Country –Select–" is the name of the list and what it shows.
+    if (el.tagName === "BUTTON") { const s = clean(el.textContent); if (s && t.length > s.length && t.endsWith(s)) t = clean(t.slice(0, -s.length)); }
+    // A label wrapped round a drawn list holds what is chosen in it too ("CountryUnited States").
+    if (el.tagName === "INPUT" && /list|both/.test(el.getAttribute("aria-autocomplete") || "")) {
+      for (let n = el.parentElement, i = 0; n && i < 4; i++, n = n.parentElement) {
+        const v = n.querySelector('[class*="single-value" i], [class*="singleValue" i], [class*="placeholder" i]');
+        const s = v && clean(v.textContent);
+        if (s) { if (t.length > s.length && t.endsWith(s)) t = clean(t.slice(0, -s.length)); break; }
+      }
+    }
+    return t;
+  }
+  function rawLabel(el) {
     const ids = norm(el.getAttribute("aria-labelledby")).split(" ").filter(Boolean);
     const viaIds = ids.map((id) => { const l = byId(el, id); return l ? clean(l.textContent) : ""; }).filter(Boolean).join(" ");
     if (viaIds) return viaIds;
+    // Zoho: the row's own label; the salutation beside "First Name" is not that name.
+    const zr = SITE && SITE.id === "zohorecruit" && el.closest(".crc-form-row");
+    if (zr) {
+      const own = el.closest("lyte-dropdown, lyte-autocomplete") && /^[A-Z][a-z]+$/.test(el.getAttribute("aria-controls") || "") ? el.getAttribute("aria-controls") : "";
+      const t = own || clean(textBefore(zr.querySelector(".crc-form-field") || el, zr));
+      if (t) return t;
+    }
     if (el.id) {
       try {
         const l = rootOf(el).querySelector('label[for="' + CSS.escape(el.id) + '"]');
@@ -316,7 +343,7 @@
     }
     const wrap = el.closest("label");
     if (wrap && clean(wrap.textContent) && !(el.type === "radio" || el.type === "checkbox")) return clean(wrap.textContent);
-    if (el.getAttribute("aria-label")) return clean(el.getAttribute("aria-label"));
+    if (el.getAttribute("aria-label") && !(el.type === "radio" || el.type === "checkbox")) return clean(el.getAttribute("aria-label"));
     if (el.type === "radio" || el.type === "checkbox" || el.getAttribute("role") === "radio") {
       const fs = el.closest('fieldset, [role="radiogroup"], [role="group"]');
       const lg = fs && (fs.querySelector("legend") || (fs.getAttribute("aria-labelledby") && byId(fs, fs.getAttribute("aria-labelledby").split(" ")[0])));
@@ -334,12 +361,56 @@
       const l = box.querySelector("label, legend, [class*='label' i], [class*='question' i], h3, h4, p");
       if (l && l !== el && !l.contains(el) && clean(l.textContent) && clean(l.textContent).length < 300) return clean(l.textContent);
     }
-    return clean(el.placeholder || el.getAttribute("title") || el.name || "");
+    if (/^(radiogroup|group)$/.test(el.getAttribute("role") || "") || el.tagName === "FIELDSET") {
+      const first = el.querySelector('input, [role="radio"]');
+      const t = first && clean(textBefore(first, el));
+      if (t) return t;
+    }
+    const said = clean(el.getAttribute("data-for") || "");
+    if (/\s|^[A-Z][a-z]+$/.test(said)) return said;
+    for (let n = el, i = 0; i < 9 && n && !(n.matches && n.matches("form")); i++) {
+      n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+      if (!n || n === document.body) break;
+      const t = clean(textBefore(el, n));
+      if (t && /[a-z\u00c0-\u024f]{2}/i.test(t)) return t.slice(-400);
+    }
+    if (el.type === "checkbox") {
+      // "[ ] I agree to the terms": the words after a lone box.
+      for (let n = el.parentElement, i = 0; i < 3 && n; i++, n = n.parentElement) {
+        if (n.querySelectorAll("input:not([type=hidden]), select, textarea").length > 1) break;
+        if (clean(n.textContent)) return clean(n.textContent).slice(0, 400);
+      }
+    }
+    return clean(el.placeholder || el.getAttribute("title") || el.getAttribute("aria-label") || el.name || "");
+  }
+  // The words shown in box just before a field, after any other field in it:
+  // the question of a field that no label names. Choices are not questions.
+  let drawn = new Map(); // a hidden real list <-> the drawn one over it
+  function textBefore(el, box) {
+    let out = [];
+    const twin = drawn.get(el);
+    const same = (f) => f === el || f === twin || (el.name && f.name === el.name);
+    const w = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (n.nodeType === 3) return n.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        if (n === el || n.contains(el)) return NodeFilter.FILTER_ACCEPT;
+        if (/^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|OPTION|BUTTON|SVG)$/i.test(n.tagName) || /^(option|listbox|alert|tooltip)$/.test(n.getAttribute("role") || "") || n.hasAttribute("aria-live") || /tooltip|__placeholder|single-?value|Select-value/i.test(n.getAttribute("class") || "")) return NodeFilter.FILTER_REJECT;
+        if (n.tagName === "LABEL" && n.querySelector("input[type=radio], input[type=checkbox]")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    while (w.nextNode()) {
+      const n = w.currentNode;
+      if (n === el) break;
+      if (n.nodeType === 3) { if (!n.parentElement || n.parentElement.getClientRects().length) out.push(n.nodeValue); }
+      else if (n.matches('input:not([type=hidden]), select, textarea, [role="combobox"]') && !same(n) && !n.contains(el)) out = [];
+    }
+    return norm(out.join(" "));
   }
   function optionText(input) {
     const l = (input.id && rootOf(input).querySelector('label[for="' + CSS.escape(input.id) + '"]')) || input.closest("label");
     if (l && clean(l.textContent)) return clean(l.textContent);
-    if (input.getAttribute("aria-label")) return clean(input.getAttribute("aria-label"));
+    if (input.getAttribute("aria-label") || input.getAttribute("label")) return clean(input.getAttribute("aria-label") || input.getAttribute("label"));
     const next = input.nextElementSibling;
     if (next && clean(next.textContent)) return clean(next.textContent);
     return clean(input.value || input.textContent || "");
@@ -347,14 +418,18 @@
   function required(el) {
     if (el.required || el.getAttribute("aria-required") === "true") return true;
     const raw = labelRaw(el);
-    if (/\*\s*$|^\s*\*|\(required\)|\brequired\b/i.test(raw)) return true;
+    if (/\*\s*$|^\s*\*|\(required\)|\brequired\b/i.test(raw) || REQ_HEAD.test(norm(raw)) || REQ_TAIL.test(norm(raw))) return true;
     const box = el.closest(".required, [class*='required' i], [data-required='true']");
     return !!box && !box.matches("form");
   }
   function labelRaw(el) {
     try {
       const l = (el.id && rootOf(el).querySelector('label[for="' + CSS.escape(el.id) + '"]')) || el.closest("label") || (el.closest("fieldset") || {}).querySelector?.("legend");
-      return (l && l.textContent) || "";
+      if (l && norm(l.textContent)) return l.textContent;
+      const zr = SITE && SITE.id === "zohorecruit" && el.closest(".crc-form-row");
+      if (zr) return el.closest("lyte-dropdown") && /^Salutation$/.test(el.getAttribute("aria-controls") || "") ? "" : textBefore(zr.querySelector(".crc-form-field") || el, zr);
+      for (let n = el.parentElement, i = 0; n && i < 6 && !n.matches("form"); i++, n = n.parentElement) { const t = textBefore(el, n); if (t) return t; }
+      return "";
     } catch (e) { return ""; }
   }
 
@@ -375,16 +450,16 @@
     [/^github([ _-]?url)?$/, "github"],
   ];
   const LABEL_RULES = [
-    [/^(legal )?first name|^given name|^forename|^vorname|^pr[eé]nom|^nombre\b|^preferred (first )?name|^nick ?name/, "first"],
-    [/^(legal )?last name|^family name|^surname|^nachname|^nom de famille|^apellido/, "last"],
-    [/^(your )?(full |legal )?name$|^(full|legal) name|^name and surname|^vor- und nachname|^nom complet|^nombre completo|^(electronic |digital |e-?)?signature$/, "full"],
-    [/^e-?mail( address)?$|^your e-?mail|^e-?mail\b|^adresse e-?mail|^correo/, "email"],
-    [/^(mobile |cell |tele)?phone( number)?$|^(mobile|cell)( number)?$|^telephone|^telefon|^t[eé]l[eé]phone|^tel[eé]fono|^phone\b/, "phone"],
-    [/^(current )?(city|town)\b|^stadt$|^wohnort|^ville$|^ciudad$/, "city"],
-    [/^(state|province|region|county)\b|^bundesland/, "state"],
+    [/^(legal )?first name|^given name|^forename|^vorname|^pr[eé]nom|^nombre\b|^preferred (first )?name|^nick ?name|^voornaam|^fornavn|^fornamn|^etunimi|^imie\b|^primeiro nome|^nome$/, "first"],
+    [/^(legal )?last name|^family name|^surname|^nachname|^nom de famille|^apellido|^nom$|^achternaam|^etternavn|^efternavn|^efternamn|^sukunimi|^nazwisko|^sobrenome|^apelido|^cognome/, "last"],
+    [/^(your )?(full |legal )?name$|^(full|legal) name|^name and surname|^vor- und nachname|^nom complet|^nombre completo|^nom et prenom|^prenom et nom|^volledige naam|^naam$|^fullt navn|^fulde navn|^navn$|^fullstandigt namn|^namn$|^nome completo|^nome e cognome|^imie i nazwisko|^vollstandiger name|^^(electronic |digital |e-?)?signature$/, "full"],
+    [/^e-?mail( address)?$|^your e-?mail|^e-?mail\b|^adresse (e-?mail|(de )?courriel|electronique)|^(re-?enter|confirm\w*|verify|repeat|retype|repeter|repetir|wiederhol\w*|bestatig\w*)\b.{0,25}(e-?mail|courriel)|^e-?mail.{0,12}(wiederholen|bestatigen)|^correo|^e-?post\b|^courriel|^indirizzo e-?mail|^endereco de e-?mail|^adres e-?mail|^sahkoposti/, "email"],
+    [/^(mobile |cell |tele)?phone( number)?$|^(mobile|cell)( number)?$|^telephone|^telefon|^t[eé]l[eé]phone|^tel[eé]fono|^phone\b|^mobil(e|nummer|telefon|telefoonnummer)?( number| phone)?\b|^telefoon|^handynummer|^numero de (tel|port)|^telemovel|^puhelin|^contact (phone )?number/, "phone"],
+    [/^(current )?(city|town)\b|^stadt$|^wohnort|^ville$|^ciudad$|^woonplaats|^stad$|^by$|^locality$|^suburb$|^citta|^cidade$|^miasto$|^ort$/, "city"],
+    [/^(state|province|region|county)\b|^bundesland|^administrative area$/, "state"],
     [/^(zip|postal|post) ?code|^postcode|^plz$|^postleitzahl|^code postal|^c[oó]digo postal/, "zip"],
     [/^(country|land|pays|pa[ií]s)( of residence)?$|^country of residence|^current country/, "country"],
-    [/^(street )?address( line)?( 1)?$|^street|^stra(ss|ß)e|^adresse$|^direcci[oó]n$/, "address"],
+    [/^(street )?address( line)?( 1)?$|^street|^stra(ss|ß)e|^adresse$|^direcci[oó]n$|^adres$|^adress$|^indirizzo$|^endereco$/, "address"],
     [/^(current )?location$|^where (are you|do you) (currently )?(based|live|located)|^(current )?place of residence/, "location"],
     [/linkedin/, "linkedin"],
     [/github/, "github"],
@@ -402,27 +477,43 @@
     if (NOT_MINE.test(label) || /referr|reference|emergency|supervisor/.test(name)) return "";
     const ac = low(el.getAttribute("autocomplete") || "").split(" ").pop();
     if (AUTOCOMPLETE[ac]) return AUTOCOMPLETE[ac];
+    if (codePicker(el)) return "phoneCode";
     if (el.type === "email") return "email";
     if (el.type === "tel") return "phone";
-    for (const [re, k] of NAME_RULES) if (re.test(lastName) || re.test(lastName.replace(/^candidate[ _-]?/, ""))) return k;
+    for (const [re, k] of NAME_RULES) if (k === "full" && label && label !== lastName && !/\b(name|nom|nombre|naam|navn|namn|nome|nimi|imie|signature)\b/.test(label)) continue; else if (k === "full" && /\b(company|employer|firm|organi[sz]ation|school|product|project|team)\b/.test(label)) continue; else if (re.test(lastName) || re.test(lastName.replace(/^candidate[ _-]?/, ""))) return k;
     if (/\?/.test(labelText(el)) && !/^(what is|what's) your (first|last|full)? ?(name|e-?mail|phone)/i.test(labelText(el))) return "";
     for (const [re, k] of LABEL_RULES) if (re.test(label)) return k;
     if (/linkedin/.test(name)) return "linkedin";
     return "";
   }
-  const CV = /\b(resume|r[eé]sum[eé]|cv|curriculum|lebenslauf|curr[ií]culo)\b/i;
-  const COVER = /\b(cover ?letter|covering letter|motivation|anschreiben|lettre de motivation|carta de presentaci[oó]n)\b/i;
-  const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr|terms|datenschutz|einwillig|zustimm)\b/i;
-  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc)|other (roles|opportunit|positions)|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts?)\b/i;
+  // The country-code picker beside a phone box, whatever it is built from.
+  function codePicker(el) {
+    if (!(el.tagName === "SELECT" || el.tagName === "BUTTON" || el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox")) return false;
+    const about = [el.name, el.id, el.className, el.getAttribute("aria-label"), el.getAttribute("autocomplete")].filter((x) => typeof x === "string").join(" ");
+    if (/calling code|dial(ling)?[ _-]?code|(phone|tel|mobile).{0,14}(country|code)|country[ _-]?code/i.test(about) && !/postal|zip/i.test(about)) return true;
+    if (el.tagName === "SELECT") { const o = [...el.options].slice(1, 12).map((x) => x.textContent); return o.length > 3 && o.filter((x) => /\+\s?\d{1,4}\b/.test(x)).length > o.length / 2; }
+    return /^\(?\+\s?\d{1,4}\)?/.test(norm(el.textContent).replace(/^\W*(?=[+(])/, ""));
+  }
+  const CV = /\b(resume|r[eé]sum[eé]|cv|curriculum|lebenslauf|curr[ií]culo|levensloop|zyciorys|życiorys)\b|\bcv(file|upload|_|-)|resume(file|upload|_|-)/i;
+  // A box for some other paper: the CV is never put there.
+  const OTHER_DOC = /\b(photo|picture|avatar|headshot|image|ssn|social security|passport|identification|identity|id card|licen[cs]e|certificat\w*|transcript|diploma|zeugnis\w*|portfolio|work samples?|additional|supplement\w*|suppl[eé]mentaires?|other (files?|documents?|attachments?)|weitere|anlagen?|visa|permit|references?|bild|foto)\b/i;
+  const COVER = /\b(cover[ _-]?letter|covering letter|motivation|anschreiben|lettre de motivation|carta de presentaci[oó]n)\b/i;
+  const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr|terms|datenschutz\w*|einwillig\w*|zustimm\w*|einverstanden|akzeptier\w*|confidentialit[eé]|donn[eé]es personnelles|j'accepte|personvern\w*|samtykk\w*|personoplysninger|privatlivspolitik|integritetspolicy|personuppgifter|godk[aä]nner|privacybeleid|persoonsgegevens|akkoord|privacidad|datos personales|acepto|dati personali|informativa|acconsento|privacidade|dados pessoais|danych osobowych|przetwarzanie|zgod[aeęy]|tietosuoja\w*)(?![a-z])/i;
+  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc)|other (roles|opportunit|positions)|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts?|nouvelles offres|offres futures|futures opportunit[eé]s|fremtidige|framtida|zuk[uü]nftige\w*|k[uü]nftige\w*|talentpool|werbung|toekomstige|futuras (ofertas|vacantes|oportunidades|vagas)|future posizioni|przysz[lł]ych|subscribe|notify me|new opportunities|futures? opportunities|text message updates|sms updates)\b/i;
 
   // ---------------------------------------------------------- setting --
-  function setNative(el, value) {
+  function setNative(el, value, stay) {
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+      if (el.isContentEditable) { el.focus(); el.textContent = value; el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: String(value) })); }
+      return;
+    }
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
     try { el.focus({ preventScroll: true }); } catch (e) {}
     setter.call(el, "");
     setter.call(el, value);
     try { el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: String(value) })); } catch (e) { el.dispatchEvent(new Event("input", { bubbles: true, composed: true })); }
+    if (stay) return; // a list that filters as you type closes when it is left
     el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
     el.dispatchEvent(new Event("blur", { bubbles: true, composed: true }));
     el.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true }));
@@ -430,7 +521,7 @@
   function press(el) {
     for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
       const C = t.startsWith("pointer") && typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
-      el.dispatchEvent(new C(t, { bubbles: true, cancelable: true, composed: true, button: 0, view: window }));
+      el.dispatchEvent(new C(t, { bubbles: true, cancelable: true, composed: true, button: 0, detail: 1, view: window, pointerType: "mouse", isPrimary: true, pointerId: 1 }));
     }
   }
   const same = (a, b) => low(a) === low(b);
@@ -442,12 +533,16 @@
       const A = low(a);
       if (!A) continue;
       let i = options.findIndex((o) => low(o) === A);
-      if (i < 0) i = options.findIndex((o) => low(o).startsWith(A + " ") || A.startsWith(low(o) + " ") || low(o).startsWith(A));
+      // Whole words only: "No" is not "Norway", "Not yet" or "None".
+      const starts = (x, y) => y.length > 0 && x.startsWith(y) && !/[a-z0-9]/.test(x.charAt(y.length));
+      if (i < 0) i = options.findIndex((o) => starts(low(o), A));
+      if (i < 0) i = options.findIndex((o) => low(o).length > 1 && starts(A, low(o)));
+      if (i < 0 && A.length > 4) i = options.findIndex((o) => low(o).startsWith(A));
       if (i < 0 && A.length > 3) {
         const words = A.split(/\W+/).filter((w) => w.length > 2);
-        if (words.length) i = options.findIndex((o) => words.every((w) => low(o).includes(w)));
+        if (words.length) i = options.findIndex((o) => { const O = " " + low(o).split(/[^a-z0-9+]+/).join(" ") + " "; return words.every((w) => O.includes(" " + w)); });
       }
-      if (i < 0 && g.__lazyAnswers && g.__lazyAnswers.closest) {
+      if (i < 0 && A.length > 3 && g.__lazyAnswers && g.__lazyAnswers.closest) {
         const c = g.__lazyAnswers.closest(options, a);
         if (c) i = options.indexOf(c);
       }
@@ -462,29 +557,43 @@
   function listFor(el) {
     const id = el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
     const own = id && byId(el, id);
-    const pool = own ? [own] : [document];
+    const OPT = '[role="option"], [class*="__option"], .Select-option, lyte-drop-item, [role="listitem"][id*="select-row"], .cdk-overlay-pane [role="treeitem"], li[class*="option" i]';
+    // The named box can be the closed list itself (Zoho): then what the page shows.
+    const pool = own && deepAll(own, OPT).some(visible) ? [own] : [document];
     const opts = [];
-    for (const root of pool) opts.push(...deepAll(root, '[role="option"], [class*="__option"], .cdk-overlay-pane [role="treeitem"], li[class*="option" i]').filter(visible));
-    return opts.filter((o) => clean(o.textContent) && !/^(no options|no results|loading)/i.test(clean(o.textContent)));
+    for (const root of pool) opts.push(...deepAll(root, OPT).filter(visible));
+    return opts.filter((o) => clean(o.textContent) && !/Select-value-label/.test(o.className || "") && !opts.some((x) => x !== o && x.contains(o)) && !/^(no options|no results|loading)/i.test(clean(o.textContent)));
   }
   async function comboOpen(el) {
+    const key = (k, n) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: k, keyCode: n, which: n, bubbles: true, cancelable: true, composed: true }));
+    const isOpen = () => el.getAttribute("aria-expanded") === "true";
+    if (isOpen()) { const o = listFor(el); if (o.length) return o; }
     try { el.focus(); } catch (e) {}
     press(el);
-    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, composed: true }));
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       await sleep(120);
       const o = listFor(el);
-      if (o.length) return o;
+      // Lists that open on a key, not on a click (BambooHR), or that show nothing yet.
+      if (o.length && (isOpen() || el.getAttribute("aria-expanded") == null || i > 2)) return o;
+      if (i === 2 && !isOpen()) key("ArrowDown", 40);
+      if (i === 6 && !isOpen() && el.tagName !== "INPUT") key("Enter", 13);
     }
     return [];
   }
-  const comboClose = (el) => { try { el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, composed: true })); el.blur(); } catch (e) {} };
+  const comboClose = (el) => {
+    try {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true }));
+      // Zoho's lists do not hear Escape: pressed again, or the next list is read wrong.
+      if (el.tagName !== "INPUT" && el.getAttribute("aria-expanded") === "true") press(el);
+      el.blur();
+    } catch (e) {}
+  };
   async function comboChoose(el, answer) {
     let opts = await comboOpen(el);
     let i = pickIndex(opts.map((o) => clean(o.textContent)), answer);
     if (i < 0 && el.tagName === "INPUT" && answer) {
       // Type to filter (lists that only load what is typed).
-      setNative(el, String(Array.isArray(answer) ? answer[0] : answer).slice(0, 40));
+      setNative(el, String(Array.isArray(answer) ? answer[0] : answer).slice(0, 40), true);
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }));
       for (let t = 0; t < 15 && i < 0; t++) {
         await sleep(200);
@@ -506,32 +615,62 @@
     const qs = [];
     const done = new Set();
     let id = 0;
-    const els = deepAll(root, 'input, textarea, select, [role="combobox"], [role="radiogroup"], [role="listbox"]:not([id*="option" i])');
+    const els = deepAll(root, 'input, textarea, select, [role="combobox"], [role="radiogroup"], [role="listbox"]:not([id*="option" i]), button[aria-haspopup="listbox"]');
+    // A real list hidden behind a drawn one (Pinpoint, softgarden): one question, not two.
+    drawn = new Map();
+    for (const s of els) if (s.tagName === "SELECT" && !visible(s)) {
+      for (let n = s.parentElement, i = 0; n && i < 3; i++, n = n.parentElement) {
+        if (n.querySelectorAll("select").length > 1) break;
+        const c = [...n.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"]')].find((x) => x !== s);
+        if (c) { drawn.set(s, c); drawn.set(c, s); done.add(c); break; }
+      }
+    }
+    // Dropzone (HiringThing): the file boxes hang at the end of the page, in the
+    // order of the drop areas they belong to.
+    if (!els.some((x) => x.type === "file")) {
+      const areas = deepAll(document, ".dropzone.dz-clickable"), boxes = deepAll(document, "input.dz-hidden-input");
+      if (areas.length && areas.length === boxes.length) areas.forEach((a, i) => {
+        if (!root.contains(a)) return;
+        const question = labelText(a);
+        const cover = COVER.test(question) && !CV.test(question);
+        qs.push({ id: id++, type: "file", cover, cv: CV.test(question) && !cover, other: !CV.test(question) && !cover && (OTHER_DOC.test(question) || boxes[i].multiple), question, els: [boxes[i]], required: false });
+      });
+    }
     for (const el of els) {
       if (done.has(el) || el.disabled || el.readOnly && el.getAttribute("role") !== "combobox") continue;
       const type = (el.type || "").toLowerCase();
-      if (["hidden", "submit", "button", "reset", "image", "search", "password"].includes(type)) continue;
+      // Zoho: a box you type in has a list part of its own; the box is the question.
+      if (el.tagName !== "INPUT" && el.closest("lyte-autocomplete") && el.closest("lyte-autocomplete").querySelector("input")) { done.add(el); continue; }
+      const isList = el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox" || type === "text" && el.getAttribute("aria-autocomplete") === "list" && !!el.closest('[class*="select" i]');
+      if (!(isList && el.tagName === "BUTTON") && ["hidden", "submit", "button", "reset", "image", "search", "password"].includes(type)) continue;
+      // The open part of a list, not a question of its own.
+      if (el.getAttribute("role") === "listbox" && !isList) continue;
       if (el.id === "lazyapply-ats-status" || el.closest("#lazyapply-ats-status")) continue;
       // Honeypots ("leave this empty", off-screen, name website with "for robots").
-      if (/robot|honeypot|leave (this )?(field )?(blank|empty)/i.test(labelText(el) + " " + (el.className || "")) || el.getAttribute("tabindex") === "-1" && !visible(el)) continue;
+      if (/robot|honeypot|leave (this )?(field )?(blank|empty)/i.test(labelText(el) + " " + (el.className || "")) || el.getAttribute("tabindex") === "-1" && !visible(el) && type !== "file" && el.tagName !== "SELECT") continue;
       // Breezy's hidden spam traps: an answer there marks the application as spam.
       if (/^hp_/i.test(el.name || "") || el.closest(".apply-field-extra")) continue;
       // Breezy's work history / education rows are filled from the profile (breezyExtras), never by the AI.
       if (SITE && SITE.id === "breezy" && el.closest('li[ng-repeat*="work_history"], li[ng-repeat*="education"]')) continue;
       if (type === "file") {
         done.add(el);
+        if (/forceResume/.test(el.id)) continue; // Paylocity's second copy of its resume box
         const what = labelText(el) + " " + (el.name || "") + " " + (el.id || "") + " " + (el.accept || "");
-        qs.push({ id: id++, type: "file", cover: COVER.test(what) && !CV.test(what), question: labelText(el), els: [el], required: required(el) });
+        if (/image\/|\.(png|jpe?g)/i.test(el.accept || "") && !/pdf|doc/i.test(el.accept || "")) { if (!required(el)) continue; }
+        const isCv = CV.test(what), cover = COVER.test(what) && !isCv;
+        qs.push({ id: id++, type: "file", cover, cv: isCv && !(OTHER_DOC.test(labelText(el)) && !CV.test(labelText(el))), other: !cover && !isCv && OTHER_DOC.test(what), question: labelText(el), els: [el], required: required(el) });
         continue;
       }
       if (type === "radio" || type === "checkbox" || el.getAttribute("role") === "radiogroup") {
         let group;
         if (el.getAttribute("role") === "radiogroup") group = [...el.querySelectorAll('[role="radio"], input[type="radio"]')];
-        else group = el.name ? deepAll(root, 'input[name="' + CSS.escape(el.name) + '"]') : [el];
+        // Rails forms put a hidden "0" of the same name before each box (Teamtailor, Pinpoint).
+        else group = el.name ? deepAll(root, 'input[name="' + CSS.escape(el.name) + '"]').filter((x) => x.type === type) : [el];
         if (group.length === 1 && type === "checkbox") {
           const box = el.closest('fieldset, [role="group"]');
           const mates = box ? [...box.querySelectorAll('input[type="checkbox"]')].filter((c) => !done.has(c) && !c.disabled) : [];
-          if (mates.length > 1 && mates.length <= 15) group = mates;
+          // Two different consents in one box stay two questions.
+          if (mates.length > 1 && mates.length <= 15 && !mates.some((m) => CONSENT.test(optionText(m)) || NO_CONSENT.test(optionText(m)))) group = mates;
         }
         group.forEach((x) => done.add(x));
         if (!group.some((x) => visible(x) || visible(x.closest("label") || x.parentElement))) continue;
@@ -539,40 +678,63 @@
         let question = labelText(group[0].closest('[role="radiogroup"]') || el);
         const single = group.length === 1;
         if (single && (!question || question === el.name)) question = options[0] || question;
+        if (!single && options[0]) { const at = question.indexOf(options[0]); if (at > 8) question = clean(question.slice(0, at)); }
         qs.push({ id: id++, type: type === "checkbox" ? "checkbox" : "radio", question, options: single ? ["Yes", "No"] : options, els: group, required: group.some(required) || !!el.closest('[aria-required="true"]'), single });
         continue;
       }
-      if (!visible(el) && el.tagName !== "SELECT") continue;
+      // react-select's own input is see-through: its box is what shows.
+      const shown = visible(el) || isList && visible(el.closest('[class*="control" i], [class*="select" i]') || el.parentElement) || type === "range" && visible(el.parentElement);
+      if (!shown && el.tagName !== "SELECT") continue;
       if (el.tagName === "SELECT" && !visible(el) && !visible(el.parentElement)) continue;
       done.add(el);
-      const r = role(el);
+      const face = drawn.get(el);
+      if (el.tagName === "SELECT" && !visible(el) && face && !visible(face) && !visible(face.closest('[class*="control" i], [class*="select" i]') || face.parentElement)) continue;
+      let r = role(el);
+      // Job title or employer as a list of choices is a question, not a box to type in.
+      if ((r === "title" || r === "company") && (isList || el.tagName === "SELECT")) r = "";
+      // "Start Date" / "End Date" / "Position" of the job last held, on a form that asks for work history.
+      if (!r && !isList && type !== "date") {
+        const l = low(labelText(el));
+        if (/^(start date|end date|position)$/.test(l) && deepAll(root, 'input[type="checkbox"]').some((c) => /^(i )?(am )?currently (work|employ)/i.test(optionText(c)))) r = l === "position" ? "title" : l === "start date" ? "jobStart" : "jobEnd";
+      }
       if (r && b[r] !== undefined && b[r] !== "") {
-        qs.push({ id: id++, type: "basic", key: r, question: labelText(el), els: [el], required: required(el), select: el.tagName === "SELECT", combo: el.getAttribute("role") === "combobox" });
+        qs.push({ id: id++, type: "basic", key: r, question: labelText(el), els: [el], required: required(el), select: el.tagName === "SELECT", combo: isList, face });
         continue;
       }
       if (el.tagName === "SELECT") {
         const options = [...el.options].map((o) => clean(o.textContent)).filter((t, i) => t && !(i === 0 && PLACEHOLDER.test(t)));
-        qs.push({ id: id++, type: "select", question: labelText(el), options, els: [el], required: required(el) });
+        qs.push({ id: id++, type: "select", question: labelText(el), options, els: [el], required: required(el), face, few: !!face && el.options.length < 3 });
         continue;
       }
-      if (el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox") {
+      if (isList) {
         qs.push({ id: id++, type: "select", combo: true, question: labelText(el), options: [], els: [el], required: required(el) });
         continue;
       }
-      qs.push({ id: id++, type: el.tagName === "TEXTAREA" ? "textarea" : type === "number" ? "number" : type === "date" ? "date" : "text", question: labelText(el), options: [], placeholder: el.placeholder || "", els: [el], required: required(el) });
+      qs.push({ id: id++, type: el.tagName === "TEXTAREA" ? "textarea" : type === "number" || type === "range" ? "number" : type === "date" ? "date" : "text", question: labelText(el), options: [], placeholder: el.placeholder || "", els: [el], required: required(el) });
     }
+    // One plain "Attach a file" box and no box that says CV: that is the CV's.
+    // The country first: lists of states and dialling codes follow from it.
+    const ci = qs.findIndex((q) => q.key === "country"), si = qs.findIndex((q) => q.key === "state");
+    if (si >= 0 && ci > si) qs.splice(si, 0, qs.splice(ci, 1)[0]);
+    const files = qs.filter((q) => q.type === "file");
+    if (files.length && !files.some((q) => q.cv)) { const f = files.find((q) => !q.cover && !q.other); if (f) f.cv = true; }
     return qs;
   }
 
   // -------------------------------------------------------------- AI --
   async function aiAnswers(p, qs) {
+    const b = basics(p);
+    for (const q of qs) {
+      if (q.type === "checkbox" && q.single && b.company && /^(i )?(am )?currently (work|employ)/i.test(q.question)) q.answer = b.working ? "Yes" : "No";
+    }
     const ask = qs.filter((q) => q.type !== "basic" && q.type !== "file" && q.answer === undefined);
     if (!ask.length) return;
     for (const q of ask)
-      if (q.combo && !q.options.length) {
-        const opts = await comboOpen(q.els[0]);
+      if (q.combo && !q.options.length || q.few) {
+        const at = q.few ? q.face : q.els[0];
+        const opts = await comboOpen(at);
         q.options = opts.map((o) => clean(o.textContent)).slice(0, 200);
-        comboClose(q.els[0]);
+        comboClose(at);
         await sleep(80);
       }
     const keep = ["personalInformation", "workExperience", "education", "skills", "languages", "achievements", "certifications", "miscellaneous"];
@@ -595,6 +757,10 @@
     }
     if (lastErr) log("warn", "AI answers unavailable: " + lastErr);
     try { if (g.__lazyAnswers) g.__lazyAnswers.fix(ask, { resume_data: p.resume_data }); } catch (e) {}
+    // Text messages are never agreed to for the user, when there is a "No" to choose.
+    for (const q of ask) {
+      if ((q.type === "radio" || q.type === "select") && /\b(sms|text messages?|text you|texts)\b/i.test(q.question) && /\b(consent|permission|agree|opt|may we|can we|receive)\b/i.test(q.question)) { const no = (q.options || []).find((o) => /^no\b/i.test(o)); if (no) q.answer = no; }
+    }
   }
 
   // -------------------------------------------------------------- fill --
@@ -621,29 +787,141 @@
     if (isChecked(x) !== on) press(x);
     return isChecked(x) === on;
   }
+  // answerFix.js writes dates as month/day/year; a date box takes only year-month-day.
+  function isoDate(s) {
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(norm(s));
+    if (!m) return "";
+    const dayFirst = Number(m[1]) > 12 || /\./.test(s), mo = dayFirst ? m[2] : m[1], d = dayFirst ? m[1] : m[2];
+    return Number(mo) > 12 ? "" : m[3] + "-" + mo.padStart(2, "0") + "-" + d.padStart(2, "0");
+  }
+  // A date written the way the box shows it ("MM/DD/YYYY", "TT.MM.JJJJ", "MM/YYYY").
+  function asDate(s, shape) {
+    const S = low(shape || "").replace(/t/g, "d").replace(/[ja]/g, "y").replace(/\s+/g, "");
+    if (!/^(mm|dd|yyyy)([\/.-](mm|dd|yyyy)){1,2}$/.test(S)) return s;
+    const t = norm(s);
+    const MON = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+    let y, m, d, x;
+    if ((x = /^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?/.exec(t))) [y, m, d] = [x[1], x[2], x[3]];
+    else if (/^\d{1,2}[\/.]\d{1,2}[\/.]\d{4}$/.test(t)) [y, m, d] = isoDate(t).split("-");
+    else if ((x = /^(\d{1,2})[\/.](\d{4})$/.exec(t))) [y, m] = [x[2], x[1]];
+    else if ((x = /^(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3})[a-z]*,? (\d{4})$/i.exec(t))) [y, m, d] = [x[3], MON.indexOf(low(x[2])) + 1, x[1]];
+    else if ((x = /^([a-z]{3})[a-z]*(?: (\d{1,2}),?)? (\d{4})$/i.exec(t))) [y, m, d] = [x[3], MON.indexOf(low(x[1])) + 1, x[2]];
+    if (!y || !Number(m) || /dd/.test(S) && !d) return s;
+    return S.replace("yyyy", y).replace("mm", String(m).padStart(2, "0")).replace("dd", String(d || "").padStart(2, "0"));
+  }
+  // Already filled? A phone box that starts with "+1" or "+353" is still empty.
+  const hasValue = (q) => { const s = norm(q.els[0].value); return !!s && !(/^phone/.test(q.key || "") && q.key !== "phoneCode" && s.replace(/\D/g, "").length < 6); };
+  // A phone box with a country of its own can keep only part of the number
+  // (HiringThing kept "+353"): read back, and the other way of writing it tried.
+  async function putPhone(q, el, b, national) {
+    const digits = (s) => String(s || "").replace(/\D/g, "");
+    const want = digits(b.phoneNational || b.phone).replace(/^0+/, "");
+    const ways = national !== !!q.again ? [b.phoneNational, b.phone] : [b.phone, b.phoneNational];
+    for (const w of ways.filter(Boolean)) {
+      setNative(el, w);
+      await sleep(250);
+      if (!want || digits(el.value).endsWith(want.slice(-6))) return true;
+    }
+    // Typed a digit at a time, the way such a box expects it.
+    setNative(el, "", true);
+    for (const c of b.phone) { setNative(el, el.value + c, true); await sleep(25); }
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    if (digits(el.value).endsWith(want.slice(-6))) return true;
+    return digits(el.value).length > 6;
+  }
+  // Paylocity's date boxes become real date fields once they are clicked.
+  async function putDate(el, v, shape) {
+    const text = asDate(v, el.placeholder || shape);
+    try { el.focus(); } catch (e) {}
+    await sleep(150);
+    const iso = asDate(v, "yyyy-mm-dd"), ym = asDate(v, "yyyy-mm");
+    if (el.type === "date") { if (!/^\d{4}-\d\d-\d\d$/.test(iso)) return false; setNative(el, iso); }
+    else if (el.type === "month") { if (!/^\d{4}-\d\d$/.test(ym)) return false; setNative(el, ym); }
+    else setNative(el, text);
+    return !!norm(el.value);
+  }
+  // The user's own dialling code already shown beside the phone box.
+  function phoneCodeShown(el, b) {
+    if (!b.phoneCode) return false;
+    for (let n = el.parentElement, i = 0; n && i < 5; i++, n = n.parentElement) {
+      const p = [...n.querySelectorAll('button, [role="combobox"], [class*="flag" i], [class*="dial" i]')].find((x) => x !== el && /\+\d/.test(x.textContent));
+      if (p) return norm(p.textContent).includes(b.phoneCode) && !new RegExp("\\" + b.phoneCode + "\\d").test(p.textContent);
+      if (n.querySelectorAll("input:not([type=hidden])").length > 2) break;
+    }
+    return false;
+  }
+  // A drawn list over a hidden real one must show the choice too.
+  async function faceShows(q, text) {
+    if (!q.face) return true;
+    await sleep(150);
+    const box = q.face.closest('[class*="control" i], [class*="select" i]') || q.face.parentElement || q.face;
+    if (low(box.textContent).includes(low(text)) || !visible(box)) return true;
+    await comboChoose(q.face, text);
+    return true;
+  }
   async function fillOne(q, b, p) {
     const el = q.els[0];
     await spotlight(el);
     if (q.type === "file") {
-      if (q.cover || el.files && el.files.length) return !!(el.files && el.files.length) || !q.required;
+      if (!q.cv || el.files && el.files.length) return !!(el.files && el.files.length) || !q.required;
       return uploadFile(el, p);
+    }
+    if (el.id === "addSkills") {
+      // Zoho's skills box: each skill typed, then Enter.
+      const list = [].concat((p.resume_data || {}).skills || []).map((s) => norm(s && typeof s === "object" ? s.name || s.skill || s.label : s)).filter((s) => s && s.length < 40).slice(0, 10);
+      for (const s of list) {
+        setNative(el, s, true);
+        el.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true, composed: true }));
+        await sleep(450);
+        for (const t of ["keydown", "keypress", "keyup"]) el.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true }));
+        await sleep(200);
+      }
+      return list.length > 0;
     }
     if (q.type === "basic") {
       const v = b[q.key];
-      if (q.select) {
-        const texts = [...el.options].map((o) => clean(o.textContent));
-        const want = q.key === "phoneCode" ? [b.phoneCode, b.country] : q.key === "country" ? [v] : [v];
-        let i = pickIndex(texts, want);
-        if (i < 0 && q.key === "country") i = texts.findIndex((t) => low(t).includes(low(v)));
-        if (i < 0) return !!el.value;
-        setNative(el, el.options[i].value);
+      // "County Dublin" is "Dublin" or "Co. Dublin" in other lists; a list of another country has its own way out.
+      if (q.key === "jobStart" || q.key === "jobEnd") {
+        if (v === "present") return true; // "Currently working here" says it
+        return putDate(el, v, "mm/yyyy");
+      }
+      const bare = q.key === "state" ? v.replace(/^(county|co\.?|state of|province of)\s+/i, "") : v;
+      const names = q.key === "state" ? [v, bare, "Co. " + bare, "Co " + bare] : [v];
+      const NONE = ["Not applicable", "N/A", "Other", "Outside", "International", "None"];
+      if (q.key === "phoneCode" && !q.select) {
+        // Already on the user's country, or its box takes the full +353 number.
+        if (norm(el.textContent).includes(v) || norm(el.getAttribute("aria-label")).includes(b.country)) return true;
+        await comboChoose(el, [b.country, v]);
         return true;
       }
-      if (q.combo) return comboChoose(el, v);
-      if (norm(el.value)) return true;
+      if (q.face && visible(q.face) && el.options.length < 3) return (await comboChoose(q.face, names)) || (q.key === "state" && comboChoose(q.face, NONE));
+      if (q.select) {
+        const texts = [...el.options].map((o) => clean(o.textContent));
+        const want = q.key === "phoneCode" ? [b.country, b.phoneCode, b.phoneCode.replace("+", "")] : names;
+        let i = pickIndex(texts, want);
+        if (i < 0 && q.key === "country") i = texts.findIndex((t) => low(t).includes(low(v)));
+        // A list of another country's states: its own way out, when it has one.
+        if (i < 0 && q.key === "state") i = texts.findIndex((t) => /^(not applicable|n\/?a|none|other|outside|non[- ]?us|international)\b/i.test(t));
+        if (i < 0) return !!el.value && !PLACEHOLDER.test(texts[el.selectedIndex] || "");
+        setNative(el, el.options[i].value);
+        return faceShows(q, texts[i]);
+      }
+      if (q.combo) {
+        if (await comboChoose(el, q.key === "phone" ? b.phoneCode : names)) return true;
+        if (q.key === "state" && await comboChoose(el, NONE)) return true;
+        // An address box with suggestions takes what is typed when none fits.
+        if (el.tagName !== "INPUT" || !/^(address|city|location|zip|state|company|title)$/.test(q.key) || el.closest('[class*="select__control"]')) return false;
+        setNative(el, v);
+        return !!norm(el.value);
+      }
+      if (hasValue(q) && !q.again) return true;
       // A phone box beside its own country-code picker takes the national number.
-      const codePicker = q.key === "phone" && el.closest("div, li") && el.closest("div, li").parentElement && el.closest("div, li").parentElement.querySelector('select[name*="code" i], select[name*="country" i], .iti__selected-flag, [class*="country-code" i]');
-      setNative(el, codePicker && b.phoneNational ? b.phoneNational : v);
+      const near = q.key === "phone" && phoneCodeShown(el, b);
+      const picker = q.key === "phone" && el.closest("div, li") && el.closest("div, li").parentElement && el.closest("div, li").parentElement.querySelector('select[name*="code" i], select[name*="country" i], .iti__selected-flag, [class*="country-code" i]');
+      if (q.key === "phone") return putPhone(q, el, b, !!((picker || near) && b.phoneNational));
+      const nat = !!((picker || near) && b.phoneNational) !== !!q.again;
+      setNative(el, q.key === "phone" && nat ? b.phoneNational : q.key === "today" && el.type !== "date" && /mm\/dd/i.test(el.placeholder) ? v.replace(/^(\d+)-(\d+)-(\d+)$/, "$2/$3/$1") : q.key === "today" && el.type !== "date" && /dd[./]mm/i.test(el.placeholder) ? v.replace(/^(\d+)-(\d+)-(\d+)$/, "$3/$2/$1") : v);
       return true;
     }
     const ans = q.answer;
@@ -669,16 +947,19 @@
     if (q.type === "select" && q.combo) return comboChoose(el, ans);
     if (q.type === "select") {
       const texts = [...el.options].map((o) => clean(o.textContent));
+      if (q.face && visible(q.face) && el.options.length < 3) return comboChoose(q.face, ans);
       const i = pickIndex(texts, ans);
       if (i < 0) return false;
       setNative(el, el.options[i].value);
-      return true;
+      return faceShows(q, texts[i]);
     }
     if (ans == null || ans === "") return false;
-    if (norm(el.value)) return true;
+    if (norm(el.value) && el.type !== "range") return true;
     let v = String(Array.isArray(ans) ? ans.join(", ") : ans);
+    if (el.tagName === "INPUT" && q.type === "text" && asDate("2027-01-02", el.placeholder) !== "2027-01-02") return putDate(el, v);
     if (q.type === "number") v = (v.match(/-?\d+(\.\d+)?/) || [""])[0];
-    if (q.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    if (q.type === "date") { v = isoDate(v); if (!v) return false; }
+    if (el.type === "range") v = String(Math.min(Number(el.max || 100), Math.max(Number(el.min || 0), Number(v) || 0)));
     if (el.maxLength > 0 && v.length > el.maxLength) v = v.slice(0, el.maxLength);
     setNative(el, v);
     return true;
@@ -686,30 +967,34 @@
 
   // ------------------------------------------------------------- pages --
   const T = {
-    success: /thank(s| you) for (applying|your (job )?application|your interest|submitting)|application (has been |was )?(successfully )?(submitted|received|sent|complete)|we('|’)ve received your application|successfully (applied|submitted)|you (have )?applied|vielen dank f(ü|ue)r (ihre|deine) bewerbung|bewerbung (wurde )?(erfolgreich )?(versendet|(ü|ue)bermittelt|eingegangen|abgeschickt|gesendet)|merci (pour|de) votre candidature|candidature (a (bien )?(é|e)t(é|e) )?(envoy(é|e)e|re(ç|c)ue|transmise)|gracias por (tu|su) (solicitud|candidatura|postulaci(ó|o)n)|grazie per (la tua|la sua) candidatura|bedankt voor (je|uw) sollicitatie|dzi(ę|e)kujemy za (aplikacj(ę|e)|zg(ł|l)oszenie)/i,
+    success: /thank(s| you) for (applying|your (job )?application|your interest|submitting)|application (has been |was )?(successfully )?(submitted|received|sent|complete)|we('|’)ve received your application|successfully (applied|submitted)|you (have )?applied|vielen dank f(ü|ue)r (ihre|deine) bewerbung|bewerbung (wurde )?(erfolgreich )?(versendet|(ü|ue)bermittelt|eingegangen|abgeschickt|gesendet)|merci (pour|de) votre candidature|candidature (a (bien )?(é|e)t(é|e) )?(envoy(é|e)e|re(ç|c)ue|transmise)|gracias por (tu|su) (solicitud|candidatura|postulaci(ó|o)n)|grazie per (la tua|la sua) candidatura|bedankt voor (je|uw) sollicitatie|takk for (din )?s(ø|o)knad|tack f(ö|o)r (din )?ans(ö|o)kan|tak for din ans(ø|o)gning|kiitos hakemuksesta|obrigad[oa] (por|pela)|dzi(ę|e)kujemy za (aplikacj(ę|e)|zg(ł|l)oszenie)/i,
     closed: /(job|position|role|vacancy|posting) (is )?no longer (available|accepting|open|active)|this (job|position|posting) (has )?(expired|closed|been filled)|not accepting (new )?applications|stelle (ist )?(nicht mehr|bereits) (verf(ü|ue)gbar|besetzt)|offre (n'est plus|expir)|page (you are looking for )?(was |could not be )?not found|\b404\b.{0,40}not found/i,
     already: /you('ve| have) already applied|already (submitted|applied)|bereits beworben|d(é|e)j(à|a) postul/i,
     verify: /verify your e-?mail|check your (e-?mail|inbox)|confirmation (link|code) (has been )?sent|enter the (verification|confirmation) code|we('ve| have) sent (you )?(a|an) (code|e-?mail|link)|best(ä|ae)tigungs(link|code|e-?mail)/i,
-    submit: /^(submit|submit (my |your )?application|send( my)?( application)?|apply|apply now|complete( my)? application|finish|bewerbung (absenden|abschicken|senden)|absenden|abschicken|jetzt bewerben|senden|envoyer( ma candidature)?|postuler|soumettre|enviar( candidatura| solicitud)?|invia( candidatura)?|verzenden|solliciteren|versturen|wy(ś|s)lij|aplikuj)$/i,
-    next: /^(next|continue|next step|save (and|&) continue|save (and|&) next|proceed|weiter|n(ä|ae)chster schritt|fortfahren|suivant|continuer|siguiente|continuar|avanti|prosegui|volgende|doorgaan|dalej)\b/i,
-    apply: /^(apply|apply now|apply for this (job|position|role)|apply online|start (your |my )?application|i'?m interested|bewerben|jetzt bewerben|online bewerben|postuler|candidater|solliciteer|aplicar|candidatar(se)?|candidati|aplikuj)$/i,
+    submit: /^(submit|submit (my |your )?application|send( my)?( application)?|apply|apply now|complete( my)? application|finish|bewerbung (absenden|abschicken|senden)|absenden|abschicken|jetzt bewerben|senden|envoyer( ma candidature)?|envoyer|send (din |inn )?(s(ø|o)knad(en)?|ans(ø|o)gning)|skicka( in)?( din)?( ans(ö|o)kan)?|l(ä|a)het(ä|a)( hakemus)?|solicitar|enviar minha candidatura|sollicitatie versturen|verstuur( sollicitatie)?|postuler|soumettre|enviar( candidatura| solicitud)?|invia( candidatura)?|verzenden|solliciteren|versturen|wy(ś|s)lij|aplikuj)$/i,
+    next: /^(next|continue|next step|save (and|&) continue|save (and|&) next|proceed|weiter|n(ä|ae)chster schritt|fortfahren|suivant|continuer|siguiente|continuar|avanti|prosegui|volgende|doorgaan|dalej|neste|n(ä|a)sta|n(æ|ae)ste|forts(æ|ae|ä|a)tt?|seuraava|pr(ó|o)ximo|seguinte|avan(ç|c)ar)(?![a-z])/i,
+    apply: /^(apply (for|to) (this |the )?(job|position|role|vacancy)( now)?|auf (diese|die) stelle bewerben|(zur )?online-?bewerbung|postuler (à|a) (cette|l').{0,20}|s(ø|o)k (på |pa )?(denne )?(jobb(en)?|stilling(en)?)|ans(ö|o)k( nu| h(ä|a)r)?|s(ö|o)k (tj(ä|a)nsten|jobbet)|hae (paikkaa|nyt)|inscribirme|inscribirse|inviar candidatura|solliciteer (nu|direct)|apply|apply now|apply for this (job|position|role)|apply online|start (your |my )?application|i'?m interested|bewerben|jetzt bewerben|online bewerben|postuler|candidater|solliciteer|aplicar|candidatar(se)?|candidati|aplikuj)$/i,
   };
   const pageText = () => (document.body && document.body.innerText) || "";
   const buttons = (root) => deepAll(root || document, 'button, input[type="submit"], input[type="button"], a[role="button"], [role="button"]').filter(visible);
   const textOf = (x) => clean(x.value && x.tagName === "INPUT" ? x.value : x.textContent || x.getAttribute("aria-label") || "");
 
+  let opened = false; // the site's Apply button was pressed on this page
   function formRoot() {
     const fromSite = SITE && firstOf(document, SITE.form);
     if (fromSite && deepAll(fromSite, "input, textarea, select").some((e) => e.type !== "hidden")) return fromSite;
+    // Apply not pressed yet: an e-mail box on the page is a job alert, not the form.
+    if (SITE && !opened && firstOf(document, SITE.open)) return null;
     // The form that asks for the user's email or name.
-    const forms = deepAll(document, "form").filter((f) => visible(f) && deepAll(f, 'input[type="email"], input[name*="email" i], input[autocomplete="given-name"], input[name*="first" i]').some(visible));
+    const forms = deepAll(document, "form").filter((f) => visible(f) && !(deepAll(f, "input:not([type=hidden]), select, textarea").length < 3 && /subscribe|newsletter|job alerts?|notify me|share (this )?job/i.test(f.textContent)) && deepAll(f, 'input[type="email"], input[name*="email" i], input[autocomplete="given-name"], input[name*="first" i]').some(visible));
     if (forms.length) return forms.sort((a, b) => deepAll(b, "input, textarea, select").length - deepAll(a, "input, textarea, select").length)[0];
-    const loose = deepAll(document, 'input[type="email"], input[name*="email" i]').filter(visible);
+    const loose = deepAll(document, 'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"]').filter(visible);
     return loose.length ? document.body : null;
   }
   function opener() {
     const fromSite = SITE && firstOf(document, SITE.open);
     if (fromSite) return fromSite;
+    if (SITE && SITE.stop && firstOf(document, SITE.stop)) return null;
     return deepAll(document, 'a, button, [role="button"]').filter(visible).find((x) => T.apply.test(textOf(x))) || null;
   }
   function captcha() {
@@ -745,8 +1030,10 @@
   const submitBusy = () => deepAll(document, "button, input[type='submit']").some((e) => visible(e) && /^(submitting|sending|processing|please wait|uploading)/i.test(norm(e.innerText || e.value || "")));
   function submitButton(root) {
     if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s) return s; }
-    const inForm = buttons(root).filter((x) => T.submit.test(textOf(x)) || (x.type === "submit" && !T.next.test(textOf(x)) && !/search|filter|subscribe|sign ?in|log ?in/i.test(textOf(x))));
-    return inForm.find((x) => T.submit.test(textOf(x))) || inForm[0] || buttons(document).find((x) => /^(submit|submit application|send application|bewerbung absenden|absenden|envoyer|enviar)$/i.test(textOf(x))) || null;
+    const inForm = buttons(root).filter((x) => T.submit.test(textOf(x)) || (x.type === "submit" && !T.next.test(textOf(x)) && !/search|filter|subscribe|sign ?in|log ?in|cookie|preferences/i.test(textOf(x))));
+    // A button of type "submit" with other words ("Update", "Save section") is not
+    // the end of the form while the page still offers Next.
+    return inForm.find((x) => T.submit.test(textOf(x))) || (nextButton(root) ? null : inForm.find((x) => !/^(update|save|cancel|upload|add|edit|delete|remove|mettre (à|a) jour|enregistrer|aktualisieren|speichern|abbrechen|hinzuf(ü|u)gen|actualizar|guardar|opslaan)\b/i.test(textOf(x)))) || buttons(document).find((x) => /^(submit|submit application|send application|bewerbung absenden|absenden|envoyer|enviar)$/i.test(textOf(x))) || null;
   }
   function nextButton(root) {
     if (SITE && SITE.next) { const s = firstOf(document, SITE.next); if (s) return s; }
@@ -817,23 +1104,52 @@
       await say("Answering questions...", ask.length + " questions");
       await aiAnswers(p, qs);
     }
-    const missing = [];
+    let missing = [];
     let n = 0;
-    for (const q of qs) {
+    let round = qs;
+    const tried = new Set();
+    for (let turn = 0; turn < 3; turn++) {
+    for (const q of round) {
+      q.els.forEach((e) => tried.add(e));
       if (q.type === "file" && !q.cover) continue;
       n++;
       show("Filling the form...", "Step " + stepNo + " · field " + n + " of " + qs.length + (q.question ? ": " + q.question.slice(0, 60) : ""));
       let ok = false;
       try { ok = await fillOne(q, b, p); } catch (e) { log("warn", "Field \"" + q.question + "\": " + e.message); }
       if (ok) q.els.forEach((e) => { try { e.dataset.lazyFilled = "1"; } catch (x) {} });
-      if (!ok && q.required) missing.push(q.question || q.key || "a field");
+      q.ok = ok;
+      if (!ok && q.required) missing.push({ name: q.question || q.key || "a field", el: q.els[0] });
       await sleep(110);
+    }
+    // An answer can bring up new questions, or swap a field for another (the list
+    // of US states becomes a text box once the country is Ireland).
+    await sleep(500);
+    const now = formRoot();
+    round = !now ? [] : collect(now, b).filter((q) => q.type !== "file" && !q.els.some((e) => tried.has(e) || e.dataset.lazyFilled === "1") && (q.type === "radio" || q.type === "checkbox" ? !q.els.some(isChecked) : q.select || q.combo || !hasValue(q)));
+    if (!round.length || round.length > 40) break;
+    log("info", "The page showed " + round.length + " more: " + round.map((q) => q.question).join(" | ").slice(0, 300));
+    if (round.some((q) => q.type !== "basic")) await aiAnswers(p, round);
+    qs.push(...round);
+    }
+    missing = missing.filter((m) => m.el.isConnected).map((m) => m.name);
+    // A site that reads the CV late can empty or redraw a box: look once more.
+    await sleep(400);
+    for (const q of qs.filter((x) => x.ok && x.type !== "file" && !x.select && !x.combo && /^(basic|text|textarea|number|date)$/.test(x.type))) {
+      const e = q.els[0];
+      if (!e.isConnected || e.disabled || hasValue(q)) continue;
+      try { log("info", "Filled again, the page had emptied it: " + q.question); await fillOne(q, b, p); } catch (x) {}
     }
     return missing;
   }
 
   // ---------------------------------------------------------------- run --
+  // "/thank-you", "?success=1", "/applied"; not a job called "Applied Scientist"
+  // or "Customer Success Manager", whose link holds the same words.
+  function urlSaysSent(at) {
+    return /thank[-_]?(you|s)|(^|[\/?&=_-])(confirmation|danke|merci)(?=$|[\/?&=_.-])|[\/?&=](application[-_])?(success|successful|submitted|applied|complete)(?=$|[\/?&=.])/i.test(at || location.pathname + location.search);
+  }
   let running = false;
+  let ranHere = false; // this page load already ran on its job page
   async function run() {
     if (running) return;
     running = true;
@@ -850,13 +1166,50 @@
       const link = a.links[a.currentIndex];
       if (!link || ["completed", "failed", "skipped", "timeout"].includes(link.status)) return;
       // A frame runs only when it holds the form; the page around it then waits.
-      if (inFrame) {
+      const sent = link.currentState === "submit_clicked" || link.status === "submit_clicked";
+      if (inFrame && !sent) {
         const f = await waitFor(formRoot, 15000);
         if (!f) return;
       }
+      // Submit was pressed and the site opened a new page: this is its answer,
+      // not a job page to start again on.
+      if (sent) {
+        if (sessionStorage.getItem("lazyAtsMultiAnswer") === String(a.currentIndex)) return;
+        sessionStorage.setItem("lazyAtsMultiAnswer", String(a.currentIndex));
+        const said = await waitFor(() => {
+          const now = pageText();
+          if (T.success.test(now) || T.already.test(now)) return "ok";
+          if (urlSaysSent() && document.readyState === "complete" && !formRoot()) return "ok";
+          if (T.verify.test(now)) return "verify";
+          if (captcha()) return "captcha";
+          const f = formRoot();
+          return f && flagged(f).length ? "errors" : null;
+        }, 15000, 500);
+        if (said === "ok") {
+          let pr = {};
+          try { pr = await loadProfile(); } catch (e) {}
+          await markCompleted(pr);
+          log("info", "Applied (the page after Submit says so)");
+          await say("Application submitted", "Moving to the next job...", false);
+          await sleep(1200);
+          return nextJob();
+        }
+        if (said === "verify") return leave("skipped", SITE.id + " holds the application until you click the link or code it emailed you", "verify");
+        if (said === "captcha") return leave("failed", SITE.id + " showed a captcha after Submit (not solved by the automation)", "captcha");
+        if (said === "errors") return leave("failed", SITE.id + " did not accept the form: " + flagged(formRoot()).join(" | ").slice(0, 300), "validation");
+        if (inFrame) return; // some other frame of the page
+        if (formRoot()) return leave("failed", "No confirmation after Submit: the site shows the form again", "confirm");
+        log("warn", "A new page opened after Submit, with no confirmation text");
+        await say("Submitted (no confirmation shown)", "Moving to the next job...", false);
+        await sleep(1200);
+        return nextJob();
+      }
       const onceKey = "lazyAtsMulti:" + a.currentIndex + ":" + link.url + ":" + location.pathname + (inFrame ? ":frame" : "");
-      if (sessionStorage.getItem(onceKey)) return;
-      sessionStorage.setItem(onceKey, "1");
+      // Twice at most: a site can reload its own form (after reading the CV).
+      const times = Number(sessionStorage.getItem(onceKey) || 0);
+      if (times >= 2 || times && ranHere) return;
+      ranHere = true;
+      sessionStorage.setItem(onceKey, String(times + 1));
 
       link.status = "inProgress";
       await saveState(a);
@@ -874,11 +1227,15 @@
           return;
         }
         const btn = opener();
+        if (!btn && SITE.stop && firstOf(document, SITE.stop)) return leave("skipped", SITE.id + " asks you to sign in or confirm your e-mail or phone before the form (not done by the automation)");
         if (!btn) return leave("failed", "No Apply button or application form on the page", "open");
         // Comeet's button toggles the form: never press it over an open form.
         const before = location.href;
         await say("Opening the application...", textOf(btn).slice(0, 40));
         await spotlight(btn);
+        // Opened in this tab: the run follows only its own tab.
+        { const a1 = btn.closest("a[target]"); if (a1 && a1.target && a1.target !== "_self") a1.target = "_self"; }
+        opened = true;
         btn.click();
         const f = await waitFor(() => formRoot() || (location.href !== before ? "moved" : null), 20000, 400);
         if (!f) {
@@ -888,10 +1245,11 @@
         if (f === "moved" && !formRoot()) {
           // A new page: this script starts again there (a new page key).
           sessionStorage.removeItem(onceKey);
+          ranHere = false;
+          setTimeout(run, 1200); // the same page load, when the site only changed its address
           return;
         }
       }
-      if (SITE.stop && firstOf(document, SITE.stop)) return leave("skipped", SITE.id + " asks for an account sign-in before the form (not created by the automation)");
       if (accountWall(formRoot())) return leave("skipped", SITE.id + " needs an account on its own site (sign-in or password); not created by the automation");
       if (T.verify.test(pageText()) && !deepAll(formRoot() || document, 'input[type="email"]').some(visible)) return leave("skipped", SITE.id + " sent a verification code or link to your email; it is needed before applying");
 
@@ -900,7 +1258,7 @@
       const b = basics(p);
       // Cookie banners take the clicks meant for the form: decline the optional ones.
       try {
-        const no = buttons(document).find((x) => /^(decline|reject)( all| optional| non-essential)?( cookies)?$|^only (necessary|essential)|^nur (notwendige|erforderliche)|^tout refuser|^rechazar/i.test(textOf(x)));
+        const no = buttons(document).find((x) => /^(decline|reject)( all| optional| non-essential)?( cookies)?$|^only (necessary|essential)|^nur (notwendige|erforderliche)|^tout refuser|^rechazar|^(alle )?ablehnen|^refuser( tout)?$|^avvis( alle)?$|^avb(ö|o)j|^neka|^afvis|^(alles )?(weigeren|afwijzen)|^rifiuta|^rejeitar|^odrzu(ć|c)/i.test(textOf(x)));
         if (no) { no.click(); await sleep(400); }
       } catch (e) {}
 
@@ -920,6 +1278,8 @@
         if (missing.length) log("warn", "Step " + step + ": required without an answer: " + missing.join(" | "));
         await say("Next step...", textOf(nxt));
         const sig = pageText().length + ":" + deepAll(document, "input, select, textarea").length;
+        // Dayforce: each part has its own "Update", which keeps what was typed.
+        if (SITE.update) for (const u of deepAll(document, SITE.update.join(", ")).filter((x) => visible(x) && !x.disabled)) { u.click(); await sleep(1500); }
         await spotlight(nxt);
         nxt.click();
         const moved = await waitFor(() => (pageText().length + ":" + deepAll(document, "input, select, textarea").length) !== sig || T.success.test(pageText()), 12000, 400);
@@ -943,15 +1303,40 @@
       await say("Submitting...", "");
       await spotlight(submit);
       const formBefore = formRoot();
-      submit.click();
+      // Noted before the click: a site that loads a new page leaves no time after it.
       {
         const s = await getState();
         if (s && s.links && s.links[s.currentIndex]) { s.links[s.currentIndex].status = "submit_clicked"; s.links[s.currentIndex].currentState = "submit_clicked"; await saveState(s); }
       }
+      submit.click();
+      // Refused with named errors and the form still there: those fields once more.
+      {
+        const bad = await waitFor(() => { const now = pageText(); if (T.success.test(now) || !formRoot() || captcha()) return "no"; return flagged(formRoot()).length ? "yes" : null; }, 5000, 400);
+        if (bad === "yes") {
+          const fr = formRoot();
+          log("info", "The form named errors: " + flagged(fr).join(" | ") + "; filling those fields once more");
+          const errs = flagged(fr).join(" | ").toLowerCase();
+          let n = 0;
+          for (const q of collect(fr, b)) {
+            const e = q.els[0];
+            const empty = q.type === "radio" || q.type === "checkbox" ? !q.els.some(isChecked) : q.type === "file" ? !(e.files && e.files.length) : !norm(e.value);
+            const wrong = q.els.some((x) => x.getAttribute("aria-invalid") === "true") || (q.key === "phone" && /phone|telephone|telefon|mobile/.test(errs));
+            if (!(wrong || empty && q.required)) continue;
+            n++;
+            q.els.forEach((x) => { delete x.dataset.lazyFilled; });
+            if (q.type === "file" && q.cv || q.type === "basic") { q.again = wrong && !empty && q.key === "phone"; if (wrong && !empty && !q.again) continue; try { if (await fillOne(q, b, p)) q.els.forEach((x) => { x.dataset.lazyFilled = "1"; }); } catch (x) {} }
+          }
+          if (n) {
+            missing = await fillStep(fr, p, b, "again");
+            const again = submitButton(formRoot() || document.body);
+            if (again && !captcha() && !T.success.test(pageText())) { await sleep(500); again.click(); await sleep(2500); }
+          }
+        }
+      }
       const outcome = await waitFor(() => {
         const now = pageText();
         if (T.success.test(now) && (!T.success.test(beforeText) || !formRoot())) return "ok";
-        if (/thank|confirmation|success|submitted|applied|danke|merci/i.test(location.pathname + location.search) && !formRoot()) return "ok";
+        if (urlSaysSent() && !formRoot()) return "ok";
         if (T.verify.test(now) && !T.verify.test(beforeText)) return "verify";
         if (captcha()) return "captcha";
         const f = formRoot();
@@ -967,7 +1352,7 @@
         await waitFor(() => !submitBusy(), 20000, 500);
         await sleep(1500);
         const now = pageText();
-        if ((T.success.test(now) && (!T.success.test(beforeText) || !formRoot())) || (/thank|confirmation|success|submitted|applied|danke|merci/i.test(location.pathname + location.search) && !formRoot())) late = "ok";
+        if ((T.success.test(now) && (!T.success.test(beforeText) || !formRoot())) || (urlSaysSent() && !formRoot())) late = "ok";
       }
       if (outcome === "ok" || late === "ok") {
         await markCompleted(p);
@@ -1006,7 +1391,7 @@
     setInterval(() => { if (location.href !== last) { last = location.href; setTimeout(run, 900); } }, 1000);
   }
   g.__lazyMultiAtsRun = run;
-  const api = { SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, formRoot, opener, submitButton, nextButton, accountWall, flagged, T };
+  const api = { SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
   g.__lazyMultiAtsApi = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

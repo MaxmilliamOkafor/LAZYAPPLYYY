@@ -1895,6 +1895,8 @@ function isUrlInAllowedPatterns(url) {
     "https://*.jobs.personio.de/*",
     "https://*.jobs.personio.com/*",
     "https://*.softgarden.io/*",
+    "https://*.softgarden.de/*",
+    "https://*.careerplug.com/*",
     "https://*.recruitee.com/*",
     "https://careers.hostaway.com/*",
     "https://jobs.synera.ai/*",
