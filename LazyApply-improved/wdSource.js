@@ -788,11 +788,12 @@
     }
     return took;
   }
-  const dateRefused = (f) => /invalid date|is required and must have a value|enter a valid (date|format)|enter today'?s date|must be (on or )?after|cannot be (in the past|before)/i.test(Array.from(f.querySelectorAll('[data-automation-id="errorMessage"], [id*="error" i], [role="alert"]')).map((e) => e.textContent || "").join(" "));
+  const dateRefused = (f) => /invalid date|is required and must have a value|enter a valid (date|format)|enter today['’‘`´]?s date|must be (on or )?after|cannot be (in the past|before)/i.test(Array.from(f.querySelectorAll('[data-automation-id="errorMessage"], [id*="error" i], [role="alert"]')).map((e) => e.textContent || "").join(" "));
   // The date a form is signed (Self Identify "Date", 9 Dec at Marsh:
   // "Enter today's date" after a start date, "Invalid Date: 09//2026" with
   // no day): today.
-  const SIGNED = /\b(today'?s date|date signed|signed (on|date)|signature date|date of signature|date of signing)\b/i;
+  // (Workday also writes it with a curly apostrophe: "today’s date", 22 Dec.)
+  const SIGNED = /\b(today['’‘`´]?s date|date signed|signed (on|date)|signature date|date of signature|date of signing)\b/i;
   const isSignedDate = (f, label) => !!f.querySelector('[id*="dateSignedOn" i], [id*="signedDate" i], [id*="signatureDate" i]') || SIGNED.test(String(label || ""));
   async function dates() {
     const A = g.__lazyAnswers;

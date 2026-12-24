@@ -72,8 +72,8 @@ async function run(b, name, opt, secs) {
     run(b, 'notrun', { store: { lazyAtsPassword: PW }, runTab: false }, 16),
   ]);
   const [d1, d9] = await Promise.all([
-    run(b, 'dead once', { store: { lazyAtsPassword: PW }, dead: 1 }, 45),
-    run(b, 'dead always', { store: { lazyAtsPassword: PW }, dead: 9 }, 60),
+    run(b, 'dead once', { store: { lazyAtsPassword: PW }, dead: 1 }, 62),
+    run(b, 'dead always', { store: { lazyAtsPassword: PW }, dead: 9 }, 115),
   ]);
   // 1. reset works
   ok(a.email === 'alex.example@example.com', 'reset asked for the account email: ' + a.email);
@@ -97,8 +97,8 @@ async function run(b, name, opt, secs) {
   ok(d1.log.some((x) => /did not answer; loading it again/.test(x)) && d1.log.some((x) => /Workday confirmed the new password/.test(x)), 'dead page: reload and confirmation logged');
   ok(d1.url === H + JOB && d1.skip.length === 0, 'dead page once: back on the job, not skipped ' + d1.url + ' ' + JSON.stringify(d1.skip));
   // 6. reset page never takes it: no sign-in with an untaken password, the job leaves saying why
-  ok(d9.dead === 3 && !d9.log.some((x) => /Workday confirmed/.test(x)), 'never taken: 3 tries, never called confirmed ' + d9.dead);
-  ok(d9.log.some((x) => /did not take the new password after 3 tries/.test(x)), 'never taken: reason logged ' + JSON.stringify(d9.log.slice(-3)));
+  ok(d9.dead === 4 && !d9.log.some((x) => /Workday confirmed/.test(x)), 'never taken: 4 tries, never called confirmed ' + d9.dead);
+  ok(d9.log.some((x) => /did not take the new password after 4 tries/.test(x)), 'never taken: reason logged ' + JSON.stringify(d9.log.slice(-3)));
   ok(d9.url !== H + JOB, 'never taken: not sent back to sign in as if it worked ' + d9.url);
   await b.close();
   console.log('wdreset: ' + pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);

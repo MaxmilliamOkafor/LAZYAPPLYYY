@@ -107,6 +107,9 @@
       if (v.trim() || f.checked) filled++;
       len += Math.min(v.length, 200);
     }
+    // Workday's drop-downs are buttons showing the choice: choosing one is
+    // progress too (Santander, 22 Dec: left while a long page was being filled).
+    for (const b of q('button[aria-haspopup="listbox"]')) len += Math.min((b.textContent || "").trim().length, 200);
     const body = ((doc.body && doc.body.innerText) || "").slice(0, 6000);
     const heads = text("h1,h2,h3").slice(0, 160);
     const auth = q(AUTH_IDS).length > 0 || q('input[type="password"]').length > 0 || /^(sign in|create account|sign up|log in)\b/im.test(heads);
@@ -158,7 +161,11 @@
   // One check: returns why to skip, or "". `s` carries the timers between checks.
   function step(s, p, now) {
     if (p.key !== s.key) { s.key = p.key; s.moved = now; s.errSince = null; s.deadSince = null; }
-    if (p.step !== s.step) { s.step = p.step; s.stepSince = now; }
+    if (p.step !== s.step) { s.step = p.step; s.stepSince = now; s.seen = new Set(); s.newAt = now; }
+    // A state of the page not seen before on this step is real progress; one
+    // that comes back (the same answers typed again and again) is a loop.
+    if (!s.seen) s.seen = new Set();
+    if (!s.seen.has(p.key)) { s.seen.add(p.key); s.newAt = now; }
     if (p.submitted) { s.moved = now; s.authSince = null; return ""; }
     // The automation still working on this page counts as progress.
     const busy = !p.auth && now - (s.busy || -Infinity) < STUCK.busy;
@@ -183,7 +190,10 @@
     if (p.dead) { if (s.deadSince == null) s.deadSince = now; if (now - s.deadSince >= STUCK.dead) return p.dead; } else s.deadSince = null;
     if (p.errors) {
       if (p.errors !== s.errText) { s.errText = p.errors; s.errSince = now; }
-      if (p.auth && now - s.errSince >= STUCK.authError) return "sign-in / sign-up error: " + p.errors.slice(0, 80);
+      // "Please enter a valid email" can stand there before anything was typed
+      // (DXC, 22 Dec: left 6 s after Create Account opened). It counts 10 s
+      // after the screen changed and the automation last typed there.
+      if (p.auth && now - Math.max(s.errSince, s.busy, s.authSince || 0) >= STUCK.authError) return "sign-in / sign-up error: " + p.errors.slice(0, 80);
       if (now - Math.max(s.errSince, s.moved, ai) >= (busy ? STUCK.busyError : STUCK.error)) return "same error for " + (busy ? 60 : 25) + " s: " + p.errors.slice(0, 80);
     } else { s.errText = ""; s.errSince = null; }
     // 30 s with neither the screen changing nor the automation typing / clicking
@@ -194,7 +204,7 @@
         return "stuck on sign-in / create account for " + (idle ? 30 : 120) + " s" + (s.lastRefused ? ": " + s.lastRefused.slice(0, 100) : "");
     }
     // Only the automation's own activity kept it going: cap it per step.
-    if (!p.auth && p.step != null && now - s.moved >= STUCK.stall && now - s.stepSince >= STUCK.sameStep) return "same step for 4 min";
+    if (!p.auth && p.step != null && now - Math.max(s.newAt || 0, p.errors ? 0 : s.moved) >= STUCK.stall && now - s.stepSince >= STUCK.sameStep) return "same step for 4 min";
     if (now - Math.max(s.moved, ai, p.auth ? -Infinity : s.busy) >= STUCK.stall) return "no progress for 45 s";
     return "";
   }
@@ -491,7 +501,11 @@
       try {
         chrome.runtime.sendMessage({ type: "LAZY_STUCK_SKIP", reason: why, kind: kind || undefined, site, url: location.href.slice(0, 300) }, (r) => {
           void chrome.runtime.lastError;
-          if (r && r.skipped) {
+          // The run is over, or this tab is not one of its tabs: asked three
+          // times, then no more (Danaher, 22 Dec: 54 times after its job was done).
+          const over = r && !r.skipped && !r.paused && (/not the automation tab/.test(r.why || "") || r.over);
+          s.refusals = over ? (s.refusals || 0) + 1 : 0;
+          if ((r && r.skipped) || s.refusals >= 3) {
             clearInterval(timer);
           } else {
             // Paused, or not a run's tab: start counting again.
@@ -644,7 +658,7 @@
   const RESET_KEY = "lazyWdResetTried"; // {tenant: when}
   const RESET_SS = "lazyWdReset"; // this tab: {stage, tenant, email, back, at}
   const RESET_OUT = "lazyWdResetOut"; // this tab: why a reset ended without success
-  const RESET_DAY = 24 * 3600000, RESET_MAX = 6 * 60000;
+  const RESET_DAY = 24 * 3600000, RESET_TRIES = 4, RESET_MAX = 6 * 60000;
   const PW_REFUSED = /wrong email address or password|account might be locked|account (is |has been )?locked/i;
   const tenantOf = () => location.hostname.split(".")[0].toLowerCase();
   const sget = (keys) => new Promise((res) => { try { chrome.storage.local.get(keys, (r) => res((!chrome.runtime.lastError && r) || {})); } catch (e) { res({}); } });
@@ -746,7 +760,8 @@
   let driving = 0;
   function driveReset() {
     if (driving) return;
-    let asked = false, linkSince = 0, doneSince = 0, keepAt = 0;
+    let asked = false, linkSince = 0, doneSince = 0, keepAt = 0, nudged = 0, typedAt = 0, typings = 0;
+    const saveButton = () => findButton(["resetPasswordButton", "resetPasswordSave", "resetPasswordSubmit", "changePasswordSubmitButton", "resetPasswordSubmitButton", "createAccountSubmitButton", "signInSubmitButton"], /^(reset( my)? password|change password|set password|save|submit|continue|confirm|update)\b/i);
     driving = setInterval(async () => {
       const r = resetState();
       if (!r) { clearInterval(driving); driving = 0; return; }
@@ -770,6 +785,9 @@
         return;
       }
       if (r.stage === "mail") {
+        // CrowdStrike, 22 Dec: no email will come, so none is waited for.
+        const no = /failed to initiate (the )?password reset[^.]*|password reset (is )?(not available|disabled)[^.]*|unable to (reset|send)[^.]{0,60}password[^.]*/i.exec(((document.body && document.body.innerText) || "").slice(0, 8000));
+        if (no) return endReset("Workday would not send a reset email here (\"" + no[0].trim().slice(0, 100) + "\")");
         if (asked) return;
         asked = true;
         chrome.runtime.sendMessage({ type: "LAZY_WD_VERIFY", tenant: r.tenant, email: r.email, since: r.since, purpose: "reset" }, async (res) => {
@@ -814,22 +832,42 @@
           }
           const err = shownAll('[data-automation-id="errorMessage"],[role="alert"]').map((e) => (e.innerText || "").trim()).filter(Boolean).join(" | ");
           if (err && /password|expired|invalid|used/i.test(err)) return endReset("Workday refused the new password (\"" + err.slice(0, 120) + "\")");
-          if (now - r.pressedAt < 10000) return;
+          // No answer yet: the button itself, then Enter, on the page as it is.
+          const waited = now - r.pressedAt;
+          if (waited > 4000 && nudged < 1) { nudged = 1; const b = saveButton(); if (b) { try { b.click(); } catch (e) {} } }
+          if (waited > 8000 && nudged < 2) {
+            nudged = 2;
+            const last = boxes[boxes.length - 1];
+            if (last) { try { last.focus(); } catch (e) {} for (const t of ["keydown", "keypress", "keyup"]) last.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true })); }
+          }
+          if (waited < 14000) return;
           r.tries = (r.tries || 0) + 1;
           delete r.pressedAt;
-          if (r.tries >= 3) return endReset("Workday's reset page did not take the new password after 3 tries");
+          const b = saveButton();
+          dbg("info", "reset page after no answer: " + boxes.length + " password box(es), " + boxes.filter((x) => x.value).length + " filled, button " + (b ? "\"" + btnText(b).slice(0, 30) + "\"" + (b.disabled || b.getAttribute("aria-disabled") === "true" ? " (greyed out)" : "") : "missing") + (err ? ", message: " + err.slice(0, 120) : ", no message"));
+          if (r.tries >= RESET_TRIES) return endReset("Workday's reset page did not take the new password after " + RESET_TRIES + " tries");
           r.at = now;
           saveReset(r);
-          dbg("warn", "Workday's reset page did not answer; loading it again (try " + (r.tries + 1) + " of 3)");
-          location.reload();
+          // Each wait is longer: Workday answers too many quick loads with nothing.
+          const rest = r.tries * 4000;
+          dbg("warn", "Workday's reset page did not answer; loading it again in " + rest / 1000 + " s (try " + (r.tries + 1) + " of " + RESET_TRIES + ")");
+          clearInterval(driving);
+          setTimeout(() => location.reload(), rest);
           return;
         }
         if (boxes.length) {
           const pw = await resetPasswordToUse();
           const box = emailBox();
           if (box && !(box.value || "").trim()) setValue(box, r.email);
-          for (const b of boxes) setValue(b, pw);
-          const save = findButton(["resetPasswordButton", "resetPasswordSave", "resetPasswordSubmit", "changePasswordSubmitButton", "resetPasswordSubmitButton", "createAccountSubmitButton", "signInSubmitButton"], /^(reset( my)? password|change password|set password|save|submit|continue|confirm|update)\b/i);
+          // Typed, then sent a second later, once the page has taken it in: sent
+          // at once, the page still thought the boxes were empty and did nothing.
+          if (!typedAt || boxes.some((b) => b.value !== pw)) {
+            if (++typings > 6) return endReset("Workday's reset page kept emptying the password boxes");
+            for (const b of boxes) setValue(b, pw);
+            typedAt = now;
+            return;
+          }
+          const save = saveButton();
           if (!save) { if (now - linkSince > 20000) endReset("the reset page had no button to save the new password"); return; }
           press(save);
           // From the second try on, the button itself is pressed too.

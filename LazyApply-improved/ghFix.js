@@ -521,9 +521,13 @@
     const el = it.el;
     el.focus();
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
+    // The arrow key opens the list, and a press on the box then closes it
+    // again: both at once left every list shut (GWI, 22 Dec: 7 questions
+    // empty). The box is pressed only when the key opened nothing.
+    let opts = await waitOptions(el, 800);
     const box = boxOf(el);
-    if (box) box.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
-    const opts = await waitOptions(el, 2500);
+    if (!opts.length && box) { box.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, view: window })); opts = await waitOptions(el, 1200); }
+    if (!opts.length) { el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true })); opts = await waitOptions(el, 1500); }
     const texts = opts.map((o) => o.textContent.trim());
     const month = A.schoolDate ? A.schoolDate(el.id, profile()) : null;
     const ans = !texts.length ? null : month !== null ? texts.find((x) => month && norm(x) === norm(month)) : A.answerFor({ question: q, options: texts }, profile(), jobPlace());
@@ -593,12 +597,23 @@
   }
 
   let assisting = false;
+  // Greenhouse's required "Location (City)" never touched by the first pass:
+  // your own town, picked from its suggestions.
+  async function ownPlace() {
+    const el = document.getElementById("candidate-location");
+    const me = (profile().resume_data || {}).personalInformation || {};
+    if (!el || !visible(el) || picked(el) || busy || !me.city || !required(el, questionOf(el))) return false;
+    if (!el.value.trim() && !el.getAttribute("data-lazy-typed")) el.setAttribute("data-lazy-typed", [me.city, me.country].filter(Boolean).join(", "));
+    busy = true;
+    try { return await fixLocation(el, g.__lazyProfileCountry || me.country || ""); } finally { busy = false; }
+  }
   async function assist(why) {
     if (assisting) return 0;
     assisting = true;
     let n = 0;
     try {
       try { if (await attachCv()) n++; } catch (e) {}
+      try { if (await ownPlace()) n++; } catch (e) {}
       const list = todo();
       if (list.length) log("info", "second pass (" + why + "): " + list.length + " required question(s) still empty");
       for (const it of list) { try { if (await answerOne(it)) n++; } catch (e) {} }

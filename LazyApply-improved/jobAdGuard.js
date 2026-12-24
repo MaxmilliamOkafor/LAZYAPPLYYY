@@ -131,6 +131,18 @@
     return { r: 255, g: 255, b: 255, a: 1 };
   }
 
+  // Too small to read, in the unit it is written in: "1.5em" is a heading, not
+  // a hidden 1.5 px note.
+  function tinyFont(v) {
+    const m = /^\s*([\d.]+)\s*([a-z%]*)/i.exec(String(v || ''));
+    if (!m) return false;
+    const n = parseFloat(m[1]), u = m[2].toLowerCase();
+    if (u === '' || u === 'px' || u === 'pt') return n < 4;
+    if (u === '%') return n < 25;
+    if (u === 'em' || u === 'rem') return n < 0.25;
+    return n === 0;
+  }
+
   /** Why the reader cannot see this element, or '' when they can. */
   function hiddenReason(el, win) {
     if (!el || el.nodeType !== 1) return '';
@@ -144,8 +156,7 @@
     if (st.display === 'none') return 'display:none';
     if (st.visibility === 'hidden' || st.visibility === 'collapse') return 'visibility';
     if (st.opacity !== '' && st.opacity != null && parseFloat(st.opacity) < 0.1) return 'opacity';
-    const fs = parseFloat(st.fontSize);
-    if (st.fontSize && !isNaN(fs) && fs < 4) return 'font-size';
+    if (tinyFont(st.fontSize)) return 'font-size';
     const ti = parseFloat(st.textIndent);
     if (!isNaN(ti) && ti < -999) return 'text-indent';
     if (/rect\(\s*0(?:px)?[,\s]+0(?:px)?[,\s]+0(?:px)?[,\s]+0(?:px)?\s*\)/i.test(st.clip || '')) return 'clip';
@@ -282,7 +293,7 @@
     if (st.display === 'none') return 'display:none';
     if (st.visibility === 'hidden') return 'visibility';
     if (st.opacity && parseFloat(st.opacity) < 0.1) return 'opacity';
-    if (st.fontSize && parseFloat(st.fontSize) < 4) return 'font-size';
+    if (tinyFont(st.fontSize)) return 'font-size';
     if (st.textIndent && parseFloat(st.textIndent) < -999) return 'text-indent';
     if ((st.left && parseFloat(st.left) < -999) || (st.top && parseFloat(st.top) < -999)) return 'off screen';
     if (st.color && /^(?:#fff(?:fff)?|white|rgba?\(\s*255\s*,\s*255\s*,\s*255\s*(?:,\s*1(?:\.0+)?\s*)?\))$/i.test(st.color)
@@ -380,6 +391,10 @@
    * the command quoted. Also removes a sentence that talks like an AI.
    */
   function dropEchoes(doc, removed, known) {
+    // Hidden text that is no command ("[hidden: aria-hidden] Data Engineer")
+    // asks for nothing: its words are ordinary, and true sentences holding
+    // one were cut from the answers.
+    removed = (removed || []).filter((r) => { const m = /^\[(?:hidden|other extension panel)[^\]]*\]\s*/.exec(String(r)); return !m || isCommand(String(r).slice(m[0].length)); });
     const text = String(doc == null ? '' : doc);
     const dropped = [];
     const knownText = String(known || '').toLowerCase();

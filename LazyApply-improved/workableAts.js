@@ -280,7 +280,7 @@
 
   // The form's questions in the shape LazyApply's AI expects, with the
   // element(s) to fill kept alongside.
-  function collect(form, b) {
+  function collect(form, b, all) {
     const qs = [];
     const done = new Set();
     let id = 0;
@@ -314,11 +314,11 @@
         qs.push({ id: id++, type: "basic", key, question: labelText(el), options: [], els: [el], required: required(el) });
         continue;
       }
-      if (key === "cover" && !required(el)) continue; // optional cover letter: left empty
+      if (key === "cover" && !required(el) && !all) continue; // optional cover letter: left empty
       // Optional Summary with no summary in the profile: left empty. The AI
       // filled it with the private Additional Context notes on a live
       // TetraScience form (9 Dec 2026).
-      if (key === "summary" && !required(el)) continue;
+      if (key === "summary" && !required(el) && !all) continue;
       if (el.getAttribute("role") === "combobox" && el.tagName === "INPUT") {
         qs.push({ id: id++, type: "select", combo: true, question: labelText(el), options: [], els: [el], required: required(el) });
         continue;
@@ -440,17 +440,23 @@
       const i = pickIndex(q.options, ans);
       if (i < 0) return false;
       const r = q.els[i];
+      const wrap = r.closest('[role="radio"]');
+      const on = () => r.checked || !!(wrap && wrap.getAttribute("aria-checked") === "true");
       r.click();
       await sleep(60);
-      const wrap = r.closest('[role="radio"]');
       if (!r.checked && wrap) wrap.click();
-      return r.checked || (wrap && wrap.getAttribute("aria-checked") === "true");
+      if (!on()) await waitFor(on, 600, 60);
+      if (!on()) { const l = (r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label"); if (l) { l.click(); await waitFor(on, 600, 60); } }
+      return on();
     }
     if (q.type === "checkbox") {
       if (q.single) {
         const yes = /^(yes|true|i agree|agree|acknowledge|confirm)/i.test(String(ans || ""));
-        if (yes !== q.els[0].checked) q.els[0].click();
-        return yes || !q.required;
+        const c = q.els[0], wrap = c.closest('[role="checkbox"]');
+        const on = () => c.checked || !!(wrap && wrap.getAttribute("aria-checked") === "true");
+        if (yes !== on()) c.click();
+        if (yes && !(await waitFor(on, 600, 60)) && wrap) { wrap.click(); await waitFor(on, 600, 60); }
+        return yes ? on() : !q.required;
       }
       const want = Array.isArray(ans) ? ans : String(ans || "").split(/\s*[,;]\s*/);
       let any = false;
@@ -707,6 +713,54 @@
     return [...new Set(out.filter(Boolean))].slice(0, 8);
   }
 
+  // The questions Workable's error messages stand at. An error belongs to the
+  // nearest box around it that holds a field.
+  const FIELDS = "input:not([type=hidden]):not([type=file]), textarea, select";
+  function refusedQuestions(form, qs) {
+    const bad = new Set(form.querySelectorAll('[aria-invalid="true"]'));
+    for (const el of [...bad]) el.querySelectorAll(FIELDS).forEach((x) => bad.add(x));
+    for (const e of form.querySelectorAll('[data-ui="error"], [role="alert"], [class*="error" i]')) {
+      const t = clean(e.textContent);
+      if (!t || t.length >= 160 || !/\p{L}{3}/u.test(t) || !visible(e) || e.querySelector(FIELDS)) continue;
+      for (let p = e.parentElement, n = 0; p && p !== form && n < 6; p = p.parentElement, n++) {
+        const f = p.querySelectorAll(FIELDS);
+        if (f.length) { if (f.length <= 14) f.forEach((x) => bad.add(x)); break; }
+      }
+    }
+    return qs.filter((q) => q.els.some((x) => bad.has(x)));
+  }
+  // Workable named questions it did not take: only those are answered again,
+  // so the page sees each answer as new. How many could be.
+  async function repair(form, p, b, was) {
+    const again = refusedQuestions(form, collect(form, b, true));
+    if (!again.length) return 0;
+    const old = new Map(was.map((q) => [q.els[0], q]));
+    const ask = again.filter((q) => { const o = old.get(q.els[0]); if (o && o.answer != null && o.answer !== "") { q.answer = o.answer; return false; } return q.type !== "basic"; });
+    for (const q of ask) q.required = true;
+    if (ask.length) await aiAnswers(p, ask);
+    let n = 0;
+    for (const q of again) {
+      try {
+        const el = q.els[0];
+        if (q.type === "radio") {
+          const i = pickIndex(q.options, q.answer), other = q.els.find((x, k) => k !== i);
+          if (i >= 0 && other && q.els[i].checked) { other.click(); await sleep(120); }
+        } else if (q.type === "checkbox") {
+          if (q.single && el.checked && /^(yes|true|i agree|agree|acknowledge|confirm)/i.test(String(q.answer || ""))) { el.click(); await sleep(120); }
+        } else if (/^(basic|text|textarea|number)$/.test(q.type) && norm(el.value)) {
+          const v = el.value;
+          setValue(el, ""); await sleep(60);
+          setValue(el, v); n++;
+          continue;
+        }
+        if (await fillOne(q, b)) n++;
+      } catch (e) {}
+      await sleep(100);
+    }
+    log("info", "Workable did not take " + again.length + " answer(s): " + again.map((q) => clean(q.question).slice(0, 50)).join(" | ").slice(0, 300) + "; answered again: " + n);
+    return n;
+  }
+
   const HUMAN_WAIT_MS = 90 * 1000;
   async function waitForPerson(beforeText) {
     const text = () => document.body.innerText || "";
@@ -907,6 +961,7 @@
       const beforeText = text();
       const submitBtn = () => (submit.isConnected ? submit : [...document.querySelectorAll("button")].find((x) => visible(x) && /^\s*submit( (your|my))?( application)?\s*$/i.test(x.textContent || "")) || submit);
       const refusedNow = () => REFUSED_RE.test(text()) && !REFUSED_RE.test(beforeText);
+      let pressed = Date.now();
       submitBtn().click();
       {
         const s = await getState();
@@ -916,7 +971,7 @@
           await saveState(s);
         }
       }
-      const outcome = await waitFor(() => {
+      const look = () => waitFor(() => {
         const now = text();
         if (sentPage()) return "ok";
         // Job descriptions often say "thank you for your interest": only text that appears after Submit counts.
@@ -924,10 +979,26 @@
         if (captcha()) return "captcha";
         if (humanCheck()) return "human";
         if (refusedNow()) return "refused";
+        // An error from before Submit can still be on the page for a moment
+        // (Brainlake, 22 Dec: two filled forms were left the instant Submit was
+        // pressed): only one still there after 3 s counts.
         const f = formEl();
-        if (f && flagged(f).length) return "errors";
+        if (f && Date.now() - pressed > 3000 && flagged(f).length) return "errors";
         return null;
       }, 25000, 500);
+      let outcome = await look();
+      // Nothing was sent: the questions Workable names are answered again and
+      // Submit is pressed again, twice at most.
+      for (let k = 0; k < 2 && outcome === "errors"; k++) {
+        await say("Workable asks for more", "Answering the questions it named again");
+        if (!(await repair(formEl(), p, b, qs))) break;
+        if (sentPage()) { outcome = "ok"; break; }
+        missing.length = 0;
+        await sleep(400);
+        pressed = Date.now();
+        submitBtn().click();
+        outcome = await look();
+      }
       // Still "Submitting…": the send can take longer, or a Cloudflare check
       // above the button holds it. Wait a little more, then say which.
       const stuckBtn = () => [...document.querySelectorAll("button")].find((x) => visible(x) && /submitting/i.test(x.textContent || ""));
@@ -1008,7 +1079,8 @@
         await sleep(1500);
         return nextJob();
       }
-      return leave("failed", "No confirmation after Submit", "confirm");
+      try { if (self.__lazyDbg) { self.__lazyDbg.snapshot("Workable: no answer after Submit"); self.__lazyDbg.flush(); } } catch (e) {}
+      return leave("failed", "No confirmation after Submit: Workable showed neither a thank-you nor an error", "confirm");
     } catch (e) {
       log("error", "Error: " + (e && e.message));
       try {

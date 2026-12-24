@@ -1275,6 +1275,19 @@
     out.setDate(Math.min(day, last));
     return out;
   }
+  // "Ideal start date?" as a list of months (Lever, 22 Dec): the month of your
+  // own start date, else the one a month from today.
+  function startMonth(opts, now) {
+    const own = STD.start && !isNaN(new Date(STD.start)) && new Date(STD.start) > new Date() ? new Date(STD.start) : null;
+    const wait = !own && STD.start ? daysOf(STD.start) : null;
+    const when = own || (wait != null ? new Date(Date.now() + wait * 864e5) : startDate(now));
+    for (const loc of ["en", "fr", "de", "es", "it", "nl", "pt"]) {
+      const names = Array.from({ length: 12 }, (_, i) => norm(new Date(2026, i, 15).toLocaleDateString(loc, { month: "long" })));
+      if (names.filter((n) => opts.some((o) => norm(o) === n)).length < 8) continue;
+      return opts.find((o) => norm(o) === names[when.getMonth()]) || null;
+    }
+    return null;
+  }
   const isStartQuestion = (q) => availQ(norm(q));
   // Date of birth: only from the user's own Standard answers ("stdDob",
   // kept in this browser), written day first (31/01/1990) or as 1990-01-31.
@@ -1715,6 +1728,7 @@
     if ((ONSITE_Q.test(t) || ARRANGEMENT.test(t)) && WILLING.test(t)) { const a = yn(STD.onsite, opts); if (a) return a; }
     // 0. Notice period / availability / salary given as a list.
     { const nt = STD.notice || ownNotice(profile); if (NOTICE_PERIOD_Q.test(t) && nt && daysOf(nt) != null) { const a = durationOption(daysOf(nt), real); if (a) return a; } }
+    if (availQ(t)) { const a = startMonth(real); if (a) return a; }
     if (availQ(t) && !real.some((o) => /^(yes|no)\b/i.test(String(o).trim()))) { const d = STD.start && daysOf(STD.start) != null ? daysOf(STD.start) : 30; const a = durationOption(d, real); if (a) return a; }
     { const a = rangeOkAnswer(question, real, jobPlace); if (a) return a; }
     if (SALARY_Q.test(t) && (STD.salary || ownSalary(profile))) {

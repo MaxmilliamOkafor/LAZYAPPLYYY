@@ -134,11 +134,18 @@
   const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
   const PHONE = /(?<![\w/.-])\+?\d[\d ().-]{7,}\d(?![\w/-])/g;
   const PROFILE = /(linkedin\.com\/in\/|github\.com\/|twitter\.com\/|x\.com\/)[A-Za-z0-9_.%-]+/gi;
+  // Drawing numbers ("273.4 0 256") and age lists ("18 18-24 25-34 35") are
+  // not phone numbers; hidden, they made a log hard to read.
+  function notPhone(m) {
+    if (/^[+(0]/.test(m) && !/\d\.\d/.test(m)) return false;
+    if (/\d\.\d/.test(m)) return !/^\+?\(?\d{1,4}\)?(?:[. ]\d{2,4}){2,5}$/.test(m);
+    return /^\d{2}(?:[ -]+\d{2})+$/.test(m) && / /.test(m) && /-/.test(m);
+  }
   function maskString(s, extra) {
     s = String(s).replace(EMAIL, "[email]").replace(PROFILE, "$1[me]");
     // A phone number has a + or separators, or starts with 0; plain long
     // numbers (tab ids, job ids, timestamps) stay.
-    s = s.replace(PHONE, (m) => (/^\d{4}-\d{2}-\d{2}/.test(m) || m.replace(/\D/g, "").length < 9 || !/^\+|^0|[ ().-]/.test(m) ? m : "[phone]"));
+    s = s.replace(PHONE, (m) => (/^\d{4}-\d{2}-\d{2}/.test(m) || notPhone(m) || m.replace(/\D/g, "").length < 9 || !/^\+|^0|[ ().-]/.test(m) ? m : "[phone]"));
     for (const w of extra || []) if (w && w.length >= 3) s = s.split(w).join("[me]");
     return s;
   }

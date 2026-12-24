@@ -7,7 +7,7 @@ const ok = (c, m) => { if (c) { pass++; console.log('ok   ' + m); } else { fail+
 
 // ---- single tab: background.js checkJobTimeout
 function single() {
-  const src = fs.readFileSync(path.join(dir, 'background.js'), 'utf8');
+  const src = fs.readFileSync(path.join(dir, 'background.js'), 'utf8').replace(/\r\n/g, '\n');
   const a = src.indexOf('let jobTimeoutCheckRunning = false;');
   const b = src.indexOf('\n}\n', src.indexOf('async function checkJobTimeout()')) + 3;
   let now = 1e12;
@@ -63,7 +63,7 @@ function single() {
     const ctx = { chrome, self: {}, Date: D, setTimeout, clearTimeout, Promise, console: { log() {}, error() {}, warn() {} }, Set, Map, Object, Array, Number, String, JSON, Math, URL };
     ctx.globalThis = ctx; ctx.self = ctx; ctx.closeAutomationChildTabs = async () => {}; ctx.lazyRecordApplied = () => {}; ctx.handleAutomationComplete = async () => {}; ctx.handleAutomationInterrupted = async () => {};
     vm.createContext(ctx);
-    vm.runInContext(fs.readFileSync(path.join(dir, 'parallelApply.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(dir, 'parallelApply.js'), 'utf8').replace(/\r\n/g, '\n'), ctx);
     await chrome.storage.local.set({ lazyParallelTabs: 2 });
     const links = Array.from({ length: 400 }, (_, i) => ({ url: 'https://job-boards.greenhouse.io/c' + i + '/jobs/' + i, title: 'g' + i }));
     await ctx.LazyParallel.start({}, links, {});
@@ -73,7 +73,7 @@ function single() {
     // give each tab a timeout record like the page would
     const keys = [];
     for (const id of ids) { const k = Object.keys(store).find((x) => x.includes('jobTimeoutSet') && x.includes(id)) || ('jobTimeoutSet@w' + id); keys.push(k); }
-    const src = fs.readFileSync(path.join(dir, 'parallelApply.js'), 'utf8');
+    const src = fs.readFileSync(path.join(dir, 'parallelApply.js'), 'utf8').replace(/\r\n/g, '\n');
     const wk = /const wkey = \(([^)]*)\) => ([^;]+);/.exec(src);
     const realKeys = ids.map((id) => { try { return vm.runInContext('(' + wk[1] + ') => ' + wk[2], ctx)('jobTimeoutSet', Number(id)); } catch (e) { return null; } });
     const k0 = realKeys[0] || keys[0];
