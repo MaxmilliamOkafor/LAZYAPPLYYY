@@ -330,7 +330,9 @@
     const wkHold = ((await store.get("lazyWorkableHold")) || {}).lazyWorkableHold;
     const wkHeld = !!(wkHold && Number(wkHold.until) > Date.now());
     const isWk = (l) => /(^|\/\/|\.)(jobs|apply)\.workable\.com\//i.test(String((l && l.url) || ""));
-    const passes = w.lane ? (strict ? [(l) => laneOf(l) === w.lane] : [(l) => laneOf(l) === w.lane, () => true]) : [() => true];
+    const lanes = w.lane ? (strict ? [(l) => laneOf(l) === w.lane] : [(l) => laneOf(l) === w.lane, () => true]) : [() => true];
+    // Second tries come last, whatever their lane.
+    const passes = lanes.map((f) => (l) => !l.lazyLate && f(l)).concat(lanes);
     for (const ok of passes) {
       for (let i = 0; i < links.length; i++) {
         if (!PENDING.has(links[i].status) || taken.has(i) || !ok(links[i])) continue;
@@ -500,6 +502,15 @@
     const outcome = forced ? (/^Stuck: (no progress|same step|nothing happened)/.test((forced.entry && forced.entry.reason) || "") || forced.status === "timeout" ? "lost" : "") : got && got.status === "failed" ? "lost" : "";
     if (outcome && w.doneIdx !== idx && w.submitIdx !== idx && !(got && /submit_clicked|completed/.test(got.status + " " + got.currentState)) && (link.lazyAgain || 0) < 2 && !(await serverUp())) {
       say("warn", "Job " + (idx + 1) + ": lost to LazyApply's server not answering, so it goes back in the list");
+      await putBack(tabId);
+      return;
+    }
+    // A Workday job lost to a frozen or broken page, Submit never pressed: tried
+    // once more, after every other job. Workday only: it refuses a second
+    // application itself, so nothing can be sent twice.
+    if (forced && !forced.held && !link.lazyLate && w.doneIdx !== idx && w.submitIdx !== idx && !(got && /submit_clicked|completed/.test(got.status + " " + got.currentState)) && /^https?:\/\/[^/]*\bmyworkday(jobs|site)?\.com\//i.test(link.url || "") && (forced.status === "timeout" || /^Stuck: (no progress|same step|nothing happened|Workday error page)/.test((forced.entry && forced.entry.reason) || ""))) {
+      link.lazyLate = true;
+      say("info", "Job " + (idx + 1) + ": left (" + String((forced.entry && forced.entry.reason) || "took too long").replace(/^Stuck: /, "") + "); it is tried once more at the end of the list");
       await putBack(tabId);
       return;
     }
@@ -856,8 +867,9 @@
           message: { automationControlMessageMain: String(site || "The job site").slice(0, 30) + " got stuck (" + reason + ")", automationControlMessage: "Moving to the next job...", automationControlProgressBar: false },
         })
         .catch(() => {});
+      let held = null;
       if (self.LazyApplied) {
-        const held = await self.LazyApplied.hold(link.url, link.companyName || link.company, reason);
+        held = await self.LazyApplied.hold(link.url, link.companyName || link.company, reason);
         // Not the jobs other tabs are on: only those not started.
         if (held && g.lazyHoldCompany) {
           const busyNow = workerIds().map((x) => run.workers[x].idx).filter((x) => x != null);
@@ -869,6 +881,7 @@
       }
       await finishJob(id, {
         status: "skipped",
+        held: !!held,
         list: "skippedLinks",
         entry: { url: link.url, timestamp: new Date().toISOString(), reason: (kind === "answer" ? "Needs you: " : "Stuck: ") + reason },
       });

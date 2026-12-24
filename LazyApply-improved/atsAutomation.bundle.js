@@ -1592,6 +1592,18 @@
     if (!list && /\b(privacy|personal data|data protection|gdpr)\b/.test(t) && real.length <= 3) { const a = only(/^(i )?acknowledged?\b/, /\bnot\b/); if (a) return a; }
     if (!list && RELOCATE.test(t) && (norm(STD.relocate) || norm(misc(profile).willingToRelocation)) === "yes") { const a = only(/^(open|willing|happy|yes)\b.{0,20}\brelocat/); if (a) return a; }
     if (list && /\b18 or (older|over|above)\b/.test(t) && (hist.length || schoolRank(profile))) return YES2(real) || null;
+    // 23 Dec replay of the logged forms: questions the profile settles, or
+    // with one safe answer, that were still left.
+    if (list && /\b16 ?\+|\b16 (years? )?(of age )?(or|and) (older|over|above)\b/.test(t) && (hist.length || schoolRank(profile))) return YES2(real) || null;
+    if (!list && /^phone (device )?type$/.test(t)) return only(/^(mobile|cell(ular)?|mobile phone|cell phone)$/);
+    // Text messages: agreed to by nobody but you.
+    if (real.length === 2 && real.every((o) => /\b(text messages?|sms)\b/.test(norm(o)))) return only(/^no\b|\bdo not\b/);
+    if (/^(applicant |candidate |recruitment )?(data|privacy|gdpr)( protection| processing)? (consent|agreement)$/.test(t) && real.length === 2) return only(/^(yes )?i (agree|consent|accept)\b/, /\bnot\b/);
+    if (!list && /\blanguage\b.{0,30}\b(correspondence|communication|documentation)\b/.test(t) && profileLangs(profile).some((l) => l.name === "english")) { const a = only(/^english\b/); if (a) return a; }
+    // "Do you currently work for LTS?": a named company that is not in your history.
+    { const now = list && hist.length && /^(?:are you (?:currently|presently) (?:working|contracting|employed)|do you (?:currently|presently) work|have you ever been an? (?:contingent|contract|temporary|agency) worker) (?:for|at|with|by) ([A-Z0-9][\w&.'’-]*)/i.exec(String(question).trim());
+      if (now && /^[A-Z0-9]/.test(now[1]) && !hist.some((w) => (" " + t + " ").includes(" " + w.name + " ") || (" " + t + " ").includes(" " + w.name.split(" ")[0] + " "))) return NO2(real) || null; }
+    if (list && free && /\bprovide (proof|evidence|documentation|documents)\b.{0,30}\b(eligibility|right to work|work authori[sz]ation)\b/.test(t)) return YES2(real) || null;
     // German forms.
     if (real.some((o) => /^nein\b/.test(norm(o)))) {
       if (/\b18 jahre\b/.test(t) && hist.length) return YES2(real) || null;
