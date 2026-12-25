@@ -1660,11 +1660,55 @@
       const el = document.querySelector('[data-ui="overview-location"], [data-ui="job-location"], [data-automation-id="locations"], .job__location, .location, [class*="job-location"], [data-qa="job-location"], .posting-categories .location, [class*="_location"], .job-details-jobs-unified-top-card__primary-description-container, .job-details-jobs-unified-top-card__tertiary-description-container, .jobs-unified-top-card__bullet');
       let place = el ? el.textContent : "";
       if (!place) { const m = /\/job\/([^/]+)\//.exec(location.pathname); if (m) place = decodeURIComponent(m[1]).replace(/-+/g, " "); }
-      return placeWithCountry(place || "");
+      return placeWithCountry(place.trim() || adPlace() || adPlaceKept());
     } catch (e) {
       return "";
     }
   }
+  // Where the ad's own job data says the job is: JSON-LD, or the marks
+  // SmartRecruiters puts in the page itself (Experian, 25 Dec 2026). One job
+  // only (a results list marks up every job), in one country only.
+  const landOf = (c) => {
+    c = String((c && typeof c === "object" ? c.name : c) || "").trim();
+    if (/^[a-z]{2}$/i.test(c)) { try { return new Intl.DisplayNames(["en"], { type: "region" }).of(c.toUpperCase()) || c; } catch (e) {} }
+    return c;
+  };
+  function adPlace() {
+    const jobs = [];
+    const add = (l) => jobs.push(l.map((a) => ({ land: landOf(a.addressCountry), text: [a.addressLocality, a.addressRegion, landOf(a.addressCountry)].filter((x) => typeof x === "string" && x.trim()).join(", ") })).filter((a) => a.text));
+    document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => {
+      let d; try { d = JSON.parse(s.textContent); } catch (e) { return; }
+      [].concat((d && d["@graph"]) || d).forEach((x) => {
+        if (x && /JobPosting/.test([].concat(x["@type"] || "").join(" "))) add([].concat(x.jobLocation || []).map((l) => (l && l.address) || {}));
+      });
+    });
+    if (!jobs.length) document.querySelectorAll('[itemtype*="schema.org/JobPosting" i]').forEach((j) => {
+      const val = (a, p) => { const e = a.querySelector('[itemprop="' + p + '"]'); return e ? String(e.getAttribute("content") || e.textContent || "").trim() : ""; };
+      add([...j.querySelectorAll('[itemprop="jobLocation"] [itemprop="address"]')].map((a) => ({ addressLocality: val(a, "addressLocality"), addressRegion: val(a, "addressRegion"), addressCountry: val(a, "addressCountry") })));
+    });
+    if (jobs.length !== 1 || !jobs[0].length || new Set(jobs[0].map((a) => a.land.toLowerCase())).size > 1) return "";
+    return jobs[0].map((a) => a.text).join("; ");
+  }
+  // The form is often a page of its own that names no place: the ad's place is
+  // kept for that job's form only (same tab, same posting id or address).
+  const AD_KEY = "lazyAdPlace", idsIn = (s) => (String(s).match(/\/publication\/[0-9a-f-]{36}/gi) || []).map((x) => x.toLowerCase());
+  function keepAdPlace() {
+    try {
+      const place = adPlace();
+      if (!place) return;
+      const ids = [...new Set([...document.querySelectorAll('a[href*="/publication/"]')].flatMap((a) => idsIn(a.getAttribute("href"))))];
+      sessionStorage.setItem(AD_KEY, JSON.stringify({ place, path: location.pathname.replace(/\/+$/, ""), ids, at: Date.now() }));
+    } catch (e) {}
+  }
+  function adPlaceKept() {
+    try {
+      const k = JSON.parse(sessionStorage.getItem(AD_KEY) || "null");
+      if (!k || Date.now() - k.at > 2 * 3600e3) return "";
+      const same = k.path.length > 1 && (location.pathname + "/").startsWith(k.path + "/");
+      return same || idsIn(location.pathname).some((i) => k.ids.includes(i)) ? k.place : "";
+    } catch (e) { return ""; }
+  }
+  if (typeof document !== "undefined") { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", keepAdPlace); else keepAdPlace(); }
 
   /**
    * Fix the answers of a list of questions in place ({question, options, answer}).
