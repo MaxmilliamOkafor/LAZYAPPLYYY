@@ -59,6 +59,17 @@
   // is kept: without it the job ended as "stuck on sign-in for 30 s", the
   // company was not remembered, and the other password was never tried.
   const AUTH_REFUSED = /(you may have entered the wrong email address or password[^.]*|your account might be locked|verify your account before you sign in[^.]*|an email has been sent to you\. please verify your account|account (is |has been )?locked)/i;
+  // The same refusals on a Workday site drawn in another language. Read from
+  // the error boxes only: "Passwort" and "ungültig" also stand in plain help text.
+  const WRONG_LOGIN_X = /(?:e-?mail|passwort|kennwort|mot de passe|contrase[ñn]a|senha|password|wachtwoord|has[łl]o)[^.\n]{0,60}(?:falsch|ung[üu]ltig|incorrecte?s?\b|invalides?\b|incorrect[oa]s?|no (?:es |son )?v[aá]lid[oa]s?|inv[aá]lid[oa]s?|errat[aoi]|non valid[aoi]|onjuist|ongeldig|nieprawid[łl]ow)|(?:ung[üu]ltige|falsche|onjuiste?|ongeldige?|nieprawid[łl]ow\w*)[^.\n]{0,40}(?:e-?mail|passwort|kennwort|wachtwoord|has[łl]o)/i;
+  // "Your password has expired" / "You must reset your password".
+  const PW_EXPIRED = /password (?:has |is )?expired|(?:must|need to|required to|have to) (?:change|reset|update) your password|password (?:change|reset) (?:is )?required|passwort (?:ist )?abgelaufen|mot de passe a expir[ée]|contrase[ñn]a ha (?:caducado|expirado)/i;
+  function otherRefusal(body, errors, boxes) {
+    if (PW_EXPIRED.test(errors) || PW_EXPIRED.test(body)) return "wrong email address or password (this company's password has expired)";
+    // Two password boxes are Create Account: there the words are about its rules.
+    if (boxes < 2 && WRONG_LOGIN_X.test(errors)) return "wrong email address or password (\"" + errors.slice(0, 60) + "\")";
+    return "";
+  }
   // The job was applied to in an earlier run: Workday says so instead of
   // showing a form or an Apply button (22 Dec 2026: 14 jobs waited 45 s to
   // 4 min on this and were counted as failed).
@@ -132,7 +143,7 @@
       const lab = box && box.querySelector("label, legend");
       required.push(((lab && (lab.innerText || lab.textContent)) || t).trim().slice(0, 60));
     }
-    const refused = auth ? ((AUTH_REFUSED.exec(body) || [])[0] || "") : "";
+    const refused = auth ? ((AUTH_REFUSED.exec(body) || [])[0] || otherRefusal(body, errors, q('input[type="password"]').length)) : "";
     let dead = "";
     // "full": the page is Workday's error page (refreshed, see watch()).
     // "banner": "Errors Found: Something went wrong" above a form that is still
@@ -744,7 +755,7 @@
     const tenant = tenantOf();
     const tried = (await sget(RESET_KEY))[RESET_KEY] || {};
     if (tried[tenant] && Date.now() - tried[tenant] < RESET_DAY) return false;
-    const link = findButton(["forgotPasswordLink"], /^forgot(ten)? (your )?password/i);
+    const link = findButton(["forgotPasswordLink"], /^(forgot(ten)? (your )?password|reset (your )?password|passwort vergessen|mot de passe oubli|¿?has olvidado|¿?olvid|esqueceu|password dimenticata|wachtwoord vergeten|nie pami[ęe]tasz)/i);
     if (!link) return false;
     const email = await resetEmail();
     if (!email) return false;

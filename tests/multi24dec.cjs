@@ -1,5 +1,11 @@
 // atsMulti.js, faults measured on real public forms of ~20 job sites (24 Dec 2026).
 // Small pages built like the real ones; every person and value here is invented.
+// Two months ahead, so it is always later than your notice period.
+const SOON = new Date(Date.now() + 60 * 864e5), two = (n) => String(n).padStart(2, '0');
+// "Available to Start" gets the applicant's own start date: a month's notice from today.
+const START = new Date(); START.setMonth(START.getMonth() + 1);
+const START_US = two(START.getMonth() + 1) + '/' + two(START.getDate()) + '/' + START.getFullYear();
+const SOON_US = two(SOON.getMonth() + 1) + '/' + two(SOON.getDate()) + '/' + SOON.getFullYear(), SOON_ISO = SOON.getFullYear() + '-' + two(SOON.getMonth() + 1) + '-' + two(SOON.getDate());
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const ext = process.argv[2];
@@ -101,9 +107,9 @@ const stub = (state) => `(() => {
   t(async () => { // Recruitee: country-code button beside the phone; ISO date box
     const r = await form('acme.recruitee.com', `<form><label for=e>Email</label><input id=e name=candidate.email type=email>
       <button type=button role=combobox aria-expanded=false aria-label="Select country calling code: United States">+1</button><div role=listbox></div>
-      <label for=p>Phone</label><input id=p name=candidate.phone type=tel value="+1"><label for=d>When can you start?</label><input id=d type=date></form>`, { 'When can you': '01/24/2027' }, rd('{p:v("#p"),d:v("#d"),asked:(window.__asked||[]).map(q=>q.question).join("|")}'));
+      <label for=p>Phone</label><input id=p name=candidate.phone type=tel value="+1"><label for=d>When can you start?</label><input id=d type=date></form>`, { 'When can you': SOON_US }, rd('{p:v("#p"),d:v("#d"),asked:(window.__asked||[]).map(q=>q.question).join("|")}'));
     ok(/850000000$/.test(String(r.p).replace(/\D/g, '')), 'a phone box that starts with "+1" is still filled ' + JSON.stringify(r));
-    ok(r.d === '2027-01-24', 'date box takes a month/day/year answer ' + JSON.stringify(r));
+    ok(r.d === SOON_ISO, 'date box takes a month/day/year answer ' + JSON.stringify(r));
     ok(!/calling code/i.test(r.asked || ''), 'the country-code button is not asked to the AI ' + JSON.stringify(r));
   });
 
@@ -123,8 +129,8 @@ const stub = (state) => `(() => {
       <label for=co>Company Name (required)</label><input id=co type=text><label for=po>Position (required)</label><input id=po type=text><label for=sd>Start Date (required)</label><input id=sd type=text placeholder="MM/YYYY"><label for=ed>End Date (required)</label><input id=ed type=text placeholder="MM/YYYY">
       <label><input id=cw type=checkbox>Currently Working Here</label>
       <label for=sms>We may use SMS during the hiring process. Do you give us permission to text you?</label><select id=sms required><option value="">--</option><option>Yes</option><option>No</option></select></div>`,
-    { 'Available to Start': '24 January 2027', SMS: 'Yes' }, rd('[v("#d"),v("#co"),v("#po"),v("#sd"),v("#ed"),v("#cw"),v("#sms"),v("[id=\'info.email\']")]'));
-    ok(r[0] === '01/24/2027', 'date written the way the box shows ' + JSON.stringify(r));
+    { 'Available to Start': 'as soon as possible', SMS: 'Yes' }, rd('[v("#d"),v("#co"),v("#po"),v("#sd"),v("#ed"),v("#cw"),v("#sms"),v("[id=\'info.email\']")]'));
+    ok(r[0] === START_US, 'date written the way the box shows ' + JSON.stringify(r));
     ok(r[1] === 'Globex' && r[2] === 'Software Engineer' && r[3] === '01/2023' && r[4] === '' && r[5] === true, 'current job filled from the profile ' + JSON.stringify(r));
     ok(r[6] === 'No', 'text messages not agreed to ' + JSON.stringify(r));
     ok(r[7] === 'alex@example.com', 'e-mail box known by its id ' + JSON.stringify(r));

@@ -18,10 +18,11 @@ const qs = [
 ];
 A.fix(qs, P);
 const g = qs.map((q) => q.answer);
-ok(g[0] === 'me@example.com', 'A work email NA -> profile email: ' + g[0]);
+// 25 Dec 2026: it asks about a past job there, so never your own address, nor one the AI made up.
+ok(g[0] === '', 'A past work email: left empty: ' + g[0]);
 ok(g[1] === 'me@example.com', 'B empty Email Address -> profile email: ' + g[1]);
 ok(g[2] === 'me@example.com', 'C Personal e-mail N/A -> profile email: ' + g[2]);
-ok(g[3] === 'old@citi.com', 'D a real address kept: ' + g[3]);
+ok(g[3] === '', 'D a past work address the AI wrote is not kept: ' + g[3]);
 ok(g[4] === 'NA', "E referrer's email untouched: " + g[4]);
 ok(g[5] === 'Yes', 'F yes/no email question untouched: ' + g[5]);
 ok(g[6] === 'Because.', 'G other text untouched: ' + g[6]);

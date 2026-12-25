@@ -40,6 +40,21 @@
   ];
   const NEVER = /refer|recruit|agency|head ?hunt|employee|friend|event|fair|university|campus|linkedin|facebook|twitter|instagram|social|newspaper|radio|tv|magazine|indeed|glassdoor|monster|seek|xing|stepstone/;
 
+  // "104 Job Board (Taiwan)" is another country's own board: it was ticked on
+  // Citi's form for a job in Dublin (25 Dec 2026). A bracket naming a kind of
+  // site or the applicant's own country is fine.
+  const AREA = /\b(taiwan|china|hong kong|india|japan|korea|singapore|malaysia|philippines|indonesia|thailand|vietnam|brazil|mexico|colombia|chile|argentina|apac|asia|latam|usa?|united states|canada|australia|new zealand|poland|hungary|czech\w*|romania|bulgaria|turkey|israel|uae|saudi arabia|south africa|africa|germany|france|spain|italy|portugal|netherlands|belgium|switzerland|austria|sweden|norway|denmark|finland|uk|united kingdom|ireland)\b/;
+  function elsewhere(raw) {
+    const m = /\(([^()]{2,40})\)\s*$/.exec(String(raw || "")), a = m && AREA.exec(norm(m[1]));
+    if (!a) return false;
+    const home = norm(profile && profile.resume_data && profile.resume_data.personalInformation && profile.resume_data.personalInformation.country);
+    return !(home && norm(m[1]).includes(home)) && !/\b(global|worldwide|emea|europe)\b/.test(norm(m[1]));
+  }
+  // "Add up to 10 skills" / "Maximum of 15 skills": no more than that are added.
+  function skillLimit(t) {
+    const m = /\b(?:up to|maximum(?: of)?|max\.?|no more than|at most)\s+(\d{1,2})\b[^.]{0,40}\bskills?\b/i.exec(String(t || ""));
+    return m ? Number(m[1]) : 0;
+  }
   const visible = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
   function sourceField() {
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
@@ -141,7 +156,7 @@
     let own = "";
     try { own = norm(g.__lazyAnswers && g.__lazyAnswers.STD && g.__lazyAnswers.STD.heardAbout); } catch (e) {}
     if (own) { const h = opts.find((o) => norm(o.getAttribute("data-automation-label") || o.textContent) === own) || opts.find((o) => norm(o.getAttribute("data-automation-label") || o.textContent).startsWith(own + " ")); if (h) return h; }
-    const named = opts.map((o) => ({ o, t: norm(o.getAttribute("data-automation-label") || o.textContent) })).filter((x) => x.t && !NEVER.test(x.t));
+    const named = opts.map((o) => ({ o, t: norm(o.getAttribute("data-automation-label") || o.textContent) })).filter((x) => x.t && !NEVER.test(x.t) && !elsewhere(x.o.getAttribute("data-automation-label") || x.o.textContent));
     for (const re of PREFER) {
       const hit = named.find((x) => re.test(x.t));
       if (hit) return hit.o;
@@ -166,7 +181,7 @@
     let own = "";
     try { own = norm(g.__lazyAnswers && g.__lazyAnswers.STD && g.__lazyAnswers.STD.heardAbout); } catch (e) {}
     if (own && (x.includes(own) || own.includes(x))) return true;
-    return !NEVER.test(x) && PREFER.some((re) => re.test(x));
+    return !NEVER.test(x) && !elsewhere(t) && PREFER.some((re) => re.test(x));
   }
   function unpick(f) {
     const it = f.querySelector('[data-automation-id="selectedItem"]');
@@ -1637,10 +1652,11 @@
       if (!box) continue;
       busy = true; count("skills");
       const got = [];
+      const cap = Math.min(5, skillLimit(f.textContent) || skillLimit((f.parentElement || f).textContent) || 5);
       try {
         const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
         for (const sk of mine.slice(0, 12)) {
-          if (got.length >= 5) break;
+          if (got.length >= cap) break;
           const want = skillKey(sk);
           const before = new Set(options());
           box.focus();
