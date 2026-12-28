@@ -10,8 +10,12 @@ is('Have you worked for Initech as an employee, contractor or consultant?', 'Yes
 is('Do you have a high school diploma, GED or equivalent?', 'Yes');
 is("Do you have Bachelor's/University Professional Degree?", 'Yes');
 is('Do you have a LinkedIn profile?', 'Yes');
-is('Are you a U.S. Citizen?', 'No');
-is('Do you hold citizenship or nationality in more than one country?', 'No');
+is('Are you a U.S. Citizen?', 'Yes'); // two citizenships, confirmed 28 Dec 2026
+is('Are you a British Citizen?', 'No');
+is('US Export Control laws 2026: Do you hold an ADDITIONAL citizenship, nationality, or permanent residency of any other country that is NOT Iran, Cuba, Syria or North Korea?', 'N/A', ['Select', 'N/A', 'Yes', 'No']);
+is('Do you hold an ADDITIONAL citizenship, nationality, or permanent residency of any other country that is NOT Iran, Cuba, Syria or North Korea?', 'Yes');
+is('Are you a citizen, national or permanent resident of Iran, Cuba, North Korea or Syria?', 'No');
+is('Do you hold citizenship or nationality in more than one country?', 'Yes');
 is('Do you require an Employer Sponsored Visa now or in the future?', 'No');
 is('Please select the currency :', 'EUR', ['Select One', 'AUD', 'CAD', 'EUR', 'USD']);
 is('Sind Sie zum Zeitpunkt Ihrer Bewerbung 18 Jahre oder älter?', 'Ja', ['Ja', 'Nein']);

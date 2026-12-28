@@ -18,7 +18,8 @@ const prof = (cit) => ({ resume_data: { personalInformation: { citizenship: cit,
 const q = { question: 'How long is your current work authorization valid for?', options: opts };
 ok(A.answerFor(q, prof('Ireland'), 'France') === opts[0], 'EU citizen, job in France -> citizen option: ' + A.answerFor(q, prof('Ireland'), 'France'));
 ok(A.answerFor(q, prof('Ireland'), 'Portugal') === opts[0], 'EU citizen, job in Portugal -> citizen option');
-ok(A.answerFor(q, prof('Ireland'), 'Austin, TX, United States') == null, 'EU citizen, US job -> left for the user: ' + A.answerFor(q, prof('Ireland'), 'Austin, TX, United States'));
+ok(A.answerFor(q, prof('Ireland'), 'Austin, TX, United States') === opts[0], 'also a US citizen (28 Dec 2026), US job -> citizen option: ' + A.answerFor(q, prof('Ireland'), 'Austin, TX, United States'));
+ok(A.answerFor(q, prof('Ireland'), 'Toronto, Canada') == null, 'no Canadian citizenship, job in Canada -> left for the user');
 ok(A.answerFor(q, prof('India'), 'France') == null, 'non-EU citizen, job in France -> left for the user');
 // A real "not a citizen" option is still never taken.
 const q2 = { question: 'What is your work authorization status?', options: ['Not a citizen, need a visa', 'Citizen', 'Work permit holder'] };

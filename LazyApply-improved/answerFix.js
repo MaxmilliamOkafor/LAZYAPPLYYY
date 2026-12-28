@@ -125,13 +125,22 @@
   // AI and over the profile's visa setting.
   const CONFIRMED = {
     sponsorship: "no", // "Will you now or in the future require sponsorship...?" -> No
-    additionalCitizenship: "no", // no second citizenship / nationality / permanent residency
+    // 28 Dec 2026, correcting the "no" of 23 Nov: two citizenships. The
+    // profile has room for one, so the other is added to it.
+    additionalCitizenship: "yes",
+    citizenships: ["ireland", "united states"],
   };
   // Citizenships listed in the profile ("Irish, British" = two).
   function citizenships(profile) {
     const raw = personal(profile).citizenship || misc(profile).citizenship || "";
     const list = Array.isArray(raw) ? raw : String(raw).split(/[,;/&]+|\band\b/);
-    return [...new Set(list.map((x) => canon(typeof x === "object" && x ? x.label || x.value : x)).filter(Boolean))];
+    const mine = [...new Set(list.map((x) => canon(typeof x === "object" && x ? x.label || x.value : x)).filter(Boolean))];
+    return mine.length === 1 && mine[0] === CONFIRMED.citizenships[0] ? CONFIRMED.citizenships.slice() : mine;
+  }
+  // Two of your citizenships on one list: the one for the job's country, else the EU one in Europe.
+  function citizenshipFor(options, mine, at) {
+    const names = (o) => norm(o).split(/\bor\b/).map(countryNamed).filter((c) => mine.includes(c)), eu = EU.concat(EEA_EXTRA);
+    return options.find((o) => names(o).includes(at)) || (!at || eu.includes(at) || at === "united kingdom" ? options.find((o) => names(o).some((c) => eu.includes(c))) : null) || null;
   }
   const RELOCATE = /\b(relocat)/;
   const ARRANGEMENT = /\b(hybrid|in office|in the office|on ?site|onsite|days (a|per) week in|office days|days in (the )?office|commute|work from (our|the) office)\b/;
@@ -174,6 +183,13 @@
   // "Have you previously worked for X?" / "Are you currently an employee of X?"
   const PREV_EMP = /\b(previously|ever|before|formerly|in the past|prior)\b.{0,40}\b(worked|been employed|employed|work)\b|\b(worked|been employed)\b.{0,40}\b(before|previously|in the past)\b|\b(former|ex) (employee|staff)\b/;
   const CUR_EMP = /\b(are you|currently)\b.{0,25}\b(an? )?(current )?(employee|employed|working)\b.{0,12}\b(of|at|by|with|for)\b/;
+  /* An employer under every name a form uses (28 Dec 2026): "Citigroup Inc" on the CV was
+     compared letter for letter, so "Have you ever worked for Citi?" came out No. */
+  function employerNames(company) {
+    const n = String(company || '').toLowerCase().replace(/[^a-z0-9&]+/g, ' ').replace(/\b(incorporated|inc|ltd|limited|llc|plc|gmbh|corp|corporation|co|company|group|holdings?|the)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    const same = [['citi', 'citigroup', 'citibank'], ['meta', 'meta platforms', 'facebook']].find((g) => g.includes(n));
+    return !n ? [] : same || [n];
+  }
   function workHistory(profile) {
     const list = (profile && profile.resume_data && profile.resume_data.workExperience) || [];
     return (Array.isArray(list) ? list : []).map((w) => {
@@ -181,7 +197,9 @@
       const name = norm(c && typeof c === "object" ? c.name || c.title : c);
       const current = !!w && (w.currentlyWorkHere === true || /^(present|current|now)$/i.test(String(w.endDate || "").trim()));
       return { name, current };
-    }).filter((w) => w.name);
+    }).filter((w) => w.name)
+      // The name on file first, then the other names of the same employer.
+      .flatMap((w) => [w].concat(employerNames(w.name).filter((n) => n !== w.name).map((n) => ({ name: n, current: w.current }))));
   }
   // The company a question names: "worked at Hootsuite", "employee of Dataiku".
   function companyAsked(question) {
@@ -960,6 +978,7 @@
     if (!list && /\b(right to work|work (eligibility|authori[sz]ation|permit)|eligib\w+ (to work|for))\b/.test(t)) {
       const own = real.filter((o) => /\b(passport|citizen|national)\b/.test(norm(o)) && !/\b(not|non|other)\b/.test(norm(o)) && norm(o).split(/\bor\b/).some((x) => mine.includes(countryNamed(x))));
       if (own.length === 1) return own[0];
+      if (own.length > 1) { const a = citizenshipFor(own, mine, where || placeAsked("", jobPlace).country); if (a) return a; }
       if (free) { const a = only(/^citizen(ship)?$/) || only(/\bunrestricted\b|\b(do|does|will) not (currently |now )?(require|need)\b/, /\bnot (have|hold|yet|eligible|authori\w*)\b/); if (a) return a; }
     }
     // Sponsorship in other words ("Employer Sponsored Visa", "immigration-related
@@ -1203,7 +1222,11 @@
     // 2a. Additional citizenship / nationality / permanent residency: Yes only
     //     when the profile lists more than one citizenship; otherwise the
     //     user's confirmed answer (No).
+    //     The export-control follow-up ("... that is NOT Iran, Cuba ...") says
+    //     "If you answered No to above question(s), choose N/A here".
     if (ADDL_CIT.test(t) && !SPONSOR.test(t)) {
+      const na = /\bnot (iran|cuba|syria|north korea)\b/.test(t) && real.find((o) => /^(n a|not applicable)\b/.test(norm(o)));
+      if (na) return na;
       if (citizenships(profile).length >= 2) return YES(opts) || null;
       const own = STD.otherCitizenship || CONFIRMED.additionalCitizenship;
       return own === "no" ? NO(opts) || null : own === "yes" ? YES(opts) || null : null;
@@ -1244,6 +1267,7 @@
       // "Citizen or Resident of Country" is that country's own, not the EU's.
       const mineCit = cit.filter((o) => countryNamed(norm(o)) && mine.includes(countryNamed(norm(o))));
       if (ok && mineCit.length === 1) return mineCit[0];
+      if (ok && mineCit.length > 1) { const a = citizenshipFor(mineCit, mine, where); if (a) return a; }
       const euCit = cit.filter((o) => /\b(eu|eea|european)\b/.test(norm(o)));
       if (ok && !mine.includes(where)) { if (euCit.length === 1 && eu.includes(where)) return euCit[0]; return cit.length === 1 && !/\b(of|in) (the |this |that )?country\b/.test(norm(cit[0])) ? cit[0] : null; }
       return ok && cit.length === 1 ? cit[0] : null;
