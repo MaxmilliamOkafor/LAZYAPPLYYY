@@ -370,7 +370,13 @@
   // first shows the list's unfiltered rows and filters a moment later (9 Dec,
   // Visa: read before the filter came, so "no result"), reuses the same rows
   // for the new results, and draws only the rows in view.
-  async function searchFor(box, text, want) {
+  // test(text): would a row with this text do? A list Workday shows whole
+  // whatever is searched ("No matches" above A-Z) is read to its end once.
+  const wholeList = new WeakMap(); // box -> {sig, texts}
+  const nothingFound = new WeakMap(); // box -> searches that ended on "No Items."
+  async function searchFor(box, text, want, test) {
+    const seenAll = wholeList.get(box);
+    if (test && seenAll && seenAll.whole && !seenAll.texts.some(test)) return null;
     const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
     selfTyping++;
     try {
@@ -392,8 +398,12 @@
       if (hit) return hit;
       const s = o.map(label).join("|");
       if (s !== sig) { sig = s; since = Date.now(); }
-      if (Date.now() - t0 > 1500 && (noItems() || (Date.now() - since > 1500 && s))) break;
+      if (Date.now() - t0 > 1500 && (noItems() || (Date.now() - since > 900 && s))) break;
     }
+    const full = wholeList.get(box);
+    if (test && full && sig && full.sig === sig && full.text !== text) { full.whole = true; if (!full.texts.some(test)) return null; }
+    if (noItems()) nothingFound.set(box, (nothingFound.get(box) || 0) + 1);
+    const read = new Set(options().map(label));
     const lb = options().map((o) => o.closest('[role="listbox"]')).find(Boolean);
     let sc = lb;
     while (sc && sc !== document.body && !(sc.scrollHeight > sc.clientHeight + 4)) sc = sc.parentElement;
@@ -403,11 +413,12 @@
         await sleep(150);
         const hit = want(options());
         if (hit) return hit;
-        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) break;
+        options().forEach((o) => read.add(label(o)));
+        if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) { if (sig) wholeList.set(box, { sig, text, texts: [...read] }); break; }
         sc.scrollTop += Math.max(40, Math.floor(sc.clientHeight * 0.8));
         sc.dispatchEvent(new Event("scroll", { bubbles: true }));
       }
-    }
+    } else if (sig) wholeList.set(box, { sig, text, texts: [...read] }); // short: all in view
     return null;
   }
   async function pickSchool(f, idx) {
@@ -617,34 +628,76 @@
     if (b.every((w) => a.includes(w))) return true; // a row holding the whole field
     return a.length >= 2 && a.every((w) => b.includes(w)); // a named part of it, never one loose word
   }
+  const LIST_KEY = "lazyWdFieldLists", LIST_DAYS = 30;
+  const tenant = () => location.hostname.split(".")[0].toLowerCase();
+  function listMemory(want) {
+    return new Promise((res) => {
+      const t = setTimeout(() => res(null), 1000);
+      try {
+        chrome.storage.local.get(LIST_KEY, (r) => {
+          void chrome.runtime.lastError; clearTimeout(t);
+          const it = r && r[LIST_KEY] && r[LIST_KEY][tenant() + "|" + norm(want)];
+          res(it && Date.now() - it.at < LIST_DAYS * 86400000 ? it : null);
+        });
+      } catch (e) { clearTimeout(t); res(null); }
+    });
+  }
+  function rememberList(want, pick) {
+    try {
+      chrome.storage.local.get(LIST_KEY, (r) => {
+        void chrome.runtime.lastError;
+        const all = Object.assign({}, (r && r[LIST_KEY]) || {});
+        all[tenant() + "|" + norm(want)] = { pick: String(pick || ""), at: Date.now() };
+        const keys = Object.keys(all);
+        if (keys.length > 800) keys.sort((a, b) => all[a].at - all[b].at).slice(0, keys.length - 800).forEach((k) => delete all[k]);
+        chrome.storage.local.set({ [LIST_KEY]: all }, () => void chrome.runtime.lastError);
+      });
+    } catch (e) {}
+  }
+  function clearSearch(box) {
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    selfTyping++;
+    try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
+    return false;
+  }
   async function pickField(f, want) {
     const box = fieldBox(f);
     if (!box || !want || fieldGaveUp.get(box) === want) return false;
     const started = Date.now();
+    nothingFound.delete(box); wholeList.delete(box);
     // Only this box's list: another entry's list still open (the Derby entry
     // below) holds "Computer Science" too, and that one got picked.
     const mine = (opts) => opts.filter((o) => { const ff = o.closest('[data-automation-id^="formField"]'); return !ff || ff === f; });
     const exact = (opts) => mine(opts).find((o) => norm(label(o)) === norm(want)) || null;
     const byFit = (opts) => exact(opts) || mine(opts).find((o) => fieldRowFits(label(o), want)) || null;
     const byOther = (opts) => { opts = mine(opts); const i = otherOption(opts.map(label), []); return i >= 0 ? opts[i] : null; };
-    const tries = [want].concat(want.split(/\s+(?:and|&)\s+|[;,/]/i).map((x) => x.trim()).filter((x) => x.length >= 4));
+    // What this company's list holds for the field, found on an earlier job:
+    // seven searches of 2-8 s each were done again on every one (21 Dec 2026).
+    const known = await listMemory(want);
+    const lookup = known && known.pick;
+    if (known && !known.pick) { fieldGaveUp.set(box, want); log("info", '"Field of Study": this company\'s list has no match for "' + want.slice(0, 60) + '" (looked up on an earlier job)'); return clearSearch(box); }
+    const fitText = (t) => norm(t) === norm(want) || fieldRowFits(t, want);
+    const otherText = (t) => otherOption([t], []) >= 0;
+    const broadText = (t) => BROADER.some((b) => norm(b) === norm(t));
+    const tries = (lookup ? [lookup] : []).concat([want], want.split(/\s+(?:and|&)\s+|[;,/]/i).map((x) => x.trim()).filter((x) => x.length >= 4));
     const seen = new Set();
     let hit = null, other = null;
     for (const q of tries) {
       if (seen.has(norm(q))) continue;
       seen.add(norm(q));
       if (otherTyping > started) break;
-      hit = await searchFor(box, q, (o) => { const h = byFit(o); if (!h && !other) other = byOther(o); return h; });
+      if (q === lookup) { hit = await searchFor(box, q, (o) => mine(o).find((x) => norm(label(x)) === norm(q)) || null); if (hit) break; continue; }
+      hit = await searchFor(box, q, (o) => { const h = byFit(o); if (!h && !other) other = byOther(o); return h; }, (t) => fitText(t) || otherText(t));
       if (hit) break;
     }
     // A row seen in an earlier search is no longer that row (Workday reuses its
     // rows for the next results): "Other" is always searched for again.
-    if (!hit && otherTyping <= started) other = await searchFor(box, "Other", byOther);
+    if (!hit && otherTyping <= started) other = await searchFor(box, "Other", byOther, otherText);
     if (!hit && !other && COMPUTING.test(want)) {
       const byBroad = (opts) => { opts = mine(opts); for (const b of BROADER) { const o = opts.find((x) => norm(label(x)) === norm(b)); if (o) return o; } return null; };
       for (const q of ["Computer Science", "Computer and Information", "Information Technology"]) {
         if (otherTyping > started) break;
-        hit = await searchFor(box, q, byBroad);
+        hit = await searchFor(box, q, byBroad, broadText);
         if (hit) { log("info", '"Field of Study": "' + want.slice(0, 60) + '" and "Other" are not in this list; using the broader field "' + label(hit).slice(0, 40) + '"'); break; }
       }
     }
@@ -675,14 +728,13 @@
         await sleep(400);
       } else if (took) {
         log("info", '"Field of Study" set to "' + took.slice(0, 60) + '"' + (hit ? "" : " (" + want.slice(0, 50) + " is not in this list)"));
+        rememberList(want, took);
         escKey(box);
         return true;
       }
     }
-    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
-    selfTyping++;
-    try { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); escKey(box); box.blur(); } finally { selfTyping--; }
-    if (otherTyping <= started) { fieldGaveUp.set(box, want); log("warn", '"Field of Study": neither "' + want.slice(0, 60) + '" nor an "Other" option is in this list'); }
+    clearSearch(box);
+    if (otherTyping <= started) { fieldGaveUp.set(box, want); if (!pick && ((wholeList.get(box) || {}).whole || (nothingFound.get(box) || 0) >= 4)) rememberList(want, ""); log("warn", '"Field of Study": neither "' + want.slice(0, 60) + '" nor an "Other" option is in this list'); }
     return false;
   }
   async function fieldPicks() {

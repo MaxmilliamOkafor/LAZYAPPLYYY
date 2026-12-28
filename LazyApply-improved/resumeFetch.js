@@ -142,7 +142,50 @@
     let t;
     return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => { const e = new Error(what + " took over " + Math.round(ms / 1000) + " s"); e.lazyTimeout = true; no(e); }, ms); })]).finally(() => clearTimeout(t));
   }
+  // Workday's My Experience asked LazyApply's server 40-60 questions a page,
+  // five in six of them read from the profile whatever it answered (jobs,
+  // schools, dates: wdSections.fix), and the page stood still meanwhile: 3 s as
+  // a rule, over 45 s once in twenty, up to 5 min (21 Dec 2026 run). Those are
+  // not asked any more; the few left (language levels) are waited for 12 s,
+  // then the page goes on, and an answer that comes later is kept for the next
+  // time the page asks.
+  const FROM_PROFILE = /^(job title|title|company|company name|employer|location|i currently work here|(work experience|education) .*(date|year|attended).*|from|to|role description|school or university|school|university|degree|field of study|major|overall result( \(gpa\))?|gpa|grade average|skip to main content|english|open positions|search for jobs|search results.*)\s*\**$/i;
+  const isWorkday = () => /(^|\.)myworkday(jobs|site)\.com$/i.test((g.location && g.location.hostname) || "");
+  function experiencePage(body) {
+    if (!isWorkday() || !g.document || !g.__lazyWdSections || !body || !Array.isArray(body.questions) || body.questions.length < 8) return false;
+    const rd = body.resumeData || {};
+    if (!(rd.workExperience || []).length || !(rd.education || []).length) return false;
+    const step = g.document.querySelector('[data-automation-id="progressBarActiveStep"]');
+    return /my experience/i.test((step && step.textContent) || "");
+  }
+  // Answers of this page's questions, kept while the tab is on this job: the
+  // same page is often read twice (sent back by an error, opened again).
+  const memo = new Map();
+  const memoKey = (b) => { try { return location.pathname + "|" + JSON.stringify([b.resumeId, b.questions.map((q) => [q.id, q.type, q.question, q.options])]); } catch (e) { return ""; } };
+  const usable = (r) => !!(r && r.data && Array.isArray(r.data.answers) && r.data.answers.length);
+  const EXPERIENCE_WAIT = g.__lazyExperienceWait || 12000;
   function retry(fn) {
+    const send = waiting(fn);
+    return async function (url, body) {
+      if (!/saveQuestionsV2/.test(String(url)) || !body || !Array.isArray(body.questions)) return send.apply(this, arguments);
+      const rest = Array.prototype.slice.call(arguments, 2);
+      const mine = experiencePage(body);
+      if (mine) {
+        const left = body.questions.filter((q) => { const t = String((q && q.question) || "").trim(); return !(FROM_PROFILE.test(t) || t.length > 200); });
+        log("info", "My Experience: " + (body.questions.length - left.length) + " of " + body.questions.length + " questions answered from your profile without asking the server");
+        if (!left.length) return { data: { answers: [] }, status: 200 };
+        body = Object.assign({}, body, { questions: left });
+      }
+      const key = memoKey(body);
+      if (key && memo.has(key)) return memo.get(key);
+      const p = send.apply(this, [url, body].concat(rest)).then((r) => { if (key && usable(r)) memo.set(key, r); return r; });
+      if (!mine) return p;
+      let t;
+      const late = new Promise((r) => { t = setTimeout(() => { log("warn", "My Experience: no answer in " + Math.round(EXPERIENCE_WAIT / 1000) + " s; going on with your profile"); r({ data: { answers: [] }, status: 200 }); }, EXPERIENCE_WAIT); });
+      return Promise.race([p.catch(() => ({ data: { answers: [] }, status: 200 })), late]).finally(() => clearTimeout(t));
+    };
+  }
+  function waiting(fn) {
     const ask = asking(fn);
     return async function () {
       if (!ai.open++) ai.since = Date.now();
@@ -150,12 +193,32 @@
       finally { ai.open = Math.max(0, ai.open - 1); ai.last = Date.now(); }
     };
   }
+  // A request that hangs is asked again beside it (after 8 s, then 20 s); the
+  // first answer counts. One slow answer in four was overtaken by a request
+  // sent later (21 Dec 2026 run).
+  const AGAIN = g.__lazyAskAgain || [8000, 20000];
+  function hedged(fn, self, args) {
+    return new Promise((yes, no) => {
+      let open = 0, done = false;
+      const timers = [];
+      const end = (f, v) => { if (done) return; done = true; timers.forEach(clearTimeout); f(v); };
+      const go = () => {
+        if (done) return;
+        open++;
+        let p;
+        try { p = Promise.resolve(fn.apply(self, args)); } catch (e) { p = Promise.reject(e); }
+        p.then((r) => end(yes, r), (e) => { open--; if (!open) end(no, e); });
+      };
+      go();
+      for (const ms of AGAIN) timers.push(setTimeout(() => { if (!done) { log("info", "AI answers: slow, asked again"); go(); } }, ms));
+    });
+  }
   function asking(fn) {
     return async function () {
       let err;
       for (const wait of [0, 2000, 5000]) {
         if (wait) await sleep(wait);
-        try { return await limited(fn.apply(this, arguments), AI_LIMIT, "AI answers"); }
+        try { return await limited(hedged(fn, this, arguments), AI_LIMIT, "AI answers"); }
         catch (e) {
           err = e;
           if (e && e.lazyTimeout) { log("warn", "AI answers: no answer in " + Math.round(AI_LIMIT / 1000) + " s"); throw e; }

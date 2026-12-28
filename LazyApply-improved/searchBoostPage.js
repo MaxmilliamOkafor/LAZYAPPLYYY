@@ -31,6 +31,22 @@
   // still giving new jobs. They end after this many rounds in a row with
   // nothing new (the sites have nothing more), or once the target is reached.
   const STALE_ROUNDS_TO_STOP = 60;
+  // Fast first: the search ends once new jobs have all but stopped coming, not
+  // when the last slow site has answered ("Load more" goes on from there).
+  // Max, 28 Dec 2026: 20 minutes on the spinner for 67 jobs.
+  const DRY_MS = 25000; // this long without one new job
+  const TRICKLE_AFTER_MS = 90000; // from then on, a few stragglers are not worth the wait
+  const TRICKLE_JOBS = 10; // fewer than this in DRY_MS
+  const SERVER_TAIL_MS = 8000; // LazyApply's server, once the extension's own search is over
+  const SERVER_ONLY_MS = 45000; // the same when the extension could not search at all
+  // Counted in rounds answered, not on the clock: a page busy drawing
+  // thousands of cards is not a search without jobs.
+  function driedUp(s) {
+    let ms = 0, n = 0;
+    for (let i = s.rounds.length - 1; i >= 0 && ms < DRY_MS; i--) { ms += s.rounds[i].ms; n += s.rounds[i].n; }
+    if (ms < DRY_MS) return false;
+    return n === 0 || (n < TRICKLE_JOBS && Date.now() - s.since > TRICKLE_AFTER_MS);
+  }
   // A round the extension did not answer (it was starting, reloading or busy),
   // or in which no job site could be read, is asked again this many times.
   const LOST_ROUNDS_TO_STOP = 4;
@@ -88,7 +104,7 @@
   // Job sites unticked under "Job sites to search" (sent by searchBoostBridge.js,
   // which reads the setting). Their jobs are left out of every result list,
   // LazyApply's server's included. Every site is on until the user unticks it.
-  let textOff = false;
+  let textOff = true;
   let atsOff = new Set();
   const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", other: "other sites" };
   window.addEventListener("message", (e) => {
@@ -311,7 +327,7 @@
   // The dashboard asks for a limited number of pages (20 for "Target 50 jobs",
   // 30 for 100...), then ends the search however many jobs it has.
   const pagesAllowed = (target) => Math.max(Math.ceil(target / 5) + 10, Math.ceil(target / 10) + 15);
-  const PACE_MS = 30000; // longest a page waits to be full enough
+  const PACE_MS = 8000; // longest a page waits to be full enough
   // Pages carrying one or two jobs each used that number up while the sites
   // were still being read: a page waits until it holds its share of what is
   // still missing. The last page waits for the end of the search.
@@ -337,9 +353,17 @@
     for (const j of s.pending) { const k = keyOf(j); if (k && autofillSupported(j) && !s.delivered.has(k) && !s.serverSeen.has(k)) n++; }
     return n;
   }
+  // A run of applications is going (panelKeeper.js): LazyApply's server is left
+  // to it. Keyword requests used to go on for minutes after the search.
+  const applying = () => { try { return document.documentElement.hasAttribute("data-lazyapply-applying"); } catch (e) { return false; } };
   // Still reading: company job sites, or keyword groups on LazyApply's server.
   function stillReading(s) {
-    return !!(s.running || s.prefetching > 0 || (s.lastReq && groupsOpen(s.lastReq) && !(s.pumpFails >= 3 && !s.pumpOk)));
+    if (s.running) return true;
+    if (s.dry || applying()) return false;
+    if (!(s.prefetching > 0 || (s.lastReq && groupsOpen(s.lastReq) && !(s.pumpFails >= 3 && !s.pumpOk)))) return false;
+    // 151 titles in 9 places are 342 requests of 30-50 s each, most of them
+    // empty: waited for only while they still bring jobs.
+    return Date.now() - Math.max(s.endedAt || 0, s.serverNewsAt || 0) < (s.gaveUp ? SERVER_ONLY_MS : SERVER_TAIL_MS);
   }
 
   function startBoost(req) {
@@ -364,6 +388,7 @@
       const streamId = TAG + ":" + sid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2, 8);
       const run = (round) => {
         const budget = BOOST_ROUNDS[Math.min(round, BOOST_ROUNDS.length - 1)];
+        const askedAt = Date.now();
         s.running = askExtension("search", { ...query, stream: streamId, waitMs: budget, got: s.got || null }, budget + 20000).then((r) => {
           if (r && r.ok && Array.isArray(r.jobs)) {
             if (r.search) s.got = r.search; // received up to here
@@ -392,6 +417,7 @@
               }
             }
             s.staleRounds = fresh ? 0 : (s.staleRounds || 0) + 1;
+            s.rounds.push({ ms: Math.min(Date.now() - askedAt, budget + 1000), n: fresh });
           } else s.staleRounds = (s.staleRounds || 0) + 1;
           if (r && r.ok) {
             s.read = Math.max(s.read || 0, Number(r.read) || 0);
@@ -412,8 +438,10 @@
           }
           s.firstDone = true;
           s.lastPartial = !!(r && r.ok && r.partial);
-          if (r && r.ok && r.partial && !s.stopNext && s.staleRounds < STALE_ROUNDS_TO_STOP) run(round + 1);
-          else s.running = null;
+          s.dry = s.lastPartial && driedUp(s);
+          if (s.dry) dbg("info", "New jobs have all but stopped coming: the search ends here", { jobs: s.jobs.length, seconds: Math.round((Date.now() - s.since) / 1000) });
+          if (r && r.ok && r.partial && !s.stopNext && !s.dry && s.staleRounds < STALE_ROUNDS_TO_STOP) run(round + 1);
+          else { s.running = null; s.endedAt = s.dry ? 0 : Date.now(); }
           return s.jobs;
         });
         return s.running;
@@ -431,6 +459,8 @@
         deliveredSame: new Set(), // company + title of every job handed over
         pending: [],
         started: Date.now(),
+        since: Date.now(), // this stretch of the search (a "Load more" starts another)
+        rounds: [],
         stopNext: false,
         serverSeen: new Set(),
         quiet: 0,
@@ -449,6 +479,11 @@
       s.bonus = (s.bonus || 0) + LOAD_MORE_JOBS;
       s.stopNext = false;
       s.quiet = 0;
+      s.rounds = [];
+      s.staleRounds = 0;
+      s.since = s.endedAt = Date.now();
+      s.shortNoticeShown = false;
+      s.dry = false;
       s.lastAsk = Date.now();
       dbg("info", "Load more: continuing the same search (up to " + LOAD_MORE_JOBS + " more jobs)");
       if (!s.running && s.lastPartial && s.staleRounds < STALE_ROUNDS_TO_STOP) s.run(BOOST_ROUNDS.length - 1);
@@ -674,7 +709,7 @@
   // A page made here, not by LazyApply's server: it says nothing about how
   // much a keyword group still holds there.
   const OWN_PAGE = JSON.stringify({ jobs: [], pagination: { has_more_pages: true } });
-  const HOLD_MS = 2 * 60000; // longest wait without one new job
+  const HOLD_MS = 60000; // longest wait without one new job
   const HOLD_POLL_MS = 300;
   async function mergeResponse(text, req) {
     await pacePage(req);
@@ -911,10 +946,12 @@
 
     // 3. Stop the search once nothing new is coming, instead of letting the
     //    dashboard ask the server for dozens more pages to reach the target.
-    const serverBusy = groupsLeft || s.prefetching > 0 || s.pending.length > 0;
+    const serverBusy = ((groupsLeft || s.prefetching > 0) && stillReading(s)) || s.pending.length > 0;
     if (!add.length && !newFromServer && ((!s.running && !serverBusy) || s.heldOut)) s.quiet++;
     else s.quiet = 0;
     s.heldOut = false;
+    // Ended because new jobs had all but stopped: no more empty pages to sit through.
+    if (s.dry && s.quiet) s.quiet = QUIET_PAGES_TO_STOP;
 
     data.jobs = picked;
     if (typeof data.total_jobs === "number") data.total_jobs = data.jobs.length;
@@ -942,6 +979,10 @@
       if (s.gaveUp) showNotice(
         (s.read ? `Search stopped early: ${s.sent} of ${target} jobs. The extension stopped answering part-way` : `Search not complete: the extension could not read any job site`) +
           `, so this is not every job there is. Press F5 on this page and search again. If it happens again, turn LazyApply off and on in chrome://extensions and check your connection.`
+      );
+      else if (s.dry) showNotice(
+        `Search finished: ${s.sent} of ${target} jobs${when}${where}. New jobs had almost stopped coming in, so it ended here instead of keeping you waiting. ` +
+          `Click "Load more" to go on looking.`
       );
       else if (s.unread) showNotice(
         `Search stopped with ${s.sent} of ${target} jobs${when}${where}. ${s.unread} company job sites did not answer in time (Workday limits how fast it can be read), ` +
@@ -1094,6 +1135,8 @@
     const all = req.__allTitles || [];
     while (
       !s.stopNext &&
+      !s.dry &&
+      !applying() &&
       !(req.__gone && req.__gone()) && // the search was cancelled
       !(s.pumpFails >= 3 && !s.pumpOk) &&
       s.prefetching < (s.parallel || SERVER_PARALLEL) &&
@@ -1135,6 +1178,7 @@
           s.parallel = Math.min(SERVER_PARALLEL, (s.parallel || SERVER_PARALLEL) + 1);
           notePage(r, idx, s, res);
           for (const j of res.jobs) s.pending.push(j);
+          if (freshPending(s)) s.serverNewsAt = Date.now();
         })
         .catch(() => {})
         .finally(() => {
@@ -1244,9 +1288,9 @@
           if (ended() || undelivered(s) || freshPending(s)) return respond(handler);
           // Nothing new is coming from anywhere but this request: stop waiting
           // on it after a short while (a late reply still joins the next batch).
-          const waitingElsewhere = s.running || s.prefetching > 0;
+          const waitingElsewhere = stillReading(s);
           idle = waitingElsewhere ? 0 : idle + EARLY_POLL_MS;
-          if (idle >= SERVER_WAIT_MS && !groupsOpen(ctx.req)) return respond(handler);
+          if (idle >= SERVER_WAIT_MS && (pumpOnly || !groupsOpen(ctx.req))) return respond(handler);
           await sleep(EARLY_POLL_MS);
         }
       })().catch(() => {});

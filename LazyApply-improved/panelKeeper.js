@@ -40,7 +40,7 @@
 
   const CSS = ".c{width:min(500px,calc(100vw - 40px));box-sizing:border-box;padding:20px;background:#fff;color:#222;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.25);font:14px/1.4 system-ui,Arial,sans-serif}" +
     ".h{display:flex;justify-content:space-between;font-weight:600}.j{display:flex;justify-content:space-between;gap:12px;margin:10px 0;color:#444}" +
-    ".b{height:8px;border-radius:4px;background:#e5e7eb;overflow:hidden}.f{height:100%;background:#2563eb}.m{margin:10px 0 0;min-height:1em}.r{display:flex;gap:10px;margin-top:16px}" +
+    ".b{height:8px;border-radius:4px;background:#e5e7eb;overflow:hidden}.f{height:100%;background:#2563eb}.m{margin:10px 0 0;min-height:1em;white-space:pre-line}.r{display:flex;gap:10px;margin-top:16px}" +
     "button{font:inherit;border:0;border-radius:6px;padding:8px 16px;cursor:pointer;color:#fff;background:#2563eb}.s{background:#6b7280}.q{background:#dc2626}[hidden]{display:none!important}";
   function build() {
     box = document.createElement("div");
@@ -58,7 +58,7 @@
     ui.f = mk("div", "f", mk("div", "b", c));
     ui.m = mk("p", "m", c);
     const r = mk("div", "r", c);
-    ui.k = mk("button", "k", r, "Add sign-in"); ui.p = mk("button", "p", r, "Pause"); ui.s = mk("button", "s", r, "Skip"); ui.q = mk("button", "q", r, "Quit");
+    ui.k = mk("button", "k", r, "Add sign-in"); ui.p = mk("button", "p", r, "Pause"); ui.s = mk("button", "s", r, "Skip"); ui.q = mk("button", "q", r, "Quit"); ui.w = mk("button", "k", r, "Show job tabs"); ui.w.hidden = !DASH;
     const act = (el, msg, after) => {
       el.type = "button";
       el.addEventListener("click", async (e) => {
@@ -74,6 +74,7 @@
     act(ui.p, () => ({ type: "LAZY_RUN_ACT", what: ui.paused ? "RESUME" : "PAUSE" }), () => "");
     act(ui.s, () => ({ type: "LAZY_STUCK_SKIP", reason: "Skipped by you", kind: "restricted", url: location.href }), (a) => (a && a.skipped ? "Skipping..." : "This job cannot be skipped just now" + (a && a.why ? " (" + a.why + ")" : "")));
     act(ui.k, () => ({ type: "LAZY_RUN_ACT", what: "SIGNIN" }), () => "");
+    act(ui.w, () => ({ type: "LAZY_RUN_ACT", what: "SHOW" }), () => "");
     act(ui.q, () => (DASH ? { type: "STOP_AUTOMATION" } : { type: "QUIT_AUTOMATION_BUTTON" }), () => "Stopping...");
     if (DASH) { ui.s.hidden = true; ui.q.textContent = "Stop Automation"; }
   }
@@ -113,6 +114,8 @@
     if (!v) { timer = setTimeout(tick, 1000); return; }
     // Job Genie (tailoring) reads this: LazyApply fills here, it only tailors.
     if (!DASH) mark(!!v.active);
+    // The search on this page leaves LazyApply's server to the applications (searchBoostPage.js).
+    else try { document.documentElement.toggleAttribute("data-lazyapply-applying", !!v.active); } catch (e) {}
     if (!v.active || (DASH && !/^\/dashboard/.test(location.pathname))) {
       hide();
       missing = 0;

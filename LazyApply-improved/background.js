@@ -1756,6 +1756,17 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
           }
           return sendResponse({ ok: true });
         }
+        if (request.what === "SHOW") {
+          // The job windows, brought in front of the dashboard.
+          const ids = run.many ? run.many.tabs.map((t) => t.id).reverse() : [run.any.automationTabId];
+          for (const id of ids) {
+            const t = id != null && (await chrome.tabs.get(id).catch(() => null));
+            if (!t) continue;
+            await chrome.tabs.update(id, { active: true }).catch(() => {});
+            await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+          }
+          return sendResponse({ ok: true });
+        }
         const pause = request.what === "PAUSE";
         self.__lazyPauseAsk = { what: request.what, at: Date.now() };
         if (run.many) await self.LazyParallel.pauseAll(pause);
@@ -1766,7 +1777,15 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
         }
         return sendResponse({ ok: true });
       }
-      if (request.dash && run.many) return sendResponse({ active: true, ...run.many, message: "", hold: signinHold.tabs.size > 0 });
+      if (request.dash && run.many) {
+        const lines = run.many.tabs.map((t) => {
+          const said = panelSaid.get(t.id);
+          const now = said && said.at > Date.now() - Math.min(t.ms, 120000) ? said.text : "";
+          const mins = Math.floor(t.ms / 60000);
+          return "Tab " + t.slot + ": " + (t.title ? t.title + (t.company ? " (" + t.company + ")" : "") + " - " + (now || "applying") + (mins ? ", " + mins + " min" : "") : t.why || "opening the next job");
+        });
+        return sendResponse({ active: true, ...run.many, message: run.many.paused ? "Paused" : lines.join("\n"), hold: signinHold.tabs.size > 0 });
+      }
       const st = request.dash ? main : run.st;
       if (!st || !st.isAutomationActive) return sendResponse({ active: false });
       const i = st.currentIndex || 0;
@@ -1973,7 +1992,10 @@ async function openAutomationTab(url) {
       const existing = await chrome.tabs.get(automationTabId).catch(() => null);
       if (existing) {
         await closeAutomationChildTabs(automationTabId);
-        return await chrome.tabs.update(automationTabId, { url, active: true });
+        const shown = await chrome.tabs.update(automationTabId, { url, active: true });
+        // Its window too: a tab left in another window stayed behind the dashboard.
+        if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+        return shown;
       }
     }
   } catch (error) {

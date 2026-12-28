@@ -73,12 +73,13 @@
     ["icims", "iCIMS"], ["workable", "Workable"], ["rippling", "Rippling"],
     ["other", "Other sites (Wellfound, VivaHR)"],
     ["skipapplied", "Leave out jobs I already applied to, and companies whose application limit I reached"],
-    ["fulltext", "Also find jobs that name the keyword in their text, like a Google search"],
+    ["fulltext", "Also find jobs that name the keyword in their text, like a Google search (much slower)"],
     ["aihawkdb", "AIHawk job database (5M+ public postings, refreshed every 5 h)"],
     ["aiapply", "AI Apply jobs (fresh every day; sign in at aiapply.co in this browser)"],
   ];
   const OPTIONS = new Set(["fulltext", "skipapplied"]); // choices, not job sites
-  const offOf = (v) => Object.keys(v && typeof v === "object" ? v : {}).filter((k) => v[k] === false);
+  // The slow text search is on only when ticked; everything else is on until unticked.
+  const offOf = (v) => Object.keys(v && typeof v === "object" ? v : {}).filter((k) => v[k] === false && k !== "fulltext").concat(v && v.fulltext === true ? [] : ["fulltext"]);
   const sendAts = () => {
     if (!alive()) return;
     try {
@@ -270,7 +271,7 @@
     $("sites").innerHTML = ATS_SITES.map(([k, name]) => `<label class="check"><input type="checkbox" data-ats="${k}" checked> ${name}</label>`).join("");
     const boxes = () => [...root.querySelectorAll("input[data-ats]")];
     const showAts = (v) => {
-      for (const b of boxes()) b.checked = !(v && v[b.dataset.ats] === false);
+      for (const b of boxes()) b.checked = b.dataset.ats === "fulltext" ? !!(v && v.fulltext === true) : !(v && v[b.dataset.ats] === false);
       const off = boxes().filter((b) => !b.checked && !OPTIONS.has(b.dataset.ats)).map((b) => b.parentElement.textContent.trim());
       $("ast").textContent = off.length ? "Left out: " + off.join(", ") + "." : "Searching every site.";
     };
@@ -281,7 +282,7 @@
     };
     $("sites").addEventListener("change", (e) => {
       const v = {};
-      for (const b of boxes()) if (!b.checked) v[b.dataset.ats] = false;
+      for (const b of boxes()) if (!b.checked) v[b.dataset.ats] = false; else if (b.dataset.ats === "fulltext") v.fulltext = true;
       // At least one site stays on, or a search could find nothing at all.
       if (boxes().every((b) => !b.checked || OPTIONS.has(b.dataset.ats))) {
         e.target.checked = true;

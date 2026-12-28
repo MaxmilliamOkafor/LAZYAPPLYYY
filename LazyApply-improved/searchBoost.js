@@ -24,7 +24,8 @@
   const CONCURRENCY = 40;
   // Sites with heavy board lists, loaded in their own small pool (see loadAll).
   const SLOW_KINDS = new Set(["lever"]);
-  const SLOW_CONCURRENCY = 12;
+  // 28 Dec 2026: 1,750 companies in 45 s at 40, none refused; at 12 Lever came in last, minutes after the rest.
+  const SLOW_CONCURRENCY = 40;
   const DETAIL_LIMIT = 4000; // Greenhouse job pages fetched for skill matching
   const KW_TTL_MS = 7 * 24 * 3600 * 1000; // a job's description keywords do not change
   const MAX_RESULTS = 20000;
@@ -198,10 +199,21 @@
     "salesforce sap servicenow workday hubspot shopify wordpress figma").split(" "));
 
   function skillSet(text) {
+    // Read straight off the text: norm()'s thirty rewrites on every description
+    // of every posting took half of a whole search's time (28 Dec 2026).
+    let t = String(text || "").toLowerCase();
+    if (t.includes("+")) t = t.replace(/c\+\+/g, " cplusplus ");
+    if (t.includes("#")) t = t.replace(/c#/g, " csharp ");
+    if (t.includes(".net")) t = t.replace(/\.net\b/g, " dotnet ");
+    if (t.includes("js")) t = t.replace(/node\.js|nodejs/g, " node ").replace(/react\.js|reactjs/g, " react ").replace(/vue\.js|vuejs/g, " vue ").replace(/next\.js|nextjs/g, " nextjs ");
+    if (t.includes("<")) t = t.replace(/<[^>]+>/g, " ");
+    if (t.includes("&")) t = t.replace(/&[a-z#0-9]+;/g, " ");
     const out = new Set();
-    for (const w of words(text)) if (SKILLS.has(w)) out.add(w);
+    for (const w of t.split(/[^a-z0-9\u00c0-\u024f\u0300-\u036f]+/)) if (SKILLS.has(w)) out.add(w);
     return [...out];
   }
+  // A skill in the text only ever counts for a technical title.
+  const technicalText = (title, text) => ([...titleWords({ title })].some((w) => TECHNICAL_TITLE.has(w)) ? skillSet(text()) : []);
 
   // A level typed into the search ("Senior Data Analyst") must be in the
   // job title too; these are the spellings that count as the same level.
@@ -1284,12 +1296,12 @@
   }
   const xmlTag = (s, tag) => { const m = new RegExp("<" + tag + "[^>]*>([\\s\\S]*?)</" + tag + ">").exec(s); return m ? entity(m[1].replace(/^<!\[CDATA\[|\]\]>$/g, "")).trim() : ""; };
   const xmlTags = (s, tag) => { const out = []; const re = new RegExp("<" + tag + "[^>]*>([\\s\\S]*?)</" + tag + ">", "g"); let m; while ((m = re.exec(s))) out.push(m[1]); return out; };
-  async function getJson(url) {
+  async function getJson(url, ms) {
     if (paused(url)) return null;
     await ghTurn(url);
     if (paused(url)) return null;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), ms || FETCH_TIMEOUT_MS);
     try {
       const r = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" } });
       noteStatus(url, r.status, r.headers && r.headers.get && r.headers.get("retry-after"));
@@ -1368,12 +1380,16 @@
   // A site not listed is searched, so every site is on by default.
   const ATS_KEY = "lazyAtsSites";
   async function getAtsOff() {
+    // Keyword in the job text: only when ticked. It reads every Ashby and Lever
+    // list again and up to 6,000 job pages, so it is not for everyday searches.
     if (!hasChrome) return new Set();
     try {
-      const v = (await chrome.storage.local.get(ATS_KEY))[ATS_KEY];
-      return new Set(Object.keys(v && typeof v === "object" ? v : {}).filter((k) => v[k] === false));
+      const v = (await chrome.storage.local.get(ATS_KEY))[ATS_KEY] || {};
+      const off = new Set(Object.keys(v).filter((k) => v[k] === false));
+      if (v.fulltext !== true) off.add("fulltext");
+      return off;
     } catch (e) {
-      return new Set();
+      return new Set(["fulltext"]);
     }
   }
 
@@ -1476,7 +1492,9 @@
       let j;
       try {
         const u = `https://api.lever.co/v0/postings/${token}?mode=json`;
-        j = await getJson(u);
+        // A big agency's list (11 MB, hundreds of new jobs a day) takes Lever
+        // 25-50 s to make: given up at 12 s, it came in last of everything.
+        j = await getJson(u, isQuiet("lever", token) ? 0 : 60000);
         // European companies are on Lever's EU servers.
         if (!j && gone.has(u)) j = await getJson(u.replace("api.lever.co", "api.eu.lever.co"));
       } finally {
@@ -1498,7 +1516,7 @@
           board: token,
           type: c.commitment || "",
           department: c.team || "",
-          kw: skillSet(leverText(x)),
+          kw: technicalText(x.text || "", () => leverText(x)),
           ...textMark(time(x.createdAt), [x.text, pretty(token), c.team, c.department, leverText(x)]),
         };
       });
@@ -1535,7 +1553,7 @@
             board: token,
             type: x.employmentType || "",
             department: x.department || "",
-            kw: skillSet(x.descriptionPlain || x.descriptionHtml || ""),
+            kw: technicalText(x.title || "", () => x.descriptionPlain || x.descriptionHtml || ""),
             ...textMark(time(x.publishedAt), [x.title, pretty(token), x.department, x.descriptionPlain || x.descriptionHtml]),
           };
         });
@@ -1779,11 +1797,28 @@
     for (let i = 0; i < s.length; i += 2) if (ccs.has(s.slice(i, i + 2))) return 0;
     return 2;
   }
+  // Companies that posted in the past week come first in each list
+  // (searchBoostBoards.js, LAZYAPPLY_BUSY_BOARDS of them): on 28 Dec 2026 only
+  // 48 of 1,743 Lever companies had posted in 24 hours, and a search read
+  // hundreds of quiet ones before them. A company not in the list was learned
+  // from a job just seen, so it counts as busy too.
+  let quiet = null;
+  function isQuiet(kind, token) {
+    if (!quiet) {
+      quiet = new Set();
+      const busy = root.LAZYAPPLY_BUSY_BOARDS || {};
+      for (const k of Object.keys(busy)) for (const t of (BASE_BOARDS[k] || []).slice(busy[k])) quiet.add(k + ":" + t);
+    }
+    return quiet.has(kind + ":" + token);
+  }
+  // Busy ones that hire there, busy ones not known, then quiet ones that hire
+  // there, busy ones elsewhere, and the other quiet ones.
+  const READ_ORDER = [0, 1, 3, 2, 4, 5];
   function nearFirst(kind, tokens, ccs) {
-    if (!ccs || !ccs.size) return tokens;
-    const g = [[], [], []];
-    for (const t of tokens) g[nearRank(kind, t, ccs)].push(t);
-    return g[0].concat(g[1], g[2]);
+    const near = ccs && ccs.size;
+    const g = [[], [], [], [], [], []];
+    for (const t of tokens) g[READ_ORDER[(isQuiet(kind, t) ? 3 : 0) + (near ? nearRank(kind, t, ccs) : 0)]].push(t);
+    return [].concat(...g);
   }
 
   const REGION_TERMS = new Set(["emea","europe","eu","apac","asia","americas","north america","nordics","dach"]);
@@ -3292,7 +3327,9 @@
       const tokensOf = (k) => nearFirst(k, [...new Set([...(BASE_BOARDS[k] || []), ...(learned[k] || [])])], ccs);
       for (const kind of Object.keys(LOADERS)) {
         if (kindOff(off, kind)) continue;
-        const tokens = tokensOf(kind);
+        // An excluded company's list is not read at all (Jobgether's is 29 MB
+        // and takes Lever 35-50 s to send).
+        const tokens = tokensOf(kind).filter((t) => !(exclude.size && (exclude.has(companyKey(t)) || exclude.has(companyKey(pretty(t))))));
         st.boards += tokens.length;
         for (const t of tokens) knownBoards.add(kind + ":" + t);
         boardWork.push(track((async () => {
@@ -3304,9 +3341,11 @@
             if (fresh && !staleText(kind, fresh)) return accept(fresh);
             const old = fresh || (await cacheGet(key, STALE_MAX_MS));
             if (old) await accept(old);
-            (old ? refreshAfter : fetchNow).push(t);
+            if (old) refreshAfter.push([t, old.reduce((m, j) => Math.max(m, j.posted || 0), 0)]);
+            else fetchNow.push(t);
           });
-          fetchNow.push(...refreshAfter);
+          // The company that posted last is the likeliest to have posted since.
+          fetchNow.push(...refreshAfter.sort((a, b) => b[1] - a[1]).map((x) => x[0]));
           mark(kind + "Saved");
           const again = [];
           const one = (retry) => async (t) => {
@@ -3539,7 +3578,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst },
+    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst, isQuiet },
   };
 
   // Background wiring: requests forwarded from the dashboard page.
@@ -3559,7 +3598,14 @@
         fetch(chrome.runtime.getURL("manifest.json") + "?t=" + Date.now(), { cache: "no-store" })
           .then((r) => r.json())
           .then((m) => {
-            if (m && m.version && m.version !== running.version && !searching) chrome.runtime.reload();
+            if (!m || !m.version || m.version === running.version || searching) return;
+            // Never in the middle of a run: a reload cuts the job tabs off.
+            chrome.storage.local.get(["applicationState", "automationTabId", "lazyParallelRun"]).then(async (x) => {
+              const st = x.applicationState, many = x.lazyParallelRun;
+              const ids = many && many.active ? Object.keys(many.workers || {}).map(Number) : st && st.isAutomationActive && x.automationTabId ? [x.automationTabId] : [];
+              for (const id of ids) if (await chrome.tabs.get(id).catch(() => null)) return; // its tab is open
+              chrome.runtime.reload();
+            });
           })
           .catch(() => {});
       } catch (e) {}

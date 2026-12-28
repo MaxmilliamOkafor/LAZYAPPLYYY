@@ -16,8 +16,9 @@
  * Only for long lists (MIN_JOBS = 400 jobs or more); shorter lists keep the
  * original single-tab run, untouched.
  *
- * Workday lane: a list that mixes Workday jobs with other sites (Greenhouse,
- * Lever, Ashby, Workable, iCIMS ...) is run in 2 tabs at any length, one
+ * Workday lane: a list of 400+ jobs (any length when "lazyWorkdayLane" is
+ * true) that mixes Workday jobs with other sites (Greenhouse,
+ * Lever, Ashby, Workable, iCIMS ...) is run in 2 tabs or more, one
  * for the Workday jobs only and one for all the others, so the slow Workday
  * applications (sign-in, 5-7 pages each) no longer hold the quick ones up.
  * A tab that runs out of its own jobs helps with the other's. Setting:
@@ -160,10 +161,14 @@
     for (const l of links || []) (isWorkday(l) ? wd++ : other++);
     return wd > 0 && other > 0;
   }
-  async function laneSetting() {
+  async function laneSetting(short) {
     try {
       const r = await store.get(["lazyWorkdayLane", SETTING_KEY]);
       if (r && r.lazyWorkdayLane === false) return false;
+      // A short list runs in one tab, in view, as the setting says ("tabs for
+      // queues of 400+ jobs"): in windows of their own the jobs ended up behind
+      // the dashboard and the run looked stuck (Max, 28 Dec 2026).
+      if (short && !(r && r.lazyWorkdayLane === true)) return false;
       return !!(r && Number(r[SETTING_KEY]) >= 2); // only when more tabs were asked for
 
     } catch (e) {
@@ -236,7 +241,7 @@
   // ------------------------------------------------------------- start --
   async function start(request, links, meta) {
     const want = await tabsSetting();
-    const lanes = mixed(links) && (await laneSetting());
+    const lanes = mixed(links) && (await laneSetting(links.length < MIN_JOBS));
     if (links.length < MIN_JOBS && !lanes) return null;
     // Workday lane: 2 tabs for a shorter list (1 Workday + 1 other), or the
     // usual number (at least 2) for a long one.
@@ -897,7 +902,12 @@
       if (!run) return null;
       const links = run.master.links || [];
       const left = links.filter((l) => !l.status || l.status === "pending").length;
-      return { paused: !!run.master.isPaused, n: Math.max(1, links.length - left), total: links.length, title: "", company: "" };
+      return { paused: !!run.master.isPaused, n: Math.max(1, links.length - left), total: links.length, title: "", company: "",
+        // One line per tab, so a run never looks stuck without saying why.
+        tabs: workerIds().map((id) => {
+          const w = run.workers[id], l = (w.idx != null && links[w.idx]) || null;
+          return { id, slot: w.slot, windowId: w.windowId, title: l ? String(l.title || "") : "", company: l ? String(l.companyName || "") : "", why: w.idx == null ? w.why || "" : "", ms: l && w.claimedAt ? Date.now() - w.claimedAt : 0 };
+        }).sort((a, b) => a.slot - b.slot) };
     },
     MIN_JOBS,
     mixed,

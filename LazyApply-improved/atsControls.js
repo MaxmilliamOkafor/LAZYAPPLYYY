@@ -1104,7 +1104,7 @@
       }
     }
     if (step && !document.querySelector('div[data-automation-id="applyAdventurePage"]')) {
-      await sleep(2000); // the page settles between steps
+      await wdWait(2000); // the page settles between steps
       return null;
     }
     return wdChoose('div[data-automation-id="applyAdventurePage"], ' + POPUP, 5000);
@@ -1154,11 +1154,27 @@
       return false;
     }
   };
+  // Nothing was pressed in the last 2.5 s and the page has been still for half
+  // a second: there is nothing to wait for (28 Dec 2026: five such waits in a
+  // row, 1.5 s each, came before the first field of every page).
+  let lastPress = 0, lastChange = Date.now(), watching = false;
+  function watchPage() {
+    if (watching || !document.body) return;
+    watching = true;
+    try {
+      for (const t of ["click", "submit"]) document.addEventListener(t, () => { lastPress = Date.now(); }, true);
+      new MutationObserver(() => { lastChange = Date.now(); }).observe(document.body, { childList: true, subtree: true });
+    } catch (e) {}
+    lastPress = lastChange = Date.now();
+  }
+  const nothingComing = () => Date.now() - lastPress > 2500 && Date.now() - lastChange > 500 && !wdBusy();
   function wdWait(ms) {
     ms = Number(ms) || 0;
     let host = "";
     try { host = location.hostname; } catch (e) {}
     if (ms < 400 || !WD_HOST.test(host) || !document.body) return new Promise((r) => setTimeout(r, ms));
+    watchPage();
+    if (nothingComing()) return new Promise((r) => setTimeout(r, 150));
     const QUIET = 250, NO_CHANGE = Math.min(ms, 1500), FLOOR = 150;
     return new Promise((resolve) => {
       const start = Date.now();
@@ -1179,6 +1195,18 @@
     });
   }
   g.__lazyWdWait = wdWait;
+  // A box that already holds this very answer, with no error on it, is not
+  // typed again when the page is read a second time.
+  g.__lazyWdHeld = (m) => {
+    try {
+      const el = m && m.element;
+      if (!el || !WD_HOST.test(location.hostname) || !/^(text|textarea)$/.test(m.type) || m.answer == null || !String(m.answer).trim()) return false;
+      if (String(el.value).trim() !== String(m.answer).trim()) return false;
+      if (el.getAttribute("aria-invalid") === "true") return false;
+      const f = el.closest('[data-automation-id^="formField"]');
+      return !(f && f.querySelector('[data-automation-id="errorMessage"], [data-automation-id="inputAlert"], [aria-invalid="true"]'));
+    } catch (e) { return false; }
+  };
 
   // A picture upload (profile photo, headshot) never gets the CV or the
   // cover letter: photo boxes take images, often up to 1-2 MB, and the site
