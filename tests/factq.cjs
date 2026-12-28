@@ -11,7 +11,8 @@ is('Do you have a high school diploma, GED or equivalent?', 'Yes');
 is("Do you have Bachelor's/University Professional Degree?", 'Yes');
 is('Do you have a LinkedIn profile?', 'Yes');
 is('Are you a U.S. Citizen?', 'Yes'); // two citizenships, confirmed 28 Dec 2026
-is('Are you a British Citizen?', 'No');
+for (const x of ['Are you a British Citizen?', 'Are you a UK citizen?', 'Are you a British national?']) is(x, 'Yes'); // confirmed 28 Dec 2026
+is('Are you a German Citizen?', 'No');
 is('US Export Control laws 2026: Do you hold an ADDITIONAL citizenship, nationality, or permanent residency of any other country that is NOT Iran, Cuba, Syria or North Korea?', 'N/A', ['Select', 'N/A', 'Yes', 'No']);
 is('Do you hold an ADDITIONAL citizenship, nationality, or permanent residency of any other country that is NOT Iran, Cuba, Syria or North Korea?', 'Yes');
 is('Are you a citizen, national or permanent resident of Iran, Cuba, North Korea or Syria?', 'No');

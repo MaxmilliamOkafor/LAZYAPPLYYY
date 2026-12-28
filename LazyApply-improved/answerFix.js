@@ -125,10 +125,10 @@
   // AI and over the profile's visa setting.
   const CONFIRMED = {
     sponsorship: "no", // "Will you now or in the future require sponsorship...?" -> No
-    // 28 Dec 2026, correcting the "no" of 23 Nov: two citizenships. The
-    // profile has room for one, so the other is added to it.
+    // 28 Dec 2026, correcting the "no" of 23 Nov: three citizenships. The
+    // profile has room for one, so the others are added to it.
     additionalCitizenship: "yes",
-    citizenships: ["ireland", "united states"],
+    citizenships: ["ireland", "united states", "united kingdom"],
   };
   // Citizenships listed in the profile ("Irish, British" = two).
   function citizenships(profile) {
