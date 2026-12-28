@@ -2,6 +2,9 @@
 // pass filled the form was ignored by Ashby (its answers were still being
 // saved). Live form; headless stops at Ashby's captcha, so nothing is sent.
 const ext = process.argv[2], cvPath = process.argv[3];
+// It pressed Submit on a real employer's form with invented details, trusting a
+// captcha to stop it. Only run by hand, on a form of your own: ASHBY_PRESS=1.
+if (!process.env.ASHBY_PRESS) { console.log('ashbypress: not run (presses Submit on a live form)'); process.exit(0); }
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const src0 = fs.readFileSync(__dirname + '/ashbycontact.cjs', 'utf8');

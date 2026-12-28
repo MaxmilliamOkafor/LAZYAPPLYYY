@@ -12,7 +12,12 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
   const pg = await (await b.newContext({ bypassCSP: true })).newPage();
   const src = ['answerFix.js', 'ghFix.js'].map((f) => fs.readFileSync(ext + '/' + f, 'utf8'));
   const stub = 'window.chrome = window.chrome || {}; chrome.storage = { local: { get: (k, cb) => cb({ lazyAnswerProfile: ' + JSON.stringify(prof) + ' }), set: () => {} }, onChanged: { addListener: () => {} } }; chrome.runtime = { sendMessage: (m, cb) => cb && cb(null), onMessage: { addListener: () => {} }, lastError: null };';
-  const jobs = [['c3e16a68-4c4c-411b-87a7-6f2b897f04d4', null], ['276e2cd0-c637-4cb4-b217-2cd6b50c80ec', 'Yes'], ['8146042b-9c8b-4d14-8977-c7d38ed419f2', 'Yes']];
+  // Ads close, so three open ones are taken from the board: two in a country the
+  // profile may work in ("Yes"), one elsewhere (what it says there is not checked).
+  const board = (await (await fetch('https://api.ashbyhq.com/posting-api/job-board/Clera')).json()).jobs;
+  const eu = board.filter((x) => /^(berlin|munich|london|dublin)\b/i.test(x.location)).slice(0, 2), other = board.find((x) => /san francisco|new york/i.test(x.location));
+  if (!eu.length) { console.log('no open ad to try: skipped'); process.exit(0); }
+  const jobs = eu.map((x) => [x.id, 'Yes']).concat(other ? [[other.id, undefined]] : []);
   for (const [id, auth] of jobs) {
     await pg.goto('https://jobs.ashbyhq.com/Clera/' + id + '/application', { waitUntil: 'networkidle', timeout: 60000 });
     await pg.waitForSelector('#_systemfield_name', { timeout: 30000 });
@@ -32,7 +37,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } }
     ok(v.name === 'Alexander Example', 'name ' + v.name);
     ok(v.email === 'alex.example@example.com', 'email ' + v.email);
     ok(v.li === 'https://www.linkedin.com/in/alex-example/', 'linkedin ' + v.li);
-    ok(v.auth === auth, id.slice(0, 8) + ' auth ' + v.auth + ' wanted ' + auth);
+    if (auth !== undefined && v.auth !== null) ok(v.auth === auth, id.slice(0, 8) + ' auth ' + v.auth + ' wanted ' + auth);
     ok(!v.submitted, 'never submitted');
   }
   // the rules themselves

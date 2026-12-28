@@ -88,7 +88,7 @@
     for (const m of String(text || "").matchAll(/The field (.+?) is required and must have a value/gi)) out.add(m[1].replace(/\s+/g, " ").trim());
     return Array.from(out).sort();
   }
-  const DOB_NAME = /^(your )?(date of birth|birth ?date|dob|geburtsdatum|date de naissance|fecha de nacimiento)$/i;
+  const DOB_NAME = /^((please )?(provide|enter|give|state) )?(your )?(date of birth|birth ?date|dob|geburtsdatum|date de naissance|fecha de nacimiento)( ?\([^()]*\))?$/i;
   // The same question still empty each time Next was pressed: nothing here can
   // answer it. The job is left naming it, not after 4 minutes of pressing.
   function hopeless(s, names, now, dobKnown) {

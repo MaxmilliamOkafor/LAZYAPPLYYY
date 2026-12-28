@@ -94,6 +94,7 @@
     return parts.length > 1 ? parts[parts.length - 1] : "";
   }
 
+  const countyOf = (me) => String((me && me.state) || "").replace(/^\s*(co\.?|county)\s+/i, "").trim();
   async function fixLocation(input, country) {
     if (picked(input)) return true;
     let typed = (input.value || input.getAttribute("data-lazy-typed") || "").trim();
@@ -106,8 +107,12 @@
     const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
     const city = parts[0];
     const want = norm(country || countryGuess(typed));
-    const queries = Array.from(new Set([typed, city].filter(Boolean)));
-    for (const q of queries) {
+    // A town the list does not know ("Lucan": Cognism, Commvault, 28 Dec 2026)
+    // is given as the county town it lies in, from your profile's county.
+    const county = countyOf(me);
+    const queries = Array.from(new Set([typed, city].filter(Boolean))).map((q) => [q, city]);
+    if (county && norm(county) !== norm(city) && (!me.city || norm(city) === norm(me.city))) queries.push([[county, me.country].filter(Boolean).join(", "), county], [county, county]);
+    for (const [q, city] of queries) {
       typeInto(input, q);
       let opts = await waitOptions(input, 5000);
       if (!opts.length) continue;
@@ -614,6 +619,7 @@
     try {
       try { if (await attachCv()) n++; } catch (e) {}
       try { if (await ownPlace()) n++; } catch (e) {}
+      try { if (/(^|\.)ashbyhq\.com$/i.test(location.hostname) && await ashbyLocation(true)) n++; } catch (e) {}
       const list = todo();
       if (list.length) log("info", "second pass (" + why + "): " + list.length + " required question(s) still empty");
       for (const it of list) { try { if (await answerOne(it)) n++; } catch (e) {} }
@@ -643,7 +649,11 @@
       const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
       const city = parts[0];
       const want = norm(g.__lazyProfileCountry || (parts.length > 1 ? parts[parts.length - 1] : ""));
-      for (const q of Array.from(new Set([typed, city]))) {
+      const me = (profile().resume_data || {}).personalInformation || {};
+      const county = countyOf(me);
+      const queries = Array.from(new Set([typed, city])).map((q) => [q, city]);
+      if (county && norm(county) !== norm(city) && (!me.city || norm(city) === norm(me.city))) queries.push([[county, me.country].filter(Boolean).join(", "), county], [county, county]);
+      for (const [q, city] of queries) {
         const before = new Set(document.querySelectorAll(".dropdown-location"));
         ours = true; setTimeout(() => { ours = false; }, 50);
         inp.focus();
@@ -676,13 +686,16 @@
   // error, the profile's city is searched (then "city, county", then the
   // county) and the suggestion in the profile's country is picked.
   let ashTries = 0;
-  async function ashbyLocation() {
-    if (ashTries >= 3 || assisting) return;
+  // early: called before Submit for a required location box still empty (n8n,
+  // 28 Dec 2026: three jobs lost on "What would be your preferred main location").
+  async function ashbyLocation(early) {
+    if (ashTries >= 3 || (assisting && !early)) return false;
     const err = Array.from(document.querySelectorAll('[class*="error" i], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" ");
     const m = /missing entry for required field:?\s*([^|\n]*?location)/i.exec(err);
-    if (!m) return;
-    const want = norm(m[1]);
-    const inp = Array.from(document.querySelectorAll('input[role="combobox"], input[aria-autocomplete], input[placeholder*="typing" i], input[type="text"]')).filter(visible).find((i) => {
+    const empty = early ? emptyAshbyPlace() : null;
+    if (!m && !empty) return false;
+    const want = m ? norm(m[1]) : "";
+    const inp = empty || Array.from(document.querySelectorAll('input[role="combobox"], input[aria-autocomplete], input[placeholder*="typing" i], input[type="text"]')).filter(visible).find((i) => {
       const f = i.closest('[class*="fieldEntry" i], [class*="_field" i], fieldset, .ashby-application-form-field-entry') || i.parentElement;
       const lab = (f && (f.querySelector("label") || {}).textContent) || i.getAttribute("aria-label") || "";
       return norm(lab).includes(want) || (want.endsWith("location") && /location/i.test(lab));
@@ -690,8 +703,9 @@
     if (!inp) return;
     const pi = (profile().resume_data || {}).personalInformation || {};
     const city = String(pi.city || "").trim(), county = String(pi.state || "").trim(), country = norm(pi.country || "");
-    if (!city && !county) return;
+    if (!city && !county) return false;
     ashTries++;
+    const held = assisting;
     assisting = true;
     try {
       for (const q of Array.from(new Set([city, city && county ? city + ", " + county : "", county].filter(Boolean)))) {
@@ -712,10 +726,21 @@
         choose(best);
         await sleep(500);
         log("info", 'Ashby location picked "' + text.slice(0, 80) + '" from the suggestions');
-        return;
+        return true;
       }
       log("warn", 'no Ashby location suggestion matched "' + (city || county) + '"');
-    } catch (e) {} finally { assisting = false; }
+    } catch (e) {} finally { assisting = held; }
+    return false;
+  }
+  function emptyAshbyPlace() {
+    for (const f of document.querySelectorAll('[class*="_fieldEntry"], .ashby-application-form-field-entry')) {
+      const inp = f.querySelector('input[role="combobox"][aria-autocomplete]');
+      const lab = f.querySelector("label");
+      if (!inp || !lab || !visible(inp) || inp.value.trim()) continue;
+      const must = /required/i.test(lab.className || "") || required(inp, lab.textContent || "");
+      if (must && (f.getAttribute("data-field-path") === "_systemfield_location" || /\blocation\b|\bcity\b/i.test(lab.textContent || ""))) return inp;
+    }
+    return null;
   }
 
   g.__lazyGhFix = { restoreTyped, typed, cvFields, attachCv, checkCode, check, fixLocation, fixCountry, picked, norm, assist, todo, leverLocation, ashbyLocation, jobPlace, contactKind, contactValue };

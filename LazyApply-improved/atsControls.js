@@ -653,7 +653,7 @@
       chrome.storage.local.set({
         lazyOwnMailProfile: { personalInformation: data.personalInformation, miscellaneous: data.miscellaneous || {}, at: Date.now() },
         // The profile parts the answer rules use (ghFix.js second pass, LinkedIn).
-        lazyAnswerProfile: { resume_data: { personalInformation: data.personalInformation, miscellaneous: data.miscellaneous || {}, workExperience: data.workExperience || [], languages: data.languages || [], education: data.education || [] }, at: Date.now() },
+        lazyAnswerProfile: { resume_data: { personalInformation: data.personalInformation, miscellaneous: data.miscellaneous || {}, workExperience: data.workExperience || [], languages: data.languages || [], education: data.education || [], skills: data.skills || [] }, at: Date.now() },
       });
     } catch (e) {}
   }

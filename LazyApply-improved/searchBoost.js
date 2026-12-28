@@ -1951,12 +1951,27 @@
   const WD_MAP_STEP = 60; // companies per run of the alarm
   const WD_MAP_GAP_MS = 1100;
   let wdMapping = null;
+  // Workday counts requests per address over all its companies. On 28 Dec 2026
+  // this map kept reading while jobs were being applied to: 181 of the 188
+  // refused saves (403, "Something went wrong") came while it ran, and no
+  // Workday application went through until it had finished.
+  async function runOpen() {
+    try {
+      const x = await chrome.storage.local.get(["applicationState", "automationTabId", "lazyParallelRun"]);
+      const st = x.applicationState, many = x.lazyParallelRun;
+      const ids = many && many.active ? Object.keys(many.workers || {}).map(Number) : st && st.isAutomationActive && x.automationTabId ? [x.automationTabId] : [];
+      if (many && many.active) return true;
+      for (const id of ids) if (await chrome.tabs.get(id).catch(() => null)) return true;
+    } catch (e) {}
+    return false;
+  }
   async function wdMapStep(isBusy) {
     if (wdMapping) return wdMapping;
     wdMapping = (async () => {
       const s = hasChrome && chrome.storage && chrome.storage.local;
       const pausedTill = s ? (await s.get("wdMapPausedTill")).wdMapPausedTill || 0 : 0;
       if (Date.now() < pausedTill || Date.now() < wdPace.until) return { ok: true, paused: true };
+      if (await runOpen()) return { ok: true, paused: true, run: true };
       const learned = await getLearned();
       let all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
       // Companies hiring where you last searched are mapped first.
@@ -1965,13 +1980,14 @@
       for (const ts of all) {
         const [tenant, site] = ts.split("/");
         const key = `boostwd:facets:${tenant}/${site}`;
-        if ((await cacheGet(key + ":gone", 7 * DAY)) || (await cacheGet(key, 6 * DAY))) continue;
+        if ((await cacheGet(key + ":gone", 7 * DAY)) || (await cacheGet(key, 6 * DAY)) || (await cacheGet(key + ":wait", DAY))) continue;
         todo.push(ts);
         if (todo.length >= WD_MAP_STEP) break;
       }
       let read = 0, refused = 0, inRow = 0;
       for (const ts of todo) {
         if (isBusy && isBusy()) break; // a search is running: it has the pace to itself
+        if (await runOpen()) break; // jobs are being applied to: Workday is theirs
         const [tenant, site, wdn] = ts.split("/");
         const host = `${tenant}.${/^wd\d{1,3}$/.test(wdn || "") ? wdn : "wd5"}.myworkdayjobs.com`;
         const key = `boostwd:facets:${tenant}/${site}`;
@@ -1980,7 +1996,7 @@
         const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
         try {
           r = await fetch(`https://${host}/wday/cxs/${tenant}/${site}/jobs`, {
-            method: "POST", signal: ctrl.signal,
+            method: "POST", signal: ctrl.signal, credentials: "omit",
             headers: { "Content-Type": "application/json", Accept: "application/json" },
             body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: "" }),
           });
@@ -2003,7 +2019,7 @@
             await cacheSet(key, facets);
             read++;
           } catch (e) {}
-        }
+        } else await cacheSet(key + ":wait", []); // refused or unreachable: not asked again every 2 minutes
         await nap(WD_MAP_GAP_MS);
       }
       return { ok: true, read, refused, left: Math.max(0, todo.length - read) };

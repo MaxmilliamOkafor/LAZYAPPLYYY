@@ -194,6 +194,14 @@
   }
 
   let busy = false;
+  // One helper works at a time. The Field of Study search (often optional) held
+  // the page for 30-60 s while the required School and Skills boxes waited, and
+  // the job was left with them empty (28 Dec 2026: Citi twice, Caterpillar, 7
+  // IQVIA jobs). A helper with a required box to fill says so and goes first.
+  const RANK = { school: 1, list: 2, skills: 3 };
+  const claims = new Map();
+  const claim = (kind, wants) => { if (wants) claims.set(kind, Date.now()); else claims.delete(kind); };
+  const mustWait = (kind) => { for (const [k, at] of claims) if ((RANK[k] || 9) < (RANK[kind] || 9) && Date.now() - at < 9000) return true; return false; };
   const emptied = new WeakSet(); // source fields this script cleared
   async function check() {
     if (busy || !left("heardTry", 4)) return;
@@ -474,16 +482,16 @@
     return false;
   }
   async function schools() {
-    if (busy || !left("school", 4)) return;
-    // Only once the script has moved on (typed over 6 s ago, box not focused).
-    if (Date.now() - otherTyping < 3000) return;
-    const list = schoolFields().filter((f) => { const b = schoolBox(f); return b && typedSchool.has(b) && Date.now() - (typedAt.get(b) || 0) > 6000 && document.activeElement !== b; });
-    if (!list.length) return;
+    if (!left("school", 4)) return claim("school", false);
+    // Only once the script has moved on (box not focused, or long left alone).
+    const list = schoolFields().filter((f) => { const b = schoolBox(f); return b && typedSchool.has(b) && gaveUp.get(b) !== wantedSchool(b, -1) && Date.now() - (typedAt.get(b) || 0) > 3500 && (document.activeElement !== b || Date.now() - (typedAt.get(b) || 0) > 9000); });
+    claim("school", list.length > 0);
+    if (busy || !list.length || Date.now() - otherTyping < 3000) return;
     busy = true; count("school");
     try {
       const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && SCHOOL.test(l.textContent || ""); });
       for (const f of list) { await pickSchool(f, Math.max(0, all.indexOf(f))); await sleep(500); }
-    } catch (e) {} finally { busy = false; }
+    } catch (e) {} finally { busy = false; claim("school", false); }
   }
 
 
@@ -686,6 +694,7 @@
       if (seen.has(norm(q))) continue;
       seen.add(norm(q));
       if (otherTyping > started) break;
+      if (mustWait("fieldpick")) { tried.set(stepKey() + "|fieldpick|", Math.max(0, (tried.get(stepKey() + "|fieldpick|") || 1) - 1)); return clearSearch(box); }
       if (q === lookup) { hit = await searchFor(box, q, (o) => mine(o).find((x) => norm(label(x)) === norm(q)) || null); if (hit) break; continue; }
       hit = await searchFor(box, q, (o) => { const h = byFit(o); if (!h && !other) other = byOther(o); return h; }, (t) => fitText(t) || otherText(t));
       if (hit) break;
@@ -738,7 +747,7 @@
     return false;
   }
   async function fieldPicks() {
-    if (busy || !left("fieldpick", 4) || Date.now() - otherTyping < 3000) return;
+    if (busy || mustWait("fieldpick") || !left("fieldpick", 4) || Date.now() - otherTyping < 3000) return;
     const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
     if (!ed.length) return;
     const all = Array.from(document.querySelectorAll('[data-automation-id^="formField"]')).filter((f) => { const l = f.querySelector("label, legend"); return l && FIELD_LABEL.test(l.textContent || "") && fieldBox(f); });
@@ -757,6 +766,7 @@
         const e = (school && ed.find((x) => sameName(x.institution && typeof x.institution === "object" ? x.institution.name : x.institution, school))) || ed[all.indexOf(f)];
         await pickField(f, profileField(e));
         await sleep(500);
+        if (mustWait("fieldpick")) break;
       }
     } catch (e) {} finally { busy = false; }
   }
@@ -773,10 +783,32 @@
     if (!degreeSeen.has(btn)) { degreeSeen.set(btn, now); return false; }
     return now - degreeSeen.get(btn) >= 8000;
   }
+  // A degree picked for the other entry, or of another subject: the BSc shown
+  // as "M.S." at Citi, "Bachelor of Arts in Law" at Ankura (28 Dec 2026).
+  // What you pick yourself is left alone.
+  const LEVEL = (s) => { const t = norm(s); return /\b(master\w*|m ?sc|m ?s|m ?eng|m ?a|mba)\b/.test(t) ? 2 : /\b(bachelor\w*|b ?sc|b ?s|b ?eng|b ?a|undergraduate)\b/.test(t) ? 1 : 0; };
+  const userDegree = new WeakSet();
+  document.addEventListener("click", (e) => { if (!e.isTrusted || !e.target || !e.target.closest) return; const b = e.target.closest('button[id$="--degree"]'); if (b) userDegree.add(b); }, true);
+  function wrongDegree(f, btn) {
+    const id = /^education-(\d+)--degree$/.exec(btn.id || "");
+    const A = g.__lazyAnswers;
+    if (!id || !A || userDegree.has(btn)) return false;
+    const shown = (btn.textContent || "").trim();
+    const is = LEVEL(shown);
+    if (!is || (/\bmaster/i.test(shown) && /\bbachelor/i.test(shown))) return false;
+    const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+    const ids = Array.from(new Set(Array.from(document.querySelectorAll('[id^="education-"][id*="--"]')).map((x) => (/^education-(\d+)--/.exec(x.id) || [])[1]).filter(Boolean)));
+    const e = ids.length === ed.length ? ed[ids.indexOf(id[1])] : null;
+    const own = e && String((e.degree && typeof e.degree === "object" ? e.degree.degreeName : e.degree) || "");
+    if (!own || !LEVEL(own)) return false;
+    if (LEVEL(own) !== is) return true;
+    return /\b(laws?|arts)\b.*\b(in|of)\b|\bin (law|laws)\b/i.test(shown) && !/\b(laws?|arts)\b/i.test(own) && !A.degreePick(own, [shown]);
+  }
   function flaggedDropdowns() {
     const out = [];
     for (const f of document.querySelectorAll('[data-automation-id^="formField"]')) {
       const btn = f.querySelector('button[aria-haspopup="listbox"]');
+      if (btn && wrongDegree(f, btn)) { out.push({ f, btn, q: "Degree" }); continue; }
       if (!btn || !/^(select one|select|choose one)?$/i.test((btn.textContent || "").trim())) continue;
       let err = f.querySelector('[data-automation-id="errorMessage"], [id*="error"], [aria-invalid="true"]') || btn.getAttribute("aria-invalid") === "true";
       const lab = f.querySelector("label, legend");
@@ -794,7 +826,7 @@
   }
   async function dropdowns() {
     const A = g.__lazyAnswers;
-    if (busy || !A || Date.now() - lastTyping < 2500 || !left("list", 10)) return;
+    if (busy || mustWait("list") || !A || Date.now() - lastTyping < 2500 || !left("list", 10)) return;
     // Each question is opened at most 3 times a step: one the profile cannot
     // settle must not use up the tries of the others.
     const list = flaggedDropdowns().filter((x) => left("list", 3, x.btn.id || x.q));
@@ -823,6 +855,7 @@
           if (texts.length) log("warn", '"' + it.q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + texts.slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / "));
           continue;
         }
+        if (texts[i] === (it.btn.textContent || "").trim()) { try { it.btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} continue; }
         press(opts[i]);
         await sleep(600);
         log("info", '"' + it.q.slice(0, 80) + '" set to "' + texts[i].slice(0, 60) + '"');
@@ -1692,11 +1725,17 @@
     return list.map((x) => String((x && (x.skill || x.name)) || x || "").trim()).filter((x) => x && x.length < 40);
   }
   async function skills() {
-    if (busy || !left("skills", 2) || Date.now() - lastTyping < 2500) return;
+    if (!left("skills", 2)) return claim("skills", false);
     const mine = profileSkills();
     if (!mine.length) return;
-    for (const name of requiredErrors()) {
-      if (!SKILL_LABEL.test(labKey(name))) continue;
+    // Named by an error, or marked required (*): not only after Workday has
+    // refused the page.
+    const names = new Set([...requiredErrors()].filter((n) => SKILL_LABEL.test(labKey(n))));
+    for (const l of document.querySelectorAll('label, legend, [data-automation-id="formLabel"]')) if (/\*\s*$/.test(l.textContent || "") && SKILL_LABEL.test(labKey(l.textContent)) && visible(l)) names.add(String(l.textContent).replace(/\*\s*$/, "").trim());
+    const open = [...names].filter((n) => { const l = labelsFor(n)[0], f = l && formFieldFor(l); return f && !chosen(f); });
+    claim("skills", open.length > 0);
+    if (busy || mustWait("skills") || Date.now() - otherTyping < 2500) return;
+    for (const name of open) {
       const lab = labelsFor(name)[0];
       const f = lab && formFieldFor(lab);
       if (!f || chosen(f)) continue;
@@ -1707,8 +1746,9 @@
       const cap = Math.min(5, skillLimit(f.textContent) || skillLimit((f.parentElement || f).textContent) || 5);
       try {
         const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+        const from = Date.now();
         for (const sk of mine.slice(0, 12)) {
-          if (got.length >= cap) break;
+          if (got.length >= cap || (got.length && Date.now() - from > 15000) || Date.now() - from > 40000) break;
           const want = skillKey(sk);
           const before = new Set(options());
           box.focus();
@@ -1723,6 +1763,7 @@
             // "Python (Programming Language)" is Python: what a bracket adds
             // only says what kind of skill it is.
             hit = options().find((o) => skillKey(named(o)) === want) || options().find((o) => skillKey(named(o).replace(/\s*\([^()]*\)\s*$/, "")) === want);
+            if (!hit && noItems()) break;
             if (!hit) await sleep(300);
           }
           if (hit) { press(hit); got.push((hit.textContent || sk).trim()); await sleep(600); }
@@ -1731,7 +1772,7 @@
         }
         if (got.length) log("info", '"' + name.slice(0, 60) + '": added ' + got.length + " skills from your profile (" + got.join(", ").slice(0, 120) + ")");
         else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you');
-      } catch (e) {} finally { busy = false; }
+      } catch (e) {} finally { busy = false; claim("skills", false); }
     }
   }
 

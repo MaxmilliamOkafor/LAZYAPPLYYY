@@ -748,6 +748,15 @@
     if (!t) return "";
     ctx = ctx || {};
     { const a = textFacts(t, profile); if (a) return a; }
+    // "Are you based in Munich / Berlin, or would you be open to relocating
+    // there?" in a text box (Celonis, 28 Dec 2026: left empty, job lost).
+    if (RELOCATE.test(t) && /\b(open|willing|able|prepared|happy|consider\w*|would you|are you)\b/.test(t) && !/\b(assist\w*|support|package|costs?|expenses?|when|why|describe|explain)\b/.test(t)) {
+      const will = norm(STD.relocate) || norm(misc(profile).willingToRelocation);
+      const me = ((profile && profile.resume_data) || {}).personalInformation || {};
+      const home = [me.city, me.country].filter(Boolean).join(", ");
+      if (home && /^yes\b/.test(will)) return (/\b(based|located|live|living|reside)\b/.test(t) ? "I am based in " + home + ", and I am" : "Yes, I am") + " open to relocating.";
+      if (home && /^no\b/.test(will)) return "I am based in " + home + ", and I am not looking to relocate.";
+    }
     // The unit of the salary ("hourly or monthly?"): the one the form's amounts use.
     // "What is your base salary expectation (annual or monthly)?" asks for the
     // amount: "Annual" was typed there (22 Dec 2026, 8 Johnson & Johnson jobs).
@@ -1445,6 +1454,20 @@
   // The school entry a question sits in: the nearest part of the page that
   // names exactly one school of the profile, typed values included (Workday
   // keeps the school name in a text box, not in the page text).
+  const eduIds = (root) => new Set(Array.from((root && root.querySelectorAll && root.querySelectorAll('[id^="education-"][id*="--"]')) || []).map((x) => (/^education-(\d+)--/.exec(x.id) || [])[1]).filter(Boolean));
+  // Workday's entries are added in the order of the profile's schools.
+  function entryByPlace(q, ed) {
+    try {
+      const el = q && q.element;
+      if (!el) return null;
+      const own = /^education-(\d+)--/.exec(el.id || "");
+      const id = own ? own[1] : [...eduIds(el)][0] || (/^education-(\d+)--/.exec((el.closest && (el.closest('[id^="education-"]') || {}).id) || "") || [])[1];
+      if (!id) return null;
+      const all = [...eduIds(el.ownerDocument || document)];
+      const i = all.indexOf(id);
+      return i >= 0 && all.length <= ed.length ? ed[i] : null;
+    } catch (e) { return null; }
+  }
   function schoolEntry(q, ed) {
     const name = (e) => norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
     try {
@@ -1453,6 +1476,9 @@
         const vals = n.querySelectorAll ? Array.from(n.querySelectorAll("input, textarea")).map((x) => x.value || "").join(" ") : "";
         const t = (n.textContent || "") + " " + vals;
         if (t.length > 6000) break;
+        // Past this entry: the only school named there can be the other
+        // entry's (Citi, 28 Dec 2026: the BSc was set to "M.S.").
+        if (eduIds(n).size > 1) break;
         const all = " " + norm(t) + " ";
         const hits = ed.filter((e) => name(e) && all.includes(" " + name(e) + " "));
         if (hits.length === 1) return hits[0];
@@ -1464,7 +1490,7 @@
   function degreeAnswer(q, profile, opts) {
     const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
     const dn = (e) => norm(e.degree && typeof e.degree === "object" ? e.degree.degreeName || e.degree.degreeType : e.degree);
-    let entry = schoolEntry(q, ed);
+    let entry = schoolEntry(q, ed) || entryByPlace(q, ed);
     const lvl = (s) => { const m = /\bbac ?\+ ?(\d)\b/.exec(s) || /\b(?:niveau|level|isced|eqf|nfq|rqf)( level)? ?(\d)\b/.exec(s); if (!m) return 0; const n = Number(m[m.length - 1]); return /bac/.test(m[0]) ? (n >= 8 ? 3 : n >= 5 ? 2 : n >= 3 ? 1 : 0) : (n >= 8 ? 3 : n === 7 || (n === 9 && /nfq/.test(m[0])) ? 2 : n === 6 || (n === 8 && /nfq/.test(m[0])) ? 1 : 0); };
     const rank = (s) => (/\b(doctors?|phd|ph d|doctorate|doctoral|doctorat)\b/.test(s) ? 3 : /\b(masters?|msc|m sc|mba|ma|ms|m s|m a|meng|m eng|postgraduate|post graduate|master 2|m2)\b/.test(s) ? 2 : /\b(bachelors?|bsc|b sc|ba|bs|b s|b a|beng|b eng|undergraduate|licence)\b/.test(s) ? 1 : 0) || lvl(s);
     if (!entry) entry = ed.slice().sort((a, b) => rank(dn(b)) - rank(dn(a)))[0];
@@ -1474,6 +1500,14 @@
   // The option of a degree list that is the degree named ("Bachelor of Science
   // in Computer Science" -> "Bachelor's (B.A., B.S., B.B.A.)"), or null.
   function degreePick(want0, opts, level) {
+    // "Advanced University or College Diploma; Graduate or Master's Degree"
+    // (Stryker): the part that names the level is what is read.
+    if ((opts || []).some((o) => /;/.test(String(o)))) {
+      const LV = /\b(doctor\w*|ph\.? ?d|master\w*|bachelor\w*)\b/i;
+      const part = (o) => { const p = String(o).split(";").map((x) => x.trim()).filter((x) => LV.test(x)); return p.length === 1 ? p[0] : String(o); };
+      const parts = opts.map(part);
+      if (parts.some((x, i) => x !== String(opts[i]))) { const hit = degreePick(want0, parts, level); const i = hit == null ? -1 : parts.indexOf(hit); return i < 0 ? null : opts[i]; }
+    }
     const want = norm(want0);
     opts = (opts || []).filter((o) => o != null && String(o).trim() && !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
     const lvl = (s) => { const m = /\bbac ?\+ ?(\d)\b/.exec(s) || /\b(?:niveau|level|isced|eqf|nfq|rqf)( level)? ?(\d)\b/.exec(s); if (!m) return 0; const n = Number(m[m.length - 1]); return /bac/.test(m[0]) ? (n >= 8 ? 3 : n >= 5 ? 2 : n >= 3 ? 1 : 0) : (n >= 8 ? 3 : n === 7 || (n === 9 && /nfq/.test(m[0])) ? 2 : n === 6 || (n === 8 && /nfq/.test(m[0])) ? 1 : 0); };
@@ -1511,7 +1545,7 @@
     const ownWords = (o) => tidy(String(o).replace(/\([^()]*\)/g, " ")).split(" ").every((w) => !w || PLAIN.test(w) || (" " + want + " ").includes(" " + w + " "));
     const same = opts.filter((o) => rank(tidy(o)) === r && levels(tidy(o)) < 2 && !PARTIAL.test(tidy(o)));
     const only = same.filter((o) => { const k = optKinds(o); return k.length === 1 && mine.includes(k[0]) && ownWords(o); });
-    const listed = same.filter((o) => { const k = optKinds(o); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|,/i.test(o); });
+    const listed = same.filter((o) => { const k = optKinds(o); return k.length > 1 && mine.some((x) => k.includes(x)) && /\b(or|equivalent|e g|isced|level)\b|[,/]/i.test(o); });
     const general = same.filter((o) => !optKinds(o).length && (!/^(masters?|bachelors?|doctor)( s)? (of|in) /.test(tidy(o)) || ownWords(o)));
     const plain = (l) => l.find((o) => /^(master|bachelor|doctor(ate)?)s?( s)?( degree)?$/.test(tidy(o))) || l.find((o) => /\b(degree|master s|bachelor s)\b/.test(tidy(o))) || l[0];
     return only[0] || plain(general) || listed[0] || opts.find((o) => /^other( master s?)?( degree)?$/.test(tidy(o))) || null;

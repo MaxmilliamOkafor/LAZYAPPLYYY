@@ -7,7 +7,7 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 const L = ['Python Programming', 'Python', 'SQL', 'SQL Server', 'Data Analysis', 'Cloud Computing', 'Deep Learning Frameworks'];
 const page = (req) => `${req ? '<div data-automation-id="errorMessage">Error: The field Type to Add Skills is required and must have a value.</div>' : ''}
-<div data-automation-id="formField-skills" id="ff"><label for="sk">Type to Add Skills*</label><div id="pills"></div><input data-automation-id="searchBox" id="sk"></div>
+<div data-automation-id="formField-skills" id="ff"><label for="sk">Type to Add Skills${req ? '*' : ''}</label><div id="pills"></div><input data-automation-id="searchBox" id="sk"></div>
 <script>
 const L=${JSON.stringify(L)}; let lb=null; const box=document.getElementById('sk');
 function close(){ if(lb){lb.remove(); lb=null;} }
