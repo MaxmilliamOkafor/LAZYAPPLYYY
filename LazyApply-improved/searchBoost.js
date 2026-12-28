@@ -644,7 +644,7 @@
     if (CANADA_RE.test(r) && !/\b(usa|united states)\b/i.test(r)) return false;
     if (US_CODE_RE.test(r)) return true;
     const t = " " + norm(r) + " ";
-    if (/ (us|usa|united states|united states of america|u s a) /.test(t)) return true;
+    if (/ (us|usa|united states|united states of america|u s a|u s) /.test(t)) return true;
     return (
       US_STATE_NAMES.some((n) => n !== "washington" && n !== "new york" && n !== "georgia" && t.includes(" " + n + " ")) ||
       US_CITIES.some((c) => t.includes(" " + c + " ")) ||
@@ -785,9 +785,13 @@
     {
       // Each place on its own ("London; Austin, TX"): a US place ("Chelmsford
       // MA", "Dublin, CA") never counts for a European search.
-      for (const part of raws.flatMap((r) => r.split(/[;|]|\s\/\s/))) {
+      const parts = raws.flatMap((r) => r.split(/[;|]|\s\/\s/));
+      const usParts = loc.wantsUS ? [] : parts.filter(inUSA).map((x) => " " + norm(x) + " ");
+      for (const part of parts) {
         if (!loc.wantsUS && inUSA(part)) continue;
         const t = " " + mask(norm(part)) + " ";
+        // "Dublin" beside "Dublin, CA": the same American city, written twice.
+        if (SHARED_CITY_NAMES.has(t.trim()) && usParts.some((u) => u.includes(t))) continue;
         if ((elsewhere(part, loc) ? narrow : loc.terms).some((x) => t.includes(" " + x + " "))) return true;
       }
     }
@@ -868,11 +872,35 @@
   // Work Type "Remote" with a place chosen (e.g. Ireland): remote jobs there,
   // plus remote jobs open everywhere or across a wider region ("Remote",
   // "Remote - EMEA", "Europe (Remote)").
+  // A region that leaves the chosen place out ("Remote - APAC", "Americas
+  // Remote", "Customer Success Manager (Remote, LatAm)" for Ireland) is not open there.
   const OPEN_REGION_RE = /^(remote|fully remote|anywhere|worldwide|global|international|emea|europe|eu|european union|apac|americas|north america|latam|uk ireland|uk and ireland|uk ie|ireland uk)?$/;
-  function remoteOpenTo(job) {
-    const texts = (job.locations || []).concat(job.pathPlace ? [job.pathPlace] : []).map(norm).filter(Boolean);
+  const REGION_NAMES = [
+    ["europe", /\b(emea|europe|eu|european union|dach|nordics|benelux|uk ireland|uk and ireland|uk ie|ireland uk)\b/],
+    ["north", /\b(americas|north america|namer|usa|united states|canada)\b/],
+    ["latam", /\b(americas|latam|latin america|south america|brazil|mexico|argentina|colombia)\b/],
+    ["apac", /\b(apac|asia|asia pacific|anz|australia|india|japan|singapore|philippines)\b/],
+  ];
+  const regionsIn = (t) => REGION_NAMES.filter(([, re]) => re.test(t)).map(([n]) => n);
+  function openTo(raw, loc) {
+    const t = norm(raw);
+    const named = regionsIn(t);
+    if (/\b(US|U\.S\.?)(?![\w.])/.test(String(raw || "")) && !named.includes("north")) named.push("north");
+    if (!named.length || !loc) return true;
+    const mine = new Set(regionsIn(loc.terms.concat(loc.regions).join(" , ")));
+    if (loc.euro) mine.add("europe");
+    if (loc.wantsUS) mine.add("north");
+    return !mine.size || named.some((n) => mine.has(n));
+  }
+  function remoteOpenTo(job, loc) {
+    const texts = (job.locations || []).concat(job.pathPlace ? [job.pathPlace] : []).filter((x) => norm(x));
+    if (!openTo(job.title, loc)) return false;
     if (!texts.length) return !!job.remote;
-    return texts.some((t) => OPEN_REGION_RE.test(t.replace(/\b(remote|fully|only|based|home|work from|wfh|first|friendly)\b/g, " ").replace(/\s+/g, " ").trim()));
+    // "Remote | United States": remote in the United States. A bare "Remote" beside
+    // a place in another country is not open here ("Remote - EMEA" beside one is).
+    const abroad = loc && texts.some((x) => elsewhere(x, loc));
+    const bare = (x) => !regionsIn(norm(x)).length && !/\b(anywhere|worldwide|global|international)\b/.test(norm(x));
+    return texts.some((x) => openTo(x, loc) && !(abroad && bare(x)) && OPEN_REGION_RE.test(norm(x).replace(/\b(remote|fully|only|based|home|work from|wfh|first|friendly)\b/g, " ").replace(/\s+/g, " ").trim()));
   }
 
   // ---------------------------------------------------------------- time --
@@ -2855,7 +2883,7 @@
       const place = String(j.location || "").trim() || (loc ? String(j.description || "").trim() : "");
       if (loc && !place) return false;
       const job = { title: j.title || "", locations: place ? [place] : [], remote: REMOTE_RE.test(norm(place)), type: j.employment_type || "" };
-      if (loc && place && !locationMatches(job.locations, job.remote, loc) && !(remoteWanted && job.remote && remoteOpenTo(job))) return false;
+      if (loc && place && !locationMatches(job.locations, job.remote, loc) && !(remoteWanted && job.remote && remoteOpenTo(job, loc))) return false;
       return filtersAllow(job, f);
     });
   }
@@ -3038,7 +3066,9 @@
   //  3. Workday, iCIMS, Workable and the job database, at the same time.
   // searchJobs() with q.stream takes what is new since the last call.
   const SEARCH_MS = 480000; // a search reads the sites for at most this long
-  const ABANDON_MS = 30000; // nobody asked for its jobs: it stops
+  // Nobody asked for its jobs: it stops. A page drawing thousands of job cards,
+  // or a computer short of memory, can be silent for well over 30 seconds.
+  const ABANDON_MS = 120000;
   const SITE_AT_ONCE = { greenhouse: 40, ashby: 40, lever: SLOW_CONCURRENCY, rippling: 4 };
   function openSearch(q) {
     const started = Date.now();
@@ -3062,7 +3092,7 @@
     const known = new Set((q.excludeUrls || []).map(jobKey));
     const limit = Math.max(1, Math.min(MAX_RESULTS, Number(q.limit) || 100));
     const tix = buildTitleIndex(titles);
-    const st = { read: 0, unread: 0, boards: 0, done: !titles.length, stopped: false, touched: started, firstAt: 0, timing: {} };
+    const st = { id: Math.random().toString(36).slice(2), out: [], read: 0, unread: 0, boards: 0, done: !titles.length, stopped: false, touched: started, firstAt: 0, timing: {} };
     const ready = []; // found, not handed over
     const seen = new Set();
     const perCompany = new Map();
@@ -3071,7 +3101,7 @@
     let used = asked;
     const waiters = new Set();
     const wake = () => { for (const w of [...waiters]) w(); };
-    const over = () => st.stopped || Date.now() > deadline || (Date.now() - st.touched > ABANDON_MS && (st.stopped = true));
+    const over = () => st.stopped || Date.now() > deadline || (Date.now() - st.touched > ABANDON_MS && (st.stopped = st.abandoned = true));
 
     // Jobs already applied to, and companies whose application limit is
     // reached (appliedMemory.js), unless the user unticked it.
@@ -3096,7 +3126,7 @@
       filtersAllow(j, flt) &&
       ((j.locFiltered && !(loc && j.locations.length === 1 && elsewhere(j.locations[0], loc))) ||
         locationMatches(j.pathPlace ? j.locations.concat(j.pathPlace) : j.locations, j.remote, loc) ||
-        (remoteWanted && j.remote && remoteOpenTo(j)));
+        (remoteWanted && j.remote && remoteOpenTo(j, loc)));
     const scoreOf = (j) => {
       let best = 0;
       for (const m of candidateTitles(tix, j)) best = Math.max(best, matchScore(j, m));
@@ -3375,8 +3405,10 @@
     // minutes or hours: such jobs count only once the window is a whole day.
     const dayInside = (p, w) => w >= DAY && p.j.dayPrecision && (p.j.ageDays || 0) <= Math.max(0, Math.floor(w / DAY) - 1);
     /** Jobs found since the last call; waits up to waitMs for some. */
-    st.take = async (waitMs) => {
+    st.take = async (waitMs, got) => {
       st.touched = Date.now();
+      // An answer that came too late never reached the page: those jobs again.
+      if (got && got.id === st.id && got.n < st.out.length) return report(st.out.slice(got.n));
       const until = Date.now() + (Number(waitMs) || 0);
       const some = () => (subDay && !st.done ? ready.some((p) => !p.held && inside(p, asked)) : st.done ? ready.length > 0 : ready.some((p) => !p.held));
       while (!st.done && !some() && Date.now() < until) {
@@ -3433,7 +3465,11 @@
         toDashboardJob(p.j, handed + i + 1, loc && p.j.locFiltered && !locationMatches(shownPlace(p.j), p.j.remote, loc) ? placeLabel : "", p.text ? `Mentions "${p.text}"` : skillNote(p.j, titles), loc)
       );
       handed += jobs.length;
-      return {
+      for (const j of jobs) st.out.push(j);
+      return report(jobs);
+    };
+    const report = (jobs) => ({
+        search: { id: st.id, n: st.out.length },
         jobs,
         matched: total,
         leftOut: { applied: leftOut.applied.size, limit: leftOut.limit.size },
@@ -3445,8 +3481,7 @@
         partial: !st.done && handed < limit,
         timing: { ...st.timing, first: st.firstAt, texts: textRead, newBoards: boardsDone.size, wdLeft: st.wdLeft, wdRate: Math.round(wdPace.rate * 10) / 10, wdOk: wdStats.ok, wdRefused: wdPace.refused },
         window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
-      };
-    };
+    });
     st.stop = () => { st.stopped = true; };
     st.end = () => { st.stopped = true; st.done = true; st.ended = true; wake(); };
     return st;
@@ -3458,14 +3493,17 @@
     try { if (q && Array.isArray(q.locations) && q.locations.length && typeof chrome !== "undefined" && chrome.storage) chrome.storage.local.set({ lazyLastSearchPlace: q.locations.join(" | ").slice(0, 300) }); } catch (e) {}
     if (q.stream) {
       let st = streams.get(q.stream);
-      if (!st || (st.stopped && !st.done && !st.ended)) {
+      // Stopped because the page went quiet, and now it asks again: it goes on
+      // (it used to be reported as finished, far short of the target).
+      if (!st || (st.stopped && !st.ended && (!st.done || st.abandoned))) {
+        if (st) streams.delete(q.stream);
         // A new search replaces the ones nobody is reading any more.
         for (const [k, x] of streams) if (x.done || Date.now() - x.touched > ABANDON_MS) { x.stop(); streams.delete(k); }
         st = openSearch(q);
         streams.set(q.stream, st);
         if (streams.size > 5) { const k = streams.keys().next().value; streams.get(k).stop(); streams.delete(k); }
       }
-      return st.take(Math.max(0, Math.min(20000, Number(q.waitMs) || 0)));
+      return st.take(Math.max(0, Math.min(20000, Number(q.waitMs) || 0)), q.got);
     }
     // Everything at once (tests): waits for the sites, or the time given.
     const budget = Math.max(1000, Number(q.budgetMs) || TOTAL_BUDGET_MS);
@@ -3501,7 +3539,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst },
+    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst },
   };
 
   // Background wiring: requests forwarded from the dashboard page.

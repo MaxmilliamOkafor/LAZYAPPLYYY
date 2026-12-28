@@ -16,7 +16,13 @@
   if (window.__lazyApplySearchBoost) return;
   window.__lazyApplySearchBoost = true;
 
-  const SEARCH_RE = /\/lazyapplyv2\/job-search-v3(\?|$)/i;
+  // Since late December 2026 the dashboard asks "job-search-pipe" first, and
+  // "job-search-v3" only when that one fails. The new address reads 12 job
+  // titles at most and one place, and ends the search when they give nothing:
+  // a long list came back as "No jobs found". Every search goes through here,
+  // whichever address is asked, and is sent on to the one that takes any list.
+  const SEARCH_RE = /\/lazyapplyv2\/job-search-(?:v3|pipe)(\?|$)/i;
+  const serverUrl = (u) => String(u).replace(/\/job-search-pipe(?=\?|$)/i, "/job-search-v3");
   const rawFetch = typeof window.fetch === "function" ? window.fetch.bind(window) : null;
   // Time budget (ms) of each search round: first jobs in ~10 s, then further
   // rounds while job boards are still loading (a cold start needs several).
@@ -169,6 +175,7 @@
   // 10, fewer while the server is refusing requests (then back up).
   const SERVER_PARALLEL = 10;
   const SERVER_PARALLEL_MIN = 2;
+  const SERVER_DOWN_AFTER = 20; // failed requests in a row
   // The dashboard stopped asking (search closed or replaced): stop sending.
   const ABANDONED_MS = 3 * 60000;
   // No time limit on the server side either: a keyword group is finished when
@@ -252,6 +259,11 @@
   function widenRequest(body) {
     try {
       const b = JSON.parse(body);
+      // "Job Sites" in the dashboard's Additional Filters (sent to the new address only).
+      const sites = (Array.isArray(b.sites) ? b.sites : []).map((x) => String(x || "").toLowerCase().replace(/[^a-z]/g, "")).filter(Boolean);
+      delete b.sites;
+      Object.defineProperty(b, "__sites", { value: sites.length ? new Set(sites) : null, enumerable: false });
+      Object.defineProperty(b, "__page", { value: Number(b.page) || 0, enumerable: false }); // b.page changes with the keyword groups
       const places = pickedPlaces(b);
       if (places.length > 1) {
         b.locations = places;
@@ -291,6 +303,45 @@
     }
   }
 
+  // How many jobs the extension's own search may collect: more than the target
+  // (some are dropped as repeats), always above it. A flat 5000 kept "Target
+  // 5000 jobs" and "Target 10000 jobs" from ever being reached.
+  const searchLimit = (target) => Math.min(20000, Math.max(500, Math.min(target * 6, 5000), Math.ceil(target * 1.5)));
+
+  // The dashboard asks for a limited number of pages (20 for "Target 50 jobs",
+  // 30 for 100...), then ends the search however many jobs it has.
+  const pagesAllowed = (target) => Math.max(Math.ceil(target / 5) + 10, Math.ceil(target / 10) + 15);
+  const PACE_MS = 30000; // longest a page waits to be full enough
+  // Pages carrying one or two jobs each used that number up while the sites
+  // were still being read: a page waits until it holds its share of what is
+  // still missing. The last page waits for the end of the search.
+  async function pacePage(req) {
+    const s = startBoost(req);
+    if (!s || req.__more || s.stopNext) return;
+    const target = Number(req.totalNeeded) || 50;
+    const left = pagesAllowed(target) - (Number(req.__page) || 0);
+    const missing = target - (s.sent || 0);
+    if (missing <= 0) return;
+    const need = left <= 1 ? missing : Math.ceil(missing / left);
+    const until = Date.now() + (left <= 1 ? HOLD_MS : PACE_MS);
+    while (stillReading(s) && !s.stopNext && waitingCount(s) < need && Date.now() < until && !(req.__gone && req.__gone())) {
+      s.lastAsk = Date.now();
+      if (s.lastReq && !s.prefetching && groupsOpen(s.lastReq)) pump(s);
+      await new Promise((r) => setTimeout(r, HOLD_POLL_MS));
+    }
+  }
+  // Jobs in hand that the dashboard was not given yet.
+  function waitingCount(s) {
+    let n = 0;
+    for (const j of s.jobs) { const k = keyOf(j); if (k && !s.delivered.has(k) && !s.serverSeen.has(k)) n++; }
+    for (const j of s.pending) { const k = keyOf(j); if (k && autofillSupported(j) && !s.delivered.has(k) && !s.serverSeen.has(k)) n++; }
+    return n;
+  }
+  // Still reading: company job sites, or keyword groups on LazyApply's server.
+  function stillReading(s) {
+    return !!(s.running || s.prefetching > 0 || (s.lastReq && groupsOpen(s.lastReq) && !(s.pumpFails >= 3 && !s.pumpOk)));
+  }
+
   function startBoost(req) {
     if (!req) return null;
     const sid = req.searchSessionId || "no-session";
@@ -302,7 +353,7 @@
         timeFilter: req.__timeFilter || req.timeFilter || (req.filtersForBackend && req.filtersForBackend.timeFilter) || "",
         companiesToExclude: Array.isArray(req.companiesToExclude) ? req.companiesToExclude : String(req.companiesToExclude || "").split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean),
         filters: pickFilters(req.filtersForBackend),
-        limit: Math.min(5000, Math.max(500, (Number(req.totalNeeded) || 50) * 6)),
+        limit: searchLimit(Number(req.totalNeeded) || 50),
       };
       // The job tabs skip these companies too, whatever list the job came from.
       try { if (query.companiesToExclude.length && typeof chrome !== "undefined" && chrome.storage) chrome.storage.local.set({ lazySkipFromSearch: query.companiesToExclude.slice(0, 500) }); } catch (e) {}
@@ -313,8 +364,9 @@
       const streamId = TAG + ":" + sid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2, 8);
       const run = (round) => {
         const budget = BOOST_ROUNDS[Math.min(round, BOOST_ROUNDS.length - 1)];
-        s.running = askExtension("search", { ...query, stream: streamId, waitMs: budget }, budget + 20000).then((r) => {
+        s.running = askExtension("search", { ...query, stream: streamId, waitMs: budget, got: s.got || null }, budget + 20000).then((r) => {
           if (r && r.ok && Array.isArray(r.jobs)) {
+            if (r.search) s.got = r.search; // received up to here
             if (r.window || !s.window) s.window = r.window || null;
             if (r.window) {
               // Each round reports the window it used (an early, incomplete
@@ -333,7 +385,7 @@
             let fresh = 0;
             for (const j of r.jobs) {
               const k = keyOf(j);
-              if (k && !seen.has(k) && autofillSupported(j) && siteOn(j)) {
+              if (k && !seen.has(k) && autofillSupported(j) && siteOn(j) && (!req.__sites || req.__sites.has(platformOf(j)))) {
                 seen.add(k);
                 s.jobs.push(j);
                 fresh++;
@@ -616,7 +668,45 @@
     return out;
   }
 
+  // The dashboard ends the search ("No jobs found") after two empty pages in a
+  // row, even when told more are coming. A page with nothing to show is held
+  // until there is something, or until every site has been read.
+  // A page made here, not by LazyApply's server: it says nothing about how
+  // much a keyword group still holds there.
+  const OWN_PAGE = JSON.stringify({ jobs: [], pagination: { has_more_pages: true } });
+  const HOLD_MS = 2 * 60000; // longest wait without one new job
+  const HOLD_POLL_MS = 300;
   async function mergeResponse(text, req) {
+    await pacePage(req);
+    let out = await mergeOnce(text, req);
+    const until = Date.now() + HOLD_MS;
+    for (;;) {
+      let d = null;
+      try { d = JSON.parse(out); } catch (e) {}
+      if (!d || !Array.isArray(d.jobs) || d.jobs.length || !(d.pagination && d.pagination.has_more_pages)) return out;
+      const s = startBoost(req);
+      if (!s || s.stopNext || (req.__gone && req.__gone())) return out;
+      const reading = () => stillReading(s);
+      const news = () => undelivered(s) || freshPending(s);
+      // Nothing left to wait for: the next page asked decides (its own server page, or the end).
+      if (!reading() && !news()) return out;
+      while (reading() && !news()) {
+        if (Date.now() > until || (req.__gone && req.__gone())) break;
+        s.lastAsk = Date.now(); // the dashboard is still waiting for this page
+        if (s.lastReq && !s.prefetching && groupsOpen(s.lastReq)) pump(s);
+        await new Promise((r) => setTimeout(r, HOLD_POLL_MS));
+      }
+      if (req.__gone && req.__gone()) { s.stopNext = true; return out; }
+      if (Date.now() > until) {
+        // Minutes without one new job: the search ends here, and says so.
+        s.quiet = QUIET_PAGES_TO_STOP;
+        s.heldOut = true;
+      }
+      out = await mergeOnce(OWN_PAGE, req);
+    }
+  }
+
+  async function mergeOnce(text, req) {
     let data;
     try {
       data = JSON.parse(text);
@@ -711,7 +801,7 @@
         );
       }
     }
-    serverJobs = serverJobs.filter((j) => autofillSupported(j) && siteOn(j));
+    serverJobs = serverJobs.filter((j) => autofillSupported(j) && siteOn(j) && (!req.__sites || req.__sites.has(platformOf(j))));
     // Day, week, month and year windows: a server job dated before the window is dropped.
     const winMs = WINDOWS[String((req && req.__timeFilter) || "").toLowerCase()];
     if (winMs && !subDay) {
@@ -762,7 +852,7 @@
       }
     }
     const rot = req && req.__rotation;
-    if (rot) notePage(rot.r, rot.idx, s, data);
+    if (rot && text !== OWN_PAGE) notePage(rot.r, rot.idx, s, data);
     const groupsLeft = !!(rot && rot.r.done.some((d) => !d));
     let newFromServer = 0;
     for (const j of serverJobs) {
@@ -799,7 +889,10 @@
     for (const j of room > 0 ? extra : []) {
       const k = keyOf(j);
       const sj = sameJob(j);
-      if (!k || have.has(k) || s.serverSeen.has(k) || s.deliveredSame.has(sj) || candSame.has(sj)) continue;
+      if (!k || have.has(k) || s.serverSeen.has(k)) continue;
+      // The same job under another link is not waiting to be shown any more
+      // (counted as waiting, it made every next page an empty one).
+      if (s.deliveredSame.has(sj) || candSame.has(sj)) { s.delivered.add(k); continue; }
       cand.push(j);
       have.add(k);
       candSame.add(sj);
@@ -819,8 +912,9 @@
     // 3. Stop the search once nothing new is coming, instead of letting the
     //    dashboard ask the server for dozens more pages to reach the target.
     const serverBusy = groupsLeft || s.prefetching > 0 || s.pending.length > 0;
-    if (!add.length && !newFromServer && !s.running && !serverBusy) s.quiet++;
+    if (!add.length && !newFromServer && ((!s.running && !serverBusy) || s.heldOut)) s.quiet++;
     else s.quiet = 0;
+    s.heldOut = false;
 
     data.jobs = picked;
     if (typeof data.total_jobs === "number") data.total_jobs = data.jobs.length;
@@ -880,12 +974,21 @@
   const origSend = XHR.send;
 
   XHR.open = function (method, url) {
+    const args = [...arguments];
     try {
-      this.__boost = String(method).toUpperCase() === "POST" && SEARCH_RE.test(String(url)) ? { url: String(url), headers: {} } : null;
+      this.__boost = String(method).toUpperCase() === "POST" && SEARCH_RE.test(String(url)) ? { url: serverUrl(url), headers: {} } : null;
+      if (this.__boost) args[1] = this.__boost.url;
     } catch (e) {
       this.__boost = null;
     }
-    return origOpen.apply(this, arguments);
+    return origOpen.apply(this, args);
+  };
+
+  // The search was cancelled (a new one started, or the page was left).
+  const origAbort = XHR.abort;
+  XHR.abort = function () {
+    if (this.__boost) this.__boost.gone = true;
+    return origAbort.apply(this, arguments);
   };
 
   const origSetHeader = XHR.setRequestHeader;
@@ -959,10 +1062,15 @@
   function notePage(r, idx, s, res) {
     const jobs = (res && Array.isArray(res.jobs) && res.jobs) || [];
     const more = !!(res && res.pagination && res.pagination.has_more_pages);
-    const fresh = jobs.some((j) => {
+    // Every job the server sent counts as seen, also those that do not fit the
+    // search (they were asked for again without end).
+    s.serverSent = s.serverSent || new Set();
+    let fresh = false;
+    for (const j of jobs) {
       const k = keyOf(j);
-      return k && !s.serverSeen.has(k) && !s.delivered.has(k);
-    });
+      if (k && !s.serverSent.has(k) && !s.serverSeen.has(k) && !s.delivered.has(k)) fresh = true;
+      if (k) s.serverSent.add(k);
+    }
     r.stale = r.stale || r.chunks.map(() => 0);
     r.stale[idx] = fresh ? 0 : r.stale[idx] + 1;
     if ((!jobs.length && !more) || r.stale[idx] >= STALE_PAGES_PER_GROUP) r.done[idx] = true;
@@ -986,6 +1094,7 @@
     const all = req.__allTitles || [];
     while (
       !s.stopNext &&
+      !(req.__gone && req.__gone()) && // the search was cancelled
       !(s.pumpFails >= 3 && !s.pumpOk) &&
       s.prefetching < (s.parallel || SERVER_PARALLEL) &&
       r.done.some((d) => !d) &&
@@ -1009,11 +1118,20 @@
             // dashboard's own requests instead of giving them up.
             if (++r.fail[idx] >= 3 && s.pumpOk) r.done[idx] = true;
             else r.page[idx] = Math.min(r.page[idx], page);
+            // It worked, then stopped answering altogether: the search goes on
+            // without it instead of asking hundreds of groups three times each.
+            s.failRow = (s.failRow || 0) + 1;
+            if (s.failRow >= SERVER_DOWN_AFTER && s.pumpOk) {
+              r.done.fill(true);
+              s.serverDown = true;
+              dbg("warn", "LazyApply's server stopped answering (" + s.failRow + " requests in a row): going on with the extension's own search");
+            }
             s.backoffUntil = Date.now() + 3000;
             s.parallel = Math.max(SERVER_PARALLEL_MIN, (s.parallel || SERVER_PARALLEL) - 3);
             return;
           }
           s.pumpOk = true;
+          s.failRow = 0;
           s.parallel = Math.min(SERVER_PARALLEL, (s.parallel || SERVER_PARALLEL) + 1);
           notePage(r, idx, s, res);
           for (const j of res.jobs) s.pending.push(j);
@@ -1033,6 +1151,7 @@
     const widened = widenRequest(body);
     ctx.req = widened.json;
     if (ctx.req) Object.defineProperty(ctx.req, "__send", { value: sender(ctx.url, ctx.headers), enumerable: false });
+    if (ctx.req) Object.defineProperty(ctx.req, "__gone", { value: () => !!ctx.gone, enumerable: false });
     const s = startBoost(ctx.req); // runs alongside the server request
     // Many keywords: the extension's own steady stream of keyword-group
     // requests does all the server work, so this page is answered from the
@@ -1056,7 +1175,7 @@
     const respond = async (handler) => {
       if (!s || !ctx.req) return false;
       answered = true;
-      const text = await mergeResponse(JSON.stringify({ jobs: [], pagination: { has_more_pages: true } }), ctx.req).catch(() => null);
+      const text = await mergeResponse(OWN_PAGE, ctx.req).catch(() => null);
       if (!text) return false;
       answer(xhr, text);
       try {
@@ -1121,6 +1240,7 @@
         if (!ended()) await sleep(EARLY_GRACE_MS);
         let idle = 0;
         while (!done()) {
+          if (ctx.gone) { s.stopNext = true; return; }
           if (ended() || undelivered(s) || freshPending(s)) return respond(handler);
           // Nothing new is coming from anywhere but this request: stop waiting
           // on it after a short while (a late reply still joins the next batch).
@@ -1179,8 +1299,10 @@
       if (method !== "POST" || !SEARCH_RE.test(String(url || "")) || !init || typeof init.body !== "string") {
         return origFetch.apply(this, arguments);
       }
+      const target = serverUrl(url);
       const widened = widenRequest(init.body);
       if (widened.json) {
+        Object.defineProperty(widened.json, "__gone", { value: () => !!(init.signal && init.signal.aborted), enumerable: false });
         let hdrs = {};
         try {
           const H = init.headers;
@@ -1188,7 +1310,7 @@
           else if (Array.isArray(H)) H.forEach(([k, v]) => (hdrs[k] = v));
           else if (H) hdrs = { ...H };
         } catch (e) {}
-        Object.defineProperty(widened.json, "__send", { value: sender(String(url), hdrs), enumerable: false });
+        Object.defineProperty(widened.json, "__send", { value: sender(target, hdrs), enumerable: false });
       }
       startBoost(widened.json);
       try {
@@ -1196,7 +1318,7 @@
       } catch (e) {}
       const fallback = async (res) => {
         try {
-          const text = await mergeResponse(JSON.stringify({ jobs: [], pagination: { has_more_pages: true } }), widened.json);
+          const text = await mergeResponse(OWN_PAGE, widened.json);
           return new Response(text, { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } });
         } catch (e) {
           if (res) return res;
@@ -1205,7 +1327,7 @@
       };
       let res;
       try {
-        res = await origFetch.call(this, input, { ...init, body: widened.text });
+        res = await origFetch.call(this, typeof input === "string" || target !== url ? target : input, { ...init, body: widened.text });
       } catch (e) {
         if (!widened.json) throw e;
         return fallback(null);
