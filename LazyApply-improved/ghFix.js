@@ -115,7 +115,6 @@
     const county = countyOf(me);
     const queries = Array.from(new Set([typed, city].filter(Boolean))).map((q) => [q, city]);
     if (county && norm(county) !== norm(city) && (!me.city || norm(city) === norm(me.city))) queries.push([[county, me.country].filter(Boolean).join(", "), county], [county, county]);
-    if (town && town !== norm(city) && norm(city) === norm(home)) queries.push([me.city, me.city]);
     for (const [q, city] of queries) {
       typeInto(input, q);
       let opts = await waitOptions(input, 5000);
@@ -711,13 +710,13 @@
     });
     if (!inp) return;
     const pi = (profile().resume_data || {}).personalInformation || {};
-    const city = homeOf(pi), town = String(pi.city || "").trim(), county = String(pi.state || "").trim(), country = norm(pi.country || "");
+    const city = homeOf(pi), county = String(pi.state || "").trim(), country = norm(pi.country || "");
     if (!city && !county) return false;
     ashTries++;
     const held = assisting;
     assisting = true;
     try {
-      for (const q of Array.from(new Set([city, city && county && norm(city) !== norm(county) ? city + ", " + county : "", county, town].filter(Boolean)))) {
+      for (const q of Array.from(new Set([city, city && county && norm(city) !== norm(county) ? city + ", " + county : "", county].filter(Boolean)))) {
         const before = new Set(document.querySelectorAll('[role="option"]'));
         inp.focus();
         nativeSet(inp, q);
