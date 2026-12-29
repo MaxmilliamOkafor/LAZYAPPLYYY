@@ -215,6 +215,9 @@
   }
 
   // "Have you previously worked for X?" / "Are you currently an employee of X?"
+  const THERE_Q = /\b(?:have|are|were) you\b.{0,60}\b(?:(?:been )?employed(?: by| at| with)?\b|(?:former|regular|previous|past|current|contingent|contract|temporary)\b.{0,60}\b(?:employee|worker|contractor)\b|worked (?:for|at)\b)/;
+  const THERE_NOT = /\b(relatives?|family member|spouse|partner of|government|public (?:sector|official|body)|auditors?|competitors?|big (?:4|four)|clients? of|dismissed|terminated|redundant|non compete|years? of experience|industry|sector|remotely|shifts?)\b/;
+  const THERE_NAME = /\b(?:for|by|at|of|companies\??:|entities\??:)\s+(?:[a-z(]+[ ,]+){0,10}[A-Z][\w&.'’-]+/;
   const PREV_EMP = /\b(previously|ever|before|formerly|in the past|prior)\b.{0,40}\b(worked|been employed|employed|work)\b|\b(worked|been employed)\b.{0,40}\b(before|previously|in the past)\b|\b(former|ex) (employee|staff)\b/;
   const CUR_EMP = /\b(are you|currently)\b.{0,25}\b(an? )?(current )?(employee|employed|working)\b.{0,12}\b(of|at|by|with|for)\b/;
   /* An employer under every name a form uses (28 Dec 2026): "Citigroup Inc" on the CV was
@@ -987,6 +990,12 @@
     }
     return top;
   }
+  const CITIZEN_LIST_Q = /^(please )?(select |state |list |choose |indicate |enter )?(all )?(of )?(your )?(current )?(citizenship|nationalit)(?!.*\b(birth|born|primary|main|first|second|secondary|additional|dual|other)\b)/;
+  // Every option that is one of your citizenships, in the order you hold them.
+  function citizenOptions(options, profile) {
+    return citizenships(profile).map((c) => options.find((o) => norm(o).length < 40 && !/\b(virgin|minor outlying)\b/.test(norm(o)) && (canon(norm(o)) === c || countryNamed(norm(o)) === c))).filter(Boolean);
+  }
+  const everyCitizenship = (question, options, profile) => (CITIZEN_LIST_Q.test(norm(question)) ? citizenOptions(options, profile) : []);
   function profileFacts(question, t, profile, jobPlace, real) {
     // Relationships, conflicts, contracts, courts, agreements to be bound: never here.
     if (/\b(relationships?|relatives?|related to|conflicts?|arbitration|bankrupt\w*|convict\w*|criminal|debarred|dismissed|discharged|non ?compet\w*|covenant)\b/.test(t)) return null;
@@ -1058,6 +1067,12 @@
     }
     // Worked there before: the profile's own list of employers says so.
     if (hist.length) {
+      // Asked in many words ("a regular employee or contingent worker for IQVIA
+      // ... or any company in the Quintiles family", "employed by or contracted
+      // through an agency for ... Marsh, Mercer"): a named company that is not
+      // one of your employers is a No, whatever the AI said.
+      const raw = String(question).replace(/\s+/g, " ").trim();
+      if (list && THERE_Q.test(t) && !THERE_NOT.test(t) && THERE_NAME.test(raw)) return hist.some((w) => w.name.length > 1 && ((" " + t + " ").includes(" " + w.name + " ") || (w.name.split(" ")[0].length > 3 && (" " + t + " ").includes(" " + w.name.split(" ")[0] + " ")))) ? YES2(real) || null : NO2(real) || null;
       const wh = /\bwhile (working|employed) (?:at|for|by) (.{2,40})$/.exec(t);
       if (list && wh && !hist.some((w) => (" " + wh[2] + " ").includes(" " + w.name + " "))) return NO2(real) || null;
       if (HAS_JOB_Q.test(t) && !NOT_HISTORY.test(t) && !toolAsked(t) && /\b(have you|did you|were you|former)\b/.test(t) && /\b(for|at|by|with|employee|worker)\b/.test(t)) {
@@ -1117,8 +1132,13 @@
       if (names.includes(home) || (inEU && /\b(eu|eea|european union|europe|emea)\b/.test(n))) return plain("yes");
       if (names.length || (home !== "united states" && home !== "canada" && (STATES.some((s) => s !== "georgia" && n.includes(" " + s + " ")) || /\b(states?|provinces?)\b/.test(n))) || (!inEU && /\b(eu|eea|european union)\b/.test(n))) return plain("no");
     }
+    // "Select your citizenship(s) (both present and past)" over a list of countries
+    // (Isar Aerospace, 29 Dec 2026): yours; ghFix.js adds the others.
+    if (!list && real.length > 3 && CITIZEN_LIST_Q.test(t) && mine.length) { const a = citizenOptions(real, profile)[0]; if (a) return a; }
+    // "Are you severely disabled?" with only "Disabled" and "No selection": nothing is claimed.
+    if (/\bdisabled\b|\bdisabilit/.test(t) && real.length === 2 && real.some((o) => /^(severely )?disabled$/.test(norm(o)))) { const a = real.find((o) => /^(no selection|not specified|none|not disabled)$/.test(norm(o))); if (a) return a; }
     // The truth of the application itself.
-    if (list && /^(please confirm|by (selecting|checking|clicking) yes,? ?(i|you)?|i (certify|confirm|declare))\b.{0,140}\b(information|answers|details)\b.{0,100}\b(true|accurate|correct|complete)\b/.test(t) && !/\b(not|false)\b.{0,20}\b(true|accurate)\b/.test(t)) return YES2(real) || null;
+    if (list && /^(please confirm|by (selecting|checking|clicking) yes,? ?(i|you)?|i (hereby |solemnly )?(certify|confirm|declare))\b.{0,140}\b(information|answers|details)\b.{0,100}\b(true|accurate|correct|complete)\b/.test(t) && !/\b(not|false)\b.{0,20}\b(true|accurate)\b/.test(t)) return YES2(real) || null;
     return undefined;
   }
   function textFacts(t, profile) {
@@ -1845,6 +1865,32 @@
     const keep = parts.filter((p) => !CLAIM_RIGHTS.test(p));
     return keep.length === parts.length ? text : keep.join("").trim();
   }
+  // Read a second time (after Workday refused the page), both radios of a
+  // question came back named by the question itself instead of "Yes" and "No".
+  // The AI repeated that text, and the first one was ticked: "Yes", a former
+  // employee, on two GE Vernova applications (29 Dec 2026). The options' own
+  // names are read again from the page, and that answer is dropped.
+  function ownLabel(el) {
+    if (!el) return "";
+    const t = (x) => String((x && x.textContent) || "").replace(/\s+/g, " ").trim();
+    const l = (el.id && el.ownerDocument.querySelector('label[for="' + (window.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + '"]')) || el.closest("label") || (el.nextElementSibling && /^(label|span)$/i.test(el.nextElementSibling.tagName) ? el.nextElementSibling : null);
+    const v = String(el.value || "");
+    return t(l) || String(el.getAttribute("aria-label") || "").trim() || (/^(true|yes)$/i.test(v) ? "Yes" : /^(false|no)$/i.test(v) ? "No" : "");
+  }
+  function relabel(q) {
+    if (!q || !Array.isArray(q.options) || q.options.length < 2) return;
+    const said = q.options.map((o) => norm(o && typeof o === "object" ? o.label || o.text || o.value : o));
+    if (new Set(said).size === said.length && !said.includes(norm(q.question))) return;
+    const els = q.type === "radio" ? q.radioOptions : q.type === "checkbox" ? q.checkboxOptions : null;
+    if (!Array.isArray(els) && !(els && els.length)) return;
+    const own = Array.from(els).map(ownLabel);
+    const was = q.answer;
+    q.answer = null; // it named no option of its own
+    if (own.length === q.options.length && own.every(Boolean) && new Set(own.map(norm)).size === own.length) {
+      q.options = own;
+      if (self.__lazyDbg) self.__lazyDbg.log("ai", "warn", 'Options of "' + String(q.question || "").slice(0, 120) + '" read again from the page: ' + own.join(" / ").slice(0, 200), { was: String(was || "").slice(0, 200) });
+    }
+  }
   function fix(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
@@ -1852,9 +1898,12 @@
     const dbg = (q, before, why) => {
       try {
         if (self.__lazyDbg && before !== q.answer) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + JSON.stringify(before == null ? null : String(before).slice(0, 80)) + " → " + JSON.stringify(q.answer == null ? null : String(q.answer).slice(0, 80)) + " (" + why + ")", { options: (q.options || []).slice(0, 15) });
+        // Ticked from the profile by wdSections.js, never a missing answer.
+        else if (/^i currently work here\??\*?$/i.test(String(q.question || "").trim())) {}
         else if (self.__lazyDbg && (q.answer == null || q.answer === "")) self.__lazyDbg.log("ai", "warn", 'No answer for "' + String(q.question || "").slice(0, 120) + '" (no option matched and the profile does not settle it)', { options: (q.options || []).slice(0, 15) });
       } catch (e) {}
     };
+    for (const q of questions) { try { relabel(q); } catch (e) {} }
     for (const q of questions) {
       // Another extension's panel on the page (e.g. "ATS TAILOR": "Queue (9)"
       // with one "Select all" box) is not a question of the application.
@@ -2016,7 +2065,7 @@
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
         // Only you can say whether a relative works there or an agreement binds
         // you; what your Standard answers or profile do say wins over the AI.
-        if (ours && (RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || (THERE_Q.test(nq) && !THERE_NOT.test(nq)) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -2056,6 +2105,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { homeCity, addressForm, cityBox, residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
+  g.__lazyAnswers = { everyCitizenship, homeCity, addressForm, cityBox, residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);

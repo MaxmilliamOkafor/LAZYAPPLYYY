@@ -70,8 +70,11 @@
   const ATS_KEY = "lazyAtsSites";
   const ATS_SITES = [
     ["workday", "Workday"], ["greenhouse", "Greenhouse"], ["lever", "Lever"], ["ashby", "Ashby"],
-    ["icims", "iCIMS"], ["workable", "Workable"], ["rippling", "Rippling"],
-    ["other", "Other sites (Wellfound, VivaHR)"],
+    ["workable", "Workable"], ["icims", "iCIMS"], ["smartrecruiters", "SmartRecruiters"], ["rippling", "Rippling"],
+    ["teamtailor", "Teamtailor"], ["recruitee", "Recruitee"], ["personio", "Personio"], ["pinpoint", "Pinpoint"],
+    ["bamboohr", "BambooHR"], ["breezy", "Breezy"], ["oracle", "Oracle"], ["comeet", "Comeet"],
+    ["jazzhr", "JazzHR"], ["jobvite", "Jobvite"], ["paylocity", "Paylocity"], ["dayforce", "Dayforce"],
+    ["other", "Wellfound and VivaHR"],
     ["skipapplied", "Leave out jobs I already applied to, and companies whose application limit I reached"],
     ["fulltext", "Also find jobs that name the keyword in their text, like a Google search (much slower)"],
     ["aihawkdb", "AIHawk job database (5M+ public postings, refreshed every 5 h)"],

@@ -403,6 +403,7 @@
     for (const el of document.querySelectorAll('input[role="combobox"]')) {
       if (!visible(el) || el.id === "candidate-location") continue;
       const q = questionOf(el);
+      if (picked(el) && !el.hasAttribute("data-lazy-citizen") && /citizenship|nationalit/i.test(q || "") && chips(el).length) { out.push({ kind: "citizen", el, q }); continue; }
       if (picked(el) && !(/^(yes|no)$/i.test(picked(el)) && wrongSponsor(q, picked(el), ["Yes", "No"]))) continue;
       if (q && required(el, q) && el.id !== "country") out.push({ kind: "combo", el, q });
     }
@@ -476,9 +477,41 @@
     }
     return out;
   }
+  // A list that takes several citizenships gets all of yours (Isar Aerospace, 29 Dec 2026).
+  const chips = (el) => { const b = boxOf(el); return b ? Array.from(b.querySelectorAll('[class*="multi-value__label"]')).map((x) => x.textContent.trim()) : []; };
+  async function openList(el) {
+    let o = options(el);
+    for (let i = 0; !o.length && i < 3; i++) {
+      el.focus();
+      for (const t of ["mousedown", "mouseup"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, view: window }));
+      o = await waitOptions(el, 800);
+    }
+    return o;
+  }
+  async function moreCitizenships(el, q) {
+    const A = answers();
+    if (!A || !A.everyCitizenship || !chips(el).length) return false;
+    let added = 0;
+    for (let i = 0; i < 6; i++) {
+      const have = chips(el), opts = await openList(el);
+      const texts = have.concat(opts.map((o) => o.textContent.trim()));
+      const all = A.everyCitizenship(q, texts, profile());
+      if (!all.length || have.some((h) => !all.includes(h))) break;
+      const next = opts.find((o) => all.includes(o.textContent.trim()) && !have.includes(o.textContent.trim()));
+      if (!next) break;
+      choose(next);
+      await sleep(250);
+      if (chips(el).length <= have.length) break;
+      added++;
+    }
+    if (el.getAttribute("aria-expanded") === "true") el.blur();
+    if (added) log("info", '"' + q.slice(0, 80) + '" set to "' + chips(el).join(", ") + '"');
+    return added > 0;
+  }
   async function answerOne(it) {
     const A = answers();
     const q = it.q.replace(/\s*[*✱]\s*$/, "");
+    if (it.kind === "citizen") { it.el.setAttribute("data-lazy-citizen", "1"); return moreCitizenships(it.el, q); }
     if (it.kind === "consent") {
       it.el.click();
       if (it.el.checked) log("info", 'ticked the required box "' + q.slice(0, 80) + '"');
@@ -547,7 +580,7 @@
     }
     choose(hit);
     await sleep(300);
-    if (picked(el)) { log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"'); return true; }
+    if (picked(el)) { log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"'); if (/citizenship|nationalit/i.test(q)) { el.setAttribute("data-lazy-citizen", "1"); await moreCitizenships(el, q); } return true; }
     return false;
   }
   const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];

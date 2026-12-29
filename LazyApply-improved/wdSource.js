@@ -69,6 +69,12 @@
   const tried = new Map();
   const stepKey = () => location.pathname + "|" + norm((document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent);
   const left = (kind, max, what) => (tried.get(stepKey() + "|" + kind + "|" + (what || "")) || 0) < max;
+  const againFor = (kind, max) => { // tries given back when Workday names the field again
+    const k = stepKey() + "|" + kind + "|again", n = tried.get(k) || 0;
+    if (n >= max) return;
+    tried.set(k, n + 1);
+    for (const x of [...tried.keys()]) if (x.startsWith(stepKey() + "|" + kind + "|") && x !== k) tried.delete(x);
+  };
   const count = (kind, what) => { const k = stepKey() + "|" + kind + "|" + (what || ""); tried.set(k, (tried.get(k) || 0) + 1); };
   const chosen = (f) => !!f.querySelector('[data-automation-id="selectedItem"]');
   function errorShown() {
@@ -212,7 +218,7 @@
       const t = pickedText(f);
       if (fairPick(t) || Date.now() - lastTyping < 4000 || !left("heardFix", 3)) return;
       wrong = t;
-    } else if (!errorShown() && !emptied.has(f)) return;
+    } else if (!errorShown() && !emptied.has(f) && !(/\*\s*$/.test(((f.querySelector("label, legend") || {}).textContent || "").trim()) && Date.now() - otherTyping > 2500 && !(g.__lazyWdSaving && g.__lazyWdSaving()))) return;
     busy = true; count("heardTry");
     const mark = (m) => log("info", '"How Did You Hear About Us?": ' + m);
     try {
@@ -829,7 +835,10 @@
     if (busy || mustWait("list") || !A || Date.now() - lastTyping < 2500 || !left("list", 10)) return;
     // Each question is opened at most 3 times a step: one the profile cannot
     // settle must not use up the tries of the others.
-    const list = flaggedDropdowns().filter((x) => left("list", 3, x.btn.id || x.q));
+    const flagged = flaggedDropdowns();
+    let list = flagged.filter((x) => left("list", 3, x.btn.id || x.q));
+    // Filled, and empty again on the page Workday refused: filled once more.
+    if (!list.length && flagged.some((x) => x.btn.__lazySet && x.f.querySelector('[data-automation-id="errorMessage"]'))) { againFor("list", 2); list = flagged; }
     if (!list.length) return;
     busy = true; count("list");
     for (const it of list) count("list", it.btn.id || it.q);
@@ -858,6 +867,7 @@
         if (texts[i] === (it.btn.textContent || "").trim()) { try { it.btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {} continue; }
         press(opts[i]);
         await sleep(600);
+        it.btn.__lazySet = true;
         log("info", '"' + it.q.slice(0, 80) + '" set to "' + texts[i].slice(0, 60) + '"');
       }
     } catch (e) {} finally { busy = false; }
@@ -1724,6 +1734,30 @@
     const list = Array.isArray(rd.skills) ? rd.skills : Array.isArray(profile && profile.skills) ? profile.skills : [];
     return list.map((x) => String((x && (x.skill || x.name)) || x || "").trim()).filter((x) => x && x.length < 40);
   }
+  // The same skill under another usual name, tried when the list has no row of
+  // the exact name (IQVIA, 29 Dec 2026: 10 jobs left with "none of your skills").
+  const SKILL_ALSO = {
+    "generative ai llms": ["Generative AI", "Large Language Models", "Artificial Intelligence"], "natural language processing": ["NLP"],
+    "machine learning": ["Machine Learning Algorithms", "Artificial Intelligence"], "etl": ["Extract Transform Load (ETL)", "ETL Tools"], "data analysis": ["Data Analytics", "Data Analysis Tools"],
+    "sql": ["Structured Query Language (SQL)", "SQL Programming"], "python": ["Python Programming", "Python Scripting"], "aws": ["Amazon Web Services", "Amazon Web Services (AWS)"], "gcp": ["Google Cloud Platform"],
+    "azure": ["Microsoft Azure"], "kubernetes": ["Kubernetes Orchestration"], "ci cd": ["Continuous Integration", "Continuous Delivery"], "power bi": ["Microsoft Power BI"], "excel": ["Microsoft Excel"],
+    "project management": ["Project Planning"], "apache airflow": ["Airflow"], "apache spark": ["Spark"], "scikit learn": ["Scikit-Learn"],
+  };
+  // A row that is this skill with its kind or level written behind it
+  // ("Python (Programming Language)", "Python - Advanced", "SQL Programming"):
+  // never another skill ("SQL Server", "Deep Learning Frameworks").
+  const SKILL_TAIL = /^(programming|programming language|language|scripting|skills?|software|development|tools?|platform|expert|expertise|advanced|intermediate|proficient|experienced|basic|beginner)$/;
+  function skillRow(rows, wants, wide) {
+    const named = (o) => String(o.getAttribute("data-automation-label") || o.textContent || "").trim();
+    const bare = (s) => skillKey(s.replace(/\s*[([][^()[\]]*[)\]]\s*$/, ""));
+    for (const w of wants) {
+      const k = skillKey(w);
+      const hit = rows.find((o) => skillKey(named(o)) === k) || rows.find((o) => bare(named(o)) === k) || rows.find((o) => skillKey((/[([]([^()[\]]+)[)\]]\s*$/.exec(named(o)) || [])[1] || "") === k) ||
+        (wide && rows.find((o) => { const n = bare(named(o)); return n.startsWith(k + " ") && SKILL_TAIL.test(n.slice(k.length + 1)); }));
+      if (hit) return hit;
+    }
+    return null;
+  }
   async function skills() {
     if (!left("skills", 2)) return claim("skills", false);
     const mine = profileSkills();
@@ -1747,9 +1781,13 @@
       try {
         const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
         const from = Date.now();
-        for (const sk of mine.slice(0, 12)) {
-          if (got.length >= cap || (got.length && Date.now() - from > 15000) || Date.now() - from > 40000) break;
-          const want = skillKey(sk);
+        // Then the whole list, unfiltered, for a site that lists only a few of its own.
+        const plan = mine.slice(0, 12).map((s) => [s, [s]]).concat(mine.slice(0, 40).flatMap((s) => (SKILL_ALSO[skillKey(s)] || []).slice(0, 2).map((x) => [x, [x, s]])).slice(0, 10), mine.slice(12, 20).map((s) => [s, [s]]), [["", mine]]);
+        const wide = tried.get(stepKey() + "|skills|") > 1; // the exact names were tried first
+        const saw = new Set();
+        let kept = 0;
+        for (const [sk, wants] of plan) {
+          if (got.length >= cap || (got.length && Date.now() - from > 15000) || Date.now() - from > 75000) break;
           const before = new Set(options());
           box.focus();
           press(box);
@@ -1759,19 +1797,26 @@
           await freshOptions(before, 2500);
           let hit = null;
           for (let t = 0; t < 3000 && !hit; t += 300) {
-            const named = (o) => String(o.getAttribute("data-automation-label") || o.textContent || "");
-            // "Python (Programming Language)" is Python: what a bracket adds
-            // only says what kind of skill it is.
-            hit = options().find((o) => skillKey(named(o)) === want) || options().find((o) => skillKey(named(o).replace(/\s*\([^()]*\)\s*$/, "")) === want);
+            const rows = options();
+            for (const o of rows) if (saw.size < 60) saw.add(String(o.getAttribute("data-automation-label") || o.textContent || "").trim().slice(0, 50));
+            hit = skillRow(rows, wants, wide);
             if (!hit && noItems()) break;
             if (!hit) await sleep(300);
           }
-          if (hit) { press(hit); got.push((hit.textContent || sk).trim()); await sleep(600); }
+          if (hit) {
+            const text = (hit.textContent || sk).trim();
+            press(hit);
+            await sleep(700);
+            // A row holds its tick box: some lists answer only to that.
+            let now = f.querySelectorAll('[data-automation-id="selectedItem"]').length;
+            if (now <= kept && hit.isConnected) { const tick = hit.querySelector("input, [role=checkbox]") || (hit.closest('[role="option"]') || hit).querySelector("input, [role=checkbox]"); if (tick) { press(tick); await sleep(700); now = f.querySelectorAll('[data-automation-id="selectedItem"]').length; } }
+            if (now > kept) { kept = now; got.push(text); }
+          }
           try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
           await sleep(200);
         }
         if (got.length) log("info", '"' + name.slice(0, 60) + '": added ' + got.length + " skills from your profile (" + got.join(", ").slice(0, 120) + ")");
-        else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you');
+        else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you. ' + (saw.size ? "The list offered: " + [...saw].slice(0, 25).join(" / ") : "The list stayed empty for every search"));
       } catch (e) {} finally { busy = false; claim("skills", false); }
     }
   }
@@ -1801,6 +1846,7 @@
   const refusals = () => Array.from(document.querySelectorAll('[data-automation-id="errorMessage"], [data-automation-id="errorBanner"], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" ");
   let nudgeSig = "", nudgeSince = 0;
   function nudgeNext() {
+    if (g.__lazyWdSaving && g.__lazyWdSaving()) return false; // Workday is still answering the last press
     if (busy || Date.now() - lastTyping < 6000 || Date.now() - otherTyping < 6000 || !left("nudge", 2)) return false;
     const banner = Array.from(document.querySelectorAll('[data-automation-id="errorBanner"]')).some(visible) || /\bErrors Found\b/.test((document.body && document.body.innerText) || "");
     const flagged = flaggedNow();

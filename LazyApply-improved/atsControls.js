@@ -1172,18 +1172,69 @@
     if (watching || !document.body) return;
     watching = true;
     try {
-      for (const t of ["click", "submit"]) document.addEventListener(t, () => { lastPress = Date.now(); }, true);
+      for (const t of ["click", "submit"]) document.addEventListener(t, (e) => { lastPress = Date.now(); if (t === "click") noteSave(e); }, true);
       new MutationObserver(() => { lastChange = Date.now(); }).observe(document.body, { childList: true, subtree: true });
     } catch (e) {}
     lastPress = lastChange = Date.now();
   }
   const nothingComing = () => Date.now() - lastPress > 2500 && Date.now() - lastChange > 500 && !wdBusy();
-  function wdWait(ms) {
+  // Next / Save and Continue pressed: Workday saves the page, which takes it up
+  // to 20 s with five jobs on it. Since 0.10.17 the waits after the press ended
+  // after 2.5 s, the page was read again and every box typed again 6 s later,
+  // while it was still being saved, so it never moved on: 8 times over at
+  // DuPont, Stryker, Cisco, LSEG and others (29 Dec 2026, 9 of 51 applied; 0.10.16
+  // had waited about 22 s). Now every wait first waits for Workday's answer to
+  // the press: the next step, its errors, or 20 s. A press that moves the page
+  // on is over the moment it does.
+  const NEXT_BTN = '[data-automation-id="pageFooterNextButton"], [data-automation-id="bottom-navigation-next-button"]';
+  const SAVE_MS = 20000; // twice this stays under the 45 s "no progress" limit of workdayStuck.js
+  let saving = null;
+  const activeStep = () => ((document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent || "").replace(/\s+/g, " ").trim();
+  const refusedNow = () => Array.from(document.querySelectorAll('[data-automation-id="errorBanner"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]')).filter((e) => e.getClientRects().length && String(e.textContent || "").trim()).length > 0;
+  function noteSave(e) {
+    const b = e.target && e.target.closest && e.target.closest(NEXT_BTN);
+    if (!b || b.disabled) return;
+    if (saving && Date.now() - saving.at < 1500) return; // the same press, made again by a helper
+    saving = { at: Date.now(), step: activeStep(), href: location.href, again: !!(saving && saving.again && saving.step === activeStep() && saving.href === location.href) };
+  }
+  function saveOver() {
+    if (!saving) return true;
+    const ms = Date.now() - saving.at;
+    const step = activeStep();
+    if (location.href !== saving.href || (step && step !== saving.step) || !document.querySelector(NEXT_BTN)) {
+      // Moved on: the new page needs a moment to draw, unless a spinner says longer.
+      if (Date.now() - lastChange > 300 && !wdBusy()) { saving = null; return true; }
+      return ms > SAVE_MS;
+    }
+    if (ms > 1200 && refusedNow() && !wdBusy()) { saving = null; return true; }
+    if (ms < SAVE_MS) return false;
+    // No next step, no error, nothing: the press did not take. Pressed once
+    // more the way a mouse does, before anything is typed again.
+    const b = document.querySelector(NEXT_BTN);
+    if (!saving.again && b && !b.disabled && !/submit/i.test(b.textContent || "") && !(document.activeElement && document.activeElement !== b && document.activeElement.matches("input, textarea") && document.hasFocus() && Date.now() - lastPress < 3000)) {
+      wdLog("warn", 'Workday: "' + (b.textContent || "Save and Continue").trim().slice(0, 30) + '" did nothing for ' + Math.round(ms / 1000) + " s (no next page, no error): pressed again");
+      saving = { at: Date.now(), step, href: location.href, again: true };
+      try { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true })); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (e) {}
+      try { b.scrollIntoView({ block: "center" }); } catch (e) {}
+      for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) try { b.dispatchEvent(new (/^pointer/.test(t) ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, view: window })); } catch (e) {}
+      b.click();
+      return false;
+    }
+    wdLog("warn", 'Workday: "' + ((b && b.textContent) || "Save and Continue").trim().slice(0, 30) + '" did nothing twice: the page is read and filled again');
+    saving = null;
+    return true;
+  }
+  g.__lazyWdSaving = () => !!saving;
+  async function wdWait(ms) {
     ms = Number(ms) || 0;
     let host = "";
     try { host = location.hostname; } catch (e) {}
     if (ms < 400 || !WD_HOST.test(host) || !document.body) return new Promise((r) => setTimeout(r, ms));
     watchPage();
+    if (saving) { while (!saveOver()) await sleep(100); return; }
+    return wdPause(ms);
+  }
+  function wdPause(ms) {
     if (nothingComing()) return new Promise((r) => setTimeout(r, 150));
     const QUIET = 250, NO_CHANGE = Math.min(ms, 1500), FLOOR = 150;
     return new Promise((resolve) => {
@@ -1210,8 +1261,15 @@
   g.__lazyWdHeld = (m) => {
     try {
       const el = m && m.element;
-      if (!el || !WD_HOST.test(location.hostname) || !/^(text|textarea)$/.test(m.type) || m.answer == null || !String(m.answer).trim()) return false;
-      if (String(el.value).trim() !== String(m.answer).trim()) return false;
+      // "How Did You Hear About Us?" is picked by wdSource.js alone: the script
+      // took the list's first row when none was named like the answer
+      // ("2nd Chance/Offender Program" at DPR, 29 Dec 2026).
+      if (el && WD_HOST.test(location.hostname) && m.type === "select-input" && /^source--/.test(el.id || "")) return true;
+      if (!el || !WD_HOST.test(location.hostname) || !/^(text|textarea|button-select)$/.test(m.type) || m.answer == null || !String(m.answer).trim()) return false;
+      // A list already on this very answer (Degree) is not opened again either:
+      // opening and closing it could put it back to "Select One".
+      const has = m.type === "button-select" ? String(el.textContent || "").replace(/\s+/g, " ") : el.value;
+      if (String(has).trim().toLowerCase() !== String(m.answer).replace(/\s+/g, " ").trim().toLowerCase()) return false;
       if (el.getAttribute("aria-invalid") === "true") return false;
       const f = el.closest('[data-automation-id^="formField"]');
       return !(f && f.querySelector('[data-automation-id="errorMessage"], [data-automation-id="inputAlert"], [aria-invalid="true"]'));

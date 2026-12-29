@@ -1,7 +1,7 @@
 {
   "name": "LazyApply : Job Application Bot",
   "description": "Apply to hundreds of jobs in one click. Automate your job applications with LazyApply.",
-  "version": "0.10.21",
+  "version": "0.10.23",
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArWbvdFn5sijM0bwYE2204HebxheazX4uVBbuUhbSc8S0JKR3NRiRY922ZtcH1o2vZCXUQCJXFulZf0qFFQBjVCb5kKxnYNSCXXtK/g/Qivvl9kgVZcwtRZvPvMqEpqZnETbPLacBzi2MB46NsCuF6ogqnYIfAzmXXk708j7F8YaIFHfkt8uTZjaOT901KSXRLrHOfokAOmf7GjB0mBQ3sc7I23E+M/FdKdThhynqIzwUgiKrbmEtTj0PgmBpx9Xp6E7p7pysr0leXXePFDhexYYKR7EqelUh0ncILk2mzO0ERfuq6CH6uORbI/aYEJ3buQvREM7/sSh+W5H8KScwHwIDAQAB",
   "icons": {
@@ -1012,6 +1012,7 @@
     "tabs",
     "scripting",
     "webNavigation",
+    "webRequest",
     "alarms",
     "identity"
   ],
@@ -1098,7 +1099,16 @@
     "https://careers.hostaway.com/*",
     "https://jobs.synera.ai/*",
     "https://careers.aqemia.com/*",
-    "https://boards.eu.greenhouse.io/*"
+    "https://boards.eu.greenhouse.io/*",
+    "https://*.personio.de/*",
+    "https://*.personio.com/*",
+    "https://*.pinpointhq.com/*",
+    "https://*.breezy.hr/*",
+    "https://*.oraclecloud.com/*",
+    "https://*.applytojob.com/*",
+    "https://*.jobvite.com/*",
+    "https://*.paylocity.com/*",
+    "https://*.dayforcehcm.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

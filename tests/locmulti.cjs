@@ -6,13 +6,10 @@ let pass=0,fail=0;const ok=(c,m)=>{if(c)pass++;else{fail++;console.log('FAIL',m)
 (async()=>{
 // ---- 1. extension search: places ----
 const B=require(path.join(dir,'searchBoost.js'));const I=B._internal||{};
-ok(typeof I.workablePlaces==='function','workablePlaces exists');
-if(I.workablePlaces){
-  const w=I.workablePlaces(['Ireland','United Kingdom','Remote']);
-  ok(w.length===2&&w[0]==='Ireland'&&w[1]==='United Kingdom','Workable asked for both places: '+JSON.stringify(w));
-  ok(JSON.stringify(I.workablePlaces([]))==='[""]','no place = anywhere');
-  ok(JSON.stringify(I.workablePlaces(['Ireland','Worldwide']))==='[""]','Worldwide = anywhere');
-}
+const wkq=(l,win)=>I.workableQueries(l,['Data Engineer'],win,false).map(x=>decodeURIComponent(x.qs));
+ok(JSON.stringify(wkq(['Ireland','United Kingdom'],86400000))===JSON.stringify(['location=Ireland&day_range=1','location=United Kingdom&day_range=1']),'Workable asked for both places: '+wkq(['Ireland','United Kingdom'],86400000));
+ok(wkq(['ireland','ie','eu','EMEA','Remote'],86400000).join('|')==='location=ireland&day_range=1|location=Europe&day_range=1|day_range=1&workplace=remote','one request a place, EU and EMEA are Europe: '+wkq(['ireland','ie','eu','EMEA','Remote'],86400000).join('|'));
+ok(wkq([],86400000)[0]==='day_range=1','no place = anywhere: '+wkq([],86400000));
 ok(typeof I.aaCountries==='function','aaCountries exists');
 if(I.aaCountries){
   const L=['Ireland','United Kingdom','Germany'];

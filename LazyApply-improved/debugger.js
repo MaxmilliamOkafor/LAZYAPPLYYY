@@ -7,6 +7,7 @@
   "use strict";
   const C = self.__lazyDbgCore;
   const RR = self.LazyRunReport;
+  const AN = self.LazyDbgAnswers;
   const $ = (id) => document.getElementById(id);
   const DB = "lazyDebug", STORE = "ev";
   const hasChrome = typeof chrome !== "undefined" && chrome.storage && chrome.storage.local;
@@ -115,6 +116,7 @@
     const snap = snaps.length ? snaps[snaps.length - 1].data : null;
     const stuck = ev.filter((e) => e.cat === "stuck");
     const noAns = ev.filter((e) => e.cat === "ai" && e.lvl === "warn").map((e) => (e.msg.match(/"([^"]+)"/) || [])[1]).filter(Boolean);
+    for (let k = noAns.length - 1; k >= 0; k--) if (/^i currently work here/i.test(noAns[k])) noAns.splice(k, 1); // older recordings: it was ticked from the profile
     const errs = ev.filter((e) => e.lvl === "error" && e.cat !== "job");
     const netBad = ev.filter((e) => (e.cat === "net" || e.cat === "ai") && (e.lvl === "error" || e.lvl === "warn"));
     const lazyBad = netBad.filter((e) => /lazyapply\.com/.test(e.msg + " " + (e.url || "")));
@@ -134,6 +136,14 @@
     if (outcome === "unknown") primary = "No outcome recorded (the run may have stopped here)";
     const secondary = [];
     if (snap && snap.requiredEmpty && snap.requiredEmpty.length) secondary.push("required and empty: " + snap.requiredEmpty.slice(0, 5).join(" | "));
+    // The press that decided it: refused, without effect, or stopped on its way.
+    const pr = ev.filter((e) => e.cat === "press");
+    const dead = pr.filter((e) => e.lvl === "warn");
+    if (dead.length && outcome !== "applied") {
+      const last = dead[dead.length - 1].msg.replace(/\s*\(\d+(\.\d+)? s\)$/, "");
+      const same = dead.filter((e) => e.msg.replace(/\s*\(\d+(\.\d+)? s\)$/, "") === last).length;
+      secondary.unshift((same > 1 ? same + " times: " : "") + last);
+    }
     if (noAns.length) secondary.push("no answer for: " + [...new Set(noAns)].slice(0, 4).join(" | "));
     if (pageMsgs.length) secondary.push("page showed: " + pageMsgs.slice(-3).join(" | "));
     if (errs.length) secondary.push("error: " + errs[0].msg.slice(0, 160) + (where(errs[0].data && errs[0].data.stack) ? " @ " + where(errs[0].data.stack) : ""));
@@ -145,7 +155,7 @@
       details.push("last page: " + (snap.heading ? snap.heading + " — " : "") + (snap.url || ""));
     }
     const cause = outcome === "applied" ? "Applied" : primary + (secondary.length ? " — " + secondary[0] : "");
-    const sig = outcome + "|" + norm(primary.replace(/ — last action.*$/, "")) + (secondary.length ? "|" + norm(secondary[0].replace(/:.*$/, "")) : "");
+    const sig = outcome + "|" + norm(primary.replace(/ — last action.*$/, "")) + (secondary.length ? "|" + norm(secondary[0]) : "");
     const notDebug = ev.filter((e) => e.lvl !== "debug");
     return { outcome, cause, sig, details, errs, snap, lastEvents: (notDebug.length >= 10 ? notDebug : ev).slice(-30), duration: j.start ? endTs - j.start : 0, actions: actions.length, pageMsgs, noAns };
   }
@@ -228,6 +238,130 @@
     return { searches: starts.length, lastStart: starts.length ? starts[starts.length - 1] : null, pages: pages.length, last: last ? last.msg : "", groups: groups.length, failed: failed.length, avgSec: secs.length ? Math.round((secs.reduce((a, b) => a + b, 0) / secs.length) * 10) / 10 : null, slowest: secs.length ? Math.max(...secs) : null };
   }
 
+  // ---------------------------------------------------- answers and faults --
+  let known = null; // words of your own profile and job list: not misspelt
+  async function getKnown() {
+    if (known) return known;
+    known = new Set();
+    try {
+      await AN.loadWords(hasChrome ? chrome.runtime.getURL("spellWords.txt") : "spellWords.txt");
+      if (hasChrome) {
+        const r = await chrome.storage.local.get(["lazyOwnMailProfile", "lazyAnswerProfile"]);
+        // Names of people, places, schools and tools: as you wrote them.
+        const p = JSON.stringify([((r.lazyOwnMailProfile || {}).personalInformation) || "", ((r.lazyAnswerProfile || {}).resume_data || {}).skills || ""]);
+        for (const w of p.toLowerCase().match(/[a-zà-ÿ]{3,}/g) || []) known.add(w);
+      }
+    } catch (e) {}
+    return known;
+  }
+  let reviewed = null, reviewedAt = -1;
+  function reviewRun() {
+    if (!AN || !state.analysis || !state.analysis.jobs.length) return null;
+    if (reviewed && reviewedAt === state.events.length) return reviewed;
+    const words = new Set(known || []);
+    for (const j of state.analysis.jobs) for (const w of ((j.title || "") + " " + (j.url || "")).toLowerCase().match(/[a-zà-ÿ]{3,}/g) || []) words.add(w);
+    reviewed = AN.review(state.analysis.jobs, words);
+    reviewedAt = state.events.length;
+    return reviewed;
+  }
+  const jobLinks = (td, list) => {
+    list.slice(0, 40).forEach((i) => { const l = document.createElement("a"); l.href = "#"; l.textContent = "#" + (i + 1); l.style.marginRight = "6px"; l.onclick = (e) => { e.preventDefault(); pickJob(i); }; td.appendChild(l); });
+    if (list.length > 40) td.appendChild(document.createTextNode("+" + (list.length - 40)));
+  };
+  const long = (v, n) => { const s = String(v == null ? "" : v); return esc(s.length > n ? s.slice(0, n) + "…" : s); };
+  function faultsCard(R, inAts) {
+    const list = R.faults.filter((f) => !state.ats || f.jobs.some((i) => inAts.has(i)));
+    const c = card("What looks wrong (" + list.length + ")", '<div class="muted small" style="margin-bottom:6px">Checked on every answer of every application: empty required questions, answers the page refused, changed or lost, presses that did nothing, leftovers and typing mistakes. Worst first.</div>');
+    if (!list.length) { c.insertAdjacentHTML("beforeend", '<div class="okc">Nothing found.</div>'); return c; }
+    const w = document.createElement("div"); w.className = "scroll";
+    const tb = document.createElement("table"); tb.className = "ans";
+    tb.innerHTML = "<tr><th>What</th><th>Where</th><th>Text</th><th>Reason or suggestion</th><th>Jobs</th></tr>";
+    for (const f of list.slice(0, state.allFaults ? 2000 : 60)) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = '<td><span class="tag s' + f.sev + '">' + esc(f.kind) + "</span></td><td>" + long(f.qs.slice(0, 3).join(" · "), 200) + (f.qs.length > 3 ? " +" + (f.qs.length - 3) : "") + '</td><td class="v">' + long(f.text, 300) + '</td><td class="small">' + (/spelling/i.test(f.kind) && f.hint ? "Did you mean “" + esc(f.hint) + "”?" : long(f.hint, 300)) + '</td><td class="small"></td>';
+      jobLinks(tr.lastChild, f.jobs);
+      tb.appendChild(tr);
+    }
+    w.appendChild(tb); c.appendChild(w);
+    if (list.length > 60 && !state.allFaults) { const b = document.createElement("button"); b.className = "more"; b.textContent = "Show all " + list.length; b.onclick = () => { state.allFaults = true; render(); }; c.appendChild(b); }
+    return c;
+  }
+  function twoWaysCard(R) {
+    if (!R.twoWays.length) return null;
+    const c = card("Same question, different answers (" + R.twoWays.length + ")", '<div class="muted small" style="margin-bottom:6px">Often right (a salary in another currency), sometimes a mistake. The odd one out is the one to look at.</div>');
+    const w = document.createElement("div"); w.className = "scroll";
+    const tb = document.createElement("table"); tb.className = "ans";
+    tb.innerHTML = "<tr><th>Question</th><th>Answers given</th></tr>";
+    for (const x of R.twoWays.slice(0, 150)) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + long(x.q, 220) + "</td><td></td>";
+      for (const a of x.answers.slice(0, 12)) { const d = document.createElement("div"); d.innerHTML = "<b>" + a.jobs.length + " ×</b> " + long(a.v, 160) + ' <span class="small"></span>'; jobLinks(d.lastChild, a.jobs.slice(0, 8)); tr.lastChild.appendChild(d); }
+      tb.appendChild(tr);
+    }
+    w.appendChild(tb); c.appendChild(w);
+    return c;
+  }
+  function allAnswersCard(R, inAts) {
+    const rows = R.all.filter((r) => !state.ats || inAts.has(r.job.idx));
+    if (!rows.length) return null;
+    const c = card("Every answer (" + rows.length.toLocaleString() + ")", "");
+    const f = document.createElement("div"); f.className = "filters";
+    const q = document.createElement("input"); q.type = "search"; q.placeholder = "Search questions and answers…"; q.value = state.aq || ""; q.style.minWidth = "280px"; q.id = "aq";
+    f.appendChild(q);
+    const only = document.createElement("label"); only.className = "small"; only.innerHTML = '<input type="checkbox"' + (state.emptyOnly ? " checked" : "") + "> Only empty ones";
+    f.appendChild(only); c.appendChild(f);
+    const w = document.createElement("div"); w.className = "scroll"; c.appendChild(w);
+    const draw = () => {
+      const s = (state.aq || "").toLowerCase();
+      const hit = rows.filter((r) => (!s || (r.q + " " + r.value + " " + (r.job.title || "")).toLowerCase().includes(s)) && (!state.emptyOnly || !r.value));
+      const tb = document.createElement("table"); tb.className = "ans";
+      tb.innerHTML = "<tr><th class=num>#</th><th>Application</th><th>Question</th><th>Answer</th><th>Filled by</th></tr>" + hit.slice(0, 400).map((r) => '<tr class="job" data-j="' + r.job.idx + '"><td class="num">' + (r.job.idx + 1) + '</td><td class="small">' + long(r.job.title, 60) + "</td><td>" + long(r.q, 200) + (r.required ? ' <span class="muted">*</span>' : "") + '</td><td class="v ' + (r.required && !r.value ? "bad" : "") + '">' + (r.value ? long(r.value, 400) : "(empty)") + '</td><td class="small muted">' + esc(r.by) + "</td></tr>").join("");
+      w.textContent = ""; w.appendChild(tb);
+      if (hit.length > 400) w.insertAdjacentHTML("beforeend", '<div class="muted small" style="padding:8px">First 400 of ' + hit.length.toLocaleString() + ". Search to narrow it down, or export the .csv.</div>");
+      tb.onclick = (e) => { const tr = e.target.closest("tr[data-j]"); if (tr) pickJob(+tr.dataset.j); };
+    };
+    q.oninput = () => { state.aq = q.value; draw(); };
+    only.firstChild.onchange = () => { state.emptyOnly = only.firstChild.checked; draw(); };
+    draw();
+    return c;
+  }
+  // One application: its files, each press and what it did, each question and answer.
+  function jobSheet(j) {
+    const w = document.createElement("div");
+    const A = j.answers || (j.answers = AN.answersOf(j.events)), P = j.presses || (j.presses = AN.pressesOf(j.events)), F = j.files || (j.files = AN.filesOf(j.events));
+    const words = known || new Set();
+    if (F.length) w.insertAdjacentHTML("beforeend", "<h4>Files</h4>" + F.map((f) => '<div class="small tl">' + t(f.ts) + " " + esc(f.msg) + (f.by ? ' <span class="muted">by ' + esc(f.by) + "</span>" : "") + "</div>").join(""));
+    if (P.length) w.insertAdjacentHTML("beforeend", "<h4>Presses on Next, Save and Submit (" + P.length + ")</h4><table><tr><th>Time</th><th>What it did</th><th>By</th></tr>" + P.map((p) => '<tr><td class="small tl">' + t(p.ts) + '</td><td class="' + (p.lvl === "warn" ? "bad" : "okc") + '">' + esc(p.msg) + '</td><td class="small muted">' + esc([p.d.by, p.d.script].filter(Boolean).join(" · ")) + "</td></tr>").join("") + "</table>");
+    if (A.length) {
+      let step = null;
+      w.insertAdjacentHTML("beforeend", "<h4>Every question and its answer (" + A.length + ")</h4>");
+      const tb = document.createElement("table"); tb.className = "ans";
+      tb.innerHTML = "<tr><th>Question</th><th>Answer</th><th>Type</th><th>Filled by</th><th>Check</th></tr>" + A.map((r) => {
+        const head = r.page + "|" + r.step;
+        const top = head !== step ? '<tr class="step"><td colspan="5">' + (r.onlyFill ? "Filled, page left before its answers were read" : "Page " + r.page + (r.step ? ": " + esc(r.step) : "")) + "</td></tr>" : "";
+        step = head;
+        const bad = [];
+        if (r.required && !r.value) bad.push("required, empty");
+        if (r.error) bad.push(r.error);
+        if (r.lost) bad.push("was “" + String(r.lost).slice(0, 80) + "”, ended empty");
+        if (r.changed) bad.push(r.changed);
+        if (r.fills > 3) bad.push("filled " + r.fills + " times");
+        for (const f of r.value && r.value !== "[secret]" ? AN.textFaults(r.value, words) : []) bad.push(f.kind + ": " + f.text + (f.hint ? " (" + f.hint + "?)" : ""));
+        return top + "<tr><td>" + esc(r.q) + (r.required ? ' <span class="muted">*</span>' : "") + '</td><td class="v ' + (r.required && !r.value ? "bad" : "") + '">' + (r.value ? esc(r.value) : '<span class="muted">(empty)</span>') + (r.options && r.options.length ? '<details class="small muted"><summary>' + r.options.length + " options</summary>" + r.options.map(esc).join("<br>") + "</details>" : "") + '</td><td class="small muted">' + esc(r.type) + '</td><td class="small muted">' + esc(r.by) + '</td><td class="small ' + (bad.length ? "wc" : "okc") + '">' + (bad.length ? bad.map(esc).join("<br>") : r.value ? "✓" : "") + "</td></tr>";
+      }).join("");
+      w.appendChild(tb);
+    } else w.insertAdjacentHTML("beforeend", '<div class="muted small" style="margin-top:8px">No answers were recorded for this application (recorded by an older version, or no form was reached).</div>');
+    return w;
+  }
+  // The sites the last search read, and what each gave.
+  function sitesCard(events) {
+    const e = events.filter((x) => x.cat === "search" && x.data && x.data.sites).pop();
+    if (!e) return null;
+    const c = card("Job sites searched", "");
+    c.insertAdjacentHTML("beforeend", "<table><tr><th>Site</th><th class=num>Companies read</th><th class=num>Jobs read</th><th class=num>Matching</th><th>State</th></tr>" + Object.entries(e.data.sites).sort((a, b) => b[1].found - a[1].found).map(([k, s]) => "<tr><td><b>" + esc(k) + '</b></td><td class="num">' + Math.max(0, (s.boards || 0) - (s.unread || 0)).toLocaleString() + '</td><td class="num">' + (s.read || 0).toLocaleString() + '</td><td class="num ' + (s.found ? "okc" : "") + '">' + (s.found || 0) + '</td><td class="' + (s.state || s.unread ? "wc" : "okc") + '">' + (s.state === "offline" ? "Offline: the site itself does not answer" : s.off ? "Unticked by you" : s.unread ? s.unread + " not read in time" : "Read in full") + "</td></tr>").join("") + "</table>");
+    return c;
+  }
+
   // -------------------------------------------------------------- export --
   async function extraMask() {
     const words = [];
@@ -271,6 +405,15 @@
       const s = a.search;
       L.push("### Search", "", "- Searches started: " + s.searches + (s.lastStart ? " (last: " + s.lastStart.msg + ")" : ""), "- Pages answered: " + s.pages + (s.last ? "; last: " + s.last : ""), "- Server keyword-group requests: " + s.groups + ", without answer: " + s.failed + (s.avgSec != null ? ", average " + s.avgSec + "s, slowest " + s.slowest + "s" : ""), "");
     }
+    if (AN && a.jobs.length) {
+      const R = reviewRun();
+      if (R && R.faults.length) {
+        L.push("### What looks wrong (" + R.faults.length + ")", "", "| What | Question | Text | Reason or suggestion | Jobs |", "|---|---|---|---|---|");
+        const cell = (s, n) => String(s || "").replace(/[|\n]/g, " ").slice(0, n);
+        for (const f of R.faults.slice(0, 200)) L.push("| " + f.kind + " | " + cell(f.qs.slice(0, 2).join(" · "), 160) + " | " + cell(f.text, 200) + " | " + cell(f.hint, 200) + " | " + f.jobs.slice(0, 15).map((i) => "#" + (i + 1)).join(" ") + " |");
+        L.push("");
+      }
+    }
     L.push("### Errors (grouped)", "");
     for (const g of a.errors.slice(0, 40)) {
       L.push("- **" + g.n + " ×** [" + g.cat + "] " + g.msg.slice(0, 300) + (g.where ? " — `" + g.where + "`" : "") + (g.ats && g.ats.length ? " — on " + g.ats.join(", ") : "") + (g.jobs.length ? " — jobs " + g.jobs.slice(0, 12).map((i) => "#" + (i + 1)).join(", ") : ""));
@@ -284,7 +427,17 @@
       for (const j of bad.slice(0, 150)) {
         L.push("#### #" + (j.idx + 1) + " [" + j.ats + "] " + (j.title || "?") + (j.url ? " — " + j.url : ""), "", "- ATS: **" + j.ats + "**", "- Outcome: **" + (RR.OUTCOMES[j.d.outcome] || j.d.outcome) + "** after " + fmtDur(j.d.duration) + ", " + j.d.actions + " automation actions", "- Cause: " + j.d.cause);
         for (const d of j.d.details.slice(1)) L.push("- " + d);
-        if (j.d.snap && j.d.snap.fields) {
+        if (AN) {
+          for (const p of (j.presses || AN.pressesOf(j.events)).slice(-15)) L.push("- Press " + t(p.ts) + ": " + p.msg.replace(/\n/g, " "));
+          const S = j.answers || AN.answersOf(j.events);
+          if (S.length) {
+            L.push("- Every answer:", "", "  | Question | Answer | Req | Filled by | Problem |", "  |---|---|---|---|---|");
+            const cell = (s, n) => String(s || "").replace(/[|\n]/g, " ").slice(0, n);
+            for (const r of S) L.push("  | " + cell(r.q, 140) + " | " + (cell(r.value, 200) || "(empty)") + " | " + (r.required ? "yes" : "") + " | " + cell(r.by, 60) + " | " + cell([r.error, r.changed, r.lost ? "was: " + r.lost : ""].filter(Boolean).join("; "), 200) + " |");
+            L.push("");
+          }
+        }
+        if (j.d.snap && j.d.snap.fields && !(j.answers || []).length) {
           const f = j.d.snap.fields.filter((x) => !x.hidden).slice(0, 40);
           L.push("- Form at the end (" + j.d.snap.why + "):", "", "  | Field | Type | Req | Value |", "  |---|---|---|---|");
           for (const x of f) L.push("  | " + String(x.label).replace(/\|/g, "/").slice(0, 80) + " | " + x.type + " | " + (x.required ? "yes" : "") + " | " + String(x.value || (x.empty ? "(empty)" : "")).replace(/\|/g, "/").replace(/\n/g, " ").slice(0, 60) + (x.invalid ? " ⚠" : "") + " |");
@@ -329,6 +482,11 @@
     }
     if (!state.sess) return;
     const name = (state.sess.run || "activity-" + new Date(state.sess.day).toISOString().slice(0, 10)) + "-" + stamp;
+    if (kind === "csv") {
+      const R = reviewRun();
+      if (!R || !R.all.length) return alert("No answers are recorded in this session yet.");
+      return download("lazyapply-answers-" + name + ".csv", AN.csv(masked ? R.all.map((r) => Object.assign({}, r, { value: C.maskString(r.value, words), changed: C.maskString(r.changed, words), lost: C.maskString(r.lost, words) })) : R.all), "text/csv");
+    }
     if (kind === "json") {
       const a = state.analysis;
       const summary = a ? { total: a.total, counts: a.counts, causes: a.causes, errors: a.errors, search: a.search, byAts: a.byAts, jobs: a.jobs.map((j) => ({ n: j.idx + 1, ats: j.ats, title: j.title, url: j.url, outcome: j.d.outcome, cause: j.d.cause, details: j.d.details, seconds: Math.round(j.d.duration / 1000) })) } : null;
@@ -375,6 +533,9 @@
     state.cats = null;
     state.ats = null;
     state.limit = 1500;
+    state.allFaults = false;
+    reviewed = null;
+    await getKnown();
     $("content").innerHTML = '<div class="empty">Loading…</div>';
     const ev = sess.run ? await byRun(sess.run) : await byTime(sess.day, sess.day + 86399999);
     ev.sort((a, b) => a.id - b.id);
@@ -432,6 +593,9 @@
       root.appendChild(c);
     }
 
+    const R = reviewRun();
+    if (R) root.appendChild(faultsCard(R, atsJobs));
+
     const causesShown = a.causes.filter((g) => !state.ats || g.ats === state.ats);
     if (causesShown.length) {
       const c = card("Root causes" + (state.ats ? " — " + esc(state.ats) : ""), '<div class="muted small" style="margin-bottom:6px">Jobs that were not applied, grouped by ATS and by what stopped them. Click a job number to see its steps.</div>');
@@ -452,6 +616,9 @@
       const s = a.search;
       root.appendChild(card("Search", '<div class="stats"><div class="stat"><b>' + s.searches + '</b><span>searches started</span></div><div class="stat"><b>' + s.pages + '</b><span>pages answered</span></div><div class="stat"><b>' + s.groups + '</b><span>server requests</span></div><div class="stat"><b class="' + (s.failed ? "bad" : "") + '">' + s.failed + '</b><span>without answer</span></div><div class="stat"><b>' + (s.avgSec == null ? "–" : s.avgSec + "s") + '</b><span>average server time</span></div></div><div class="muted small">' + esc(s.last) + "</div>"));
     }
+
+    const sc = sitesCard(state.events);
+    if (sc) root.appendChild(sc);
 
     const errShown = a.errors.filter((g) => !state.ats || (g.ats || []).includes(state.ats));
     if (errShown.length) {
@@ -491,13 +658,20 @@
         ul.className = "why";
         ul.innerHTML = "<li><b>ATS:</b> " + esc(j.ats) + (j.board && j.board !== j.ats ? " (" + esc(j.board) + ")" : "") + "</li><li><b>Outcome:</b> <span class='" + (OC[j.d.outcome] || "") + "'>" + esc(RR.OUTCOMES[j.d.outcome] || j.d.outcome) + "</span> after " + fmtDur(j.d.duration) + ", " + j.d.actions + " automation actions</li><li><b>Cause:</b> " + esc(j.d.cause) + "</li>" + j.d.details.slice(1).map((d) => "<li>" + esc(d) + "</li>").join("");
         c.appendChild(ul);
-        if (j.d.snap) c.appendChild(snapTable(j.d.snap));
+        if (AN) c.appendChild(jobSheet(j));
+        if (j.d.snap && !(j.answers || []).length) c.appendChild(snapTable(j.d.snap));
         const b = document.createElement("button");
         b.textContent = "Show all jobs in the timeline";
         b.onclick = () => { state.job = null; render(); };
         c.appendChild(b);
         root.appendChild(c);
       }
+    }
+    if (R && state.job == null) {
+      const tw = twoWaysCard(R);
+      if (tw) root.appendChild(tw);
+      const aa = allAnswersCard(R, atsJobs);
+      if (aa) root.appendChild(aa);
     }
     root.appendChild(timeline(state.ats ? atsJobs : null));
     root.scrollTop = keepScroll;
@@ -524,7 +698,7 @@
     if (s.fields && s.fields.length) {
       const tb = document.createElement("table");
       tb.className = "small";
-      tb.innerHTML = "<tr><th>Field</th><th>Type</th><th>Required</th><th>Value</th></tr>" + s.fields.filter((f) => !f.hidden).slice(0, 80).map((f) => "<tr><td>" + esc(f.label) + "</td><td>" + esc(f.type) + "</td><td>" + (f.required ? "yes" : "") + "</td><td class='" + (f.invalid || (f.required && f.empty) ? "bad" : "") + "'>" + esc(f.value || (f.empty ? "(empty)" : "")) + (f.invalid ? " ⚠ invalid" : "") + "</td></tr>").join("");
+      tb.innerHTML = "<tr><th>Field</th><th>Type</th><th>Required</th><th>Value</th></tr>" + s.fields.filter((f) => f && f.label != null && !f.hidden).slice(0, 480).map((f) => "<tr><td>" + esc(f.label) + "</td><td>" + esc(f.type) + "</td><td>" + (f.required ? "yes" : "") + "</td><td class='" + (f.invalid || (f.required && f.empty) ? "bad" : "") + "'>" + esc(f.value || (f.empty ? "(empty)" : "")) + (f.error ? " ⚠ " + esc(f.error) : f.invalid ? " ⚠ invalid" : "") + "</td></tr>").join("");
       w.appendChild(tb);
     }
     return w;
@@ -621,7 +795,7 @@
     m.style.margin = "8px 0";
     m.textContent = e.msg;
     d.appendChild(m);
-    if (e.cat === "snapshot" && e.data) d.appendChild(snapTable(e.data));
+    if ((e.cat === "snapshot" || e.cat === "sheet") && e.data) d.appendChild(snapTable(e.data));
     if (e.data !== undefined) {
       const p = document.createElement("pre");
       p.textContent = JSON.stringify(e.data, null, 2);

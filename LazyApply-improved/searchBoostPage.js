@@ -106,7 +106,7 @@
   // LazyApply's server's included. Every site is on until the user unticks it.
   let textOff = true;
   let atsOff = new Set();
-  const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", other: "other sites" };
+  const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", teamtailor: "Teamtailor", recruitee: "Recruitee", personio: "Personio", pinpoint: "Pinpoint", breezy: "Breezy", bamboohr: "BambooHR", oracle: "Oracle", comeet: "Comeet", jazzhr: "JazzHR", jobvite: "Jobvite", paylocity: "Paylocity", dayforce: "Dayforce", other: "Wellfound and VivaHR" };
   window.addEventListener("message", (e) => {
     if (e.source !== window || !e.data || e.data.__lazyBoost !== "ats" || !Array.isArray(e.data.off)) return;
     const was = [...atsOff].sort().join();
@@ -115,10 +115,10 @@
     if (was !== [...atsOff].sort().join()) dbg("info", "Job sites to search: " + (atsOff.size ? "left out " + [...atsOff].map((k) => ATS_NAMES[k] || k).join(", ") : "all"), { off: [...atsOff] });
   });
   window.postMessage({ __lazyBoost: "atsReq" }, window.location.origin);
-  const MAIN_SITES = new Set(["workday", "greenhouse", "lever", "ashby", "icims", "rippling", "smartrecruiters", "workable"]);
+  const MAIN_SITES = new Set(Object.keys(ATS_NAMES).filter((k) => k !== "other"));
   const siteOn = (j) => { const p = platformOf(j); return !atsOff.has(p) && (MAIN_SITES.has(p) || !atsOff.has("other")); };
   const sitesSearched = () => {
-    const on = ["workday", "greenhouse", "lever", "ashby", "workable", "icims"].filter((k) => !atsOff.has(k)).map((k) => ATS_NAMES[k]);
+    const on = Object.keys(ATS_NAMES).filter((k) => k !== "other" && !atsOff.has(k)).map((k) => ATS_NAMES[k]);
     return (on.length ? on.join(", ") + " and " : "") + "LazyApply's own search" + (atsOff.size ? "; unticked sites were left out" : "");
   };
 
@@ -423,6 +423,8 @@
             s.read = Math.max(s.read || 0, Number(r.read) || 0);
             s.unread = Number(r.unread) || 0;
             if (r.leftOut) s.leftOut = r.leftOut;
+            if (r.sites) s.sites = r.sites;
+            s.pending = Array.isArray(r.pending) ? r.pending : [];
           }
           if (!r || !r.ok || !(Number(r.read) || r.jobs.length || r.partial)) {
             s.lost = (s.lost || 0) + 1;
@@ -438,7 +440,8 @@
           }
           s.firstDone = true;
           s.lastPartial = !!(r && r.ok && r.partial);
-          s.dry = s.lastPartial && driedUp(s);
+          // Sites still being read are not cut off by a quiet minute (at most five minutes).
+          s.dry = s.lastPartial && driedUp(s) && !((s.pending || []).length && Date.now() - s.since < 300000);
           if (s.dry) dbg("info", "New jobs have all but stopped coming: the search ends here", { jobs: s.jobs.length, seconds: Math.round((Date.now() - s.since) / 1000) });
           if (r && r.ok && r.partial && !s.stopNext && !s.dry && s.staleRounds < STALE_ROUNDS_TO_STOP) run(round + 1);
           else { s.running = null; s.endedAt = s.dry ? 0 : Date.now(); }
@@ -549,6 +552,22 @@
     return h === 1 ? "hour" : `${h} hours`;
   }
 
+  // "Workable 27, SmartRecruiters 70 ... iCIMS is offline": what each site gave.
+  function sitesLine(s) {
+    const S = s.sites;
+    if (!S) return "";
+    const nm = (k) => ATS_NAMES[k] || k;
+    const got = Object.keys(S).filter((k) => S[k].found).sort((a, b) => S[b].found - S[a].found).map((k) => nm(k) + " " + S[k].found);
+    const down = Object.keys(S).filter((k) => S[k].state === "offline").map(nm);
+    return (got.length ? " By site: " + got.join(", ") + "." : "") + (down.length ? " " + down.join(" and ") + (down.length > 1 ? " are" : " is") + " offline: the site itself does not answer, so no job can be read there now." : "");
+  }
+  function logSites(s) {
+    if (!s.sites || s.sitesLogged === s.sent) return;
+    s.sitesLogged = s.sent;
+    const S = JSON.parse(JSON.stringify(s.sites));
+    for (const k of atsOff) if (k !== "other") S[k] = Object.assign({ read: 0, found: 0, boards: 0, unread: 0 }, S[k], { off: true });
+    dbg("info", "Job sites searched: " + Object.keys(S).map((k) => (ATS_NAMES[k] || k) + " " + (S[k].off ? "unticked" : S[k].state === "offline" ? "offline" : S[k].found)).join(", "), { sites: S });
+  }
   function showNotice(text) {
     const id = "lazyapply-window-notice";
     const put = () => {
@@ -622,7 +641,7 @@
   // Application sites LazyApply's autofill runs on (see manifest content
   // scripts). Jobs elsewhere cannot be applied to automatically, so they are
   // left out.
-  const AUTOFILL_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|icims\.com|rippling\.com|vivahr\.com|wellfound\.com|workable\.com)$/i;
+  const AUTOFILL_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|icims\.com|rippling\.com|vivahr\.com|wellfound\.com|workable\.com|smartrecruiters\.com|teamtailor\.com|recruitee\.com|personio\.(de|com)|pinpointhq\.com|breezy\.hr|bamboohr\.com|oraclecloud\.com|comeet\.com|applytojob\.com|jobvite\.com|paylocity\.com|dayforcehcm\.com)$/i;
   function autofillSupported(j) {
     const m = /^https?:\/\/([^/?#:]+)/i.exec(String((j && (j.apply_url || j.link || j.url)) || ""));
     return !!m && AUTOFILL_HOST_RE.test(m[1]);
@@ -671,7 +690,9 @@
     if (/smartrecruiters/.test(s)) return "smartrecruiters";
     if (/workable/.test(s)) return "workable";
     // Sites AI Apply's jobs come from: their own group, still switched by "other".
-    if (/^(teamtailor|bamboohr|jazzhr|successfactors|recruitee|oracle|breezy|paylocity|dayforce|adp|ukg|careerplug|manatal|jobvite|personio|taleo|amazon|meta|comeet)$/.test(p)) return p;
+    if (/^(teamtailor|bamboohr|jazzhr|successfactors|recruitee|oracle|breezy|paylocity|dayforce|adp|ukg|careerplug|manatal|jobvite|personio|pinpoint|taleo|amazon|meta|comeet)$/.test(p)) return p;
+    const h = /\.(teamtailor|recruitee|pinpointhq|breezy|bamboohr|oraclecloud|comeet|applytojob|jobvite|paylocity|dayforcehcm)\.(?:com|hr)|\.jobs\.(personio)\./.exec(u);
+    if (h) return { pinpointhq: "pinpoint", oraclecloud: "oracle", applytojob: "jazzhr", dayforcehcm: "dayforce" }[h[1]] || h[1] || h[2];
     return "other";
   }
 
@@ -976,28 +997,30 @@
       const span = s.window && s.window.usedMs ? s.window.usedMs : SUB_DAY_RE.test(tf) ? subDayMs(tf) : WINDOWS[tf];
       const when = span ? ` posted in the past ${span >= 86400000 && span < 2 * 86400000 ? "24 hours" : span === 7 * 86400000 ? "week" : fmtSpan(span)}` : "";
       const where = wantLoc.length ? ` in ${wantLoc[0]}` : "";
+      logSites(s);
       if (s.gaveUp) showNotice(
         (s.read ? `Search stopped early: ${s.sent} of ${target} jobs. The extension stopped answering part-way` : `Search not complete: the extension could not read any job site`) +
           `, so this is not every job there is. Press F5 on this page and search again. If it happens again, turn LazyApply off and on in chrome://extensions and check your connection.`
       );
       else if (s.dry) showNotice(
         `Search finished: ${s.sent} of ${target} jobs${when}${where}. New jobs had almost stopped coming in, so it ended here instead of keeping you waiting. ` +
-          `Click "Load more" to go on looking.`
+          `Click "Load more" to go on looking.` + sitesLine(s)
       );
       else if (s.unread) showNotice(
         `Search stopped with ${s.sent} of ${target} jobs${when}${where}. ${s.unread} company job sites did not answer in time (Workday limits how fast it can be read), ` +
-          `so there are more jobs than this. Search again in a few minutes: the sites already read are kept, and the search goes on from the ones it missed.`
+          `so there are more jobs than this. Search again in a few minutes: the sites already read are kept, and the search goes on from the ones it missed.` + sitesLine(s)
       );
       else showNotice(
         `Search finished: ${s.sent} of ${target} jobs. That is every job found with ${what} in the title${textOff ? "" : " or text"}${when}${where} on the sites LazyApply can apply to ` +
           `(${sitesSearched()}). The target did not hold any back.` +
           (s.leftOut && s.leftOut.applied ? ` ${s.leftOut.applied} more fit but were left out: you already applied to them.` : "") +
           (s.leftOut && s.leftOut.limit ? ` ${s.leftOut.limit} more are at companies whose application limit you reached.` : "") +
-          (s.unread ? ` ${s.unread} company job boards did not answer in time, so search again in a minute to include them.` : "")
+          (s.unread ? ` ${s.unread} company job boards did not answer in time, so search again in a minute to include them.` : "") + sitesLine(s)
       );
       dbg("info", "Search ended short of the target: " + s.sent + "/" + target, { titles: kws.length, timeFilter: tf, locations: wantLoc });
     }
     if (s.sent >= target) {
+      logSites(s);
       // Target reached: this batch completes it and the search ends here.
       s.stopNext = true;
       data.pagination.has_more_pages = false;

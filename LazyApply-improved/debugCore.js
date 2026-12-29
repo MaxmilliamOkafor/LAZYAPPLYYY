@@ -31,7 +31,8 @@
    * A copy of v that is safe and small: secrets removed, strings cut to
    * `max` characters, at most `depth` levels and 60 keys / items per level.
    */
-  function safe(v, max, depth, seen) {
+  function safe(v, max, depth, seen, items) {
+    items = items || 60;
     max = max || 1500;
     depth = depth == null ? 5 : depth;
     if (v == null || typeof v === "boolean" || typeof v === "number") return v;
@@ -51,8 +52,8 @@
     if (seen.has(v)) return "[circular]";
     seen.add(v);
     if (Array.isArray(v)) {
-      const out = v.slice(0, 60).map((x) => safe(x, max, depth - 1, seen));
-      if (v.length > 60) out.push("… " + (v.length - 60) + " more");
+      const out = v.slice(0, items).map((x) => safe(x, max, depth - 1, seen, items));
+      if (v.length > items) out.push("… " + (v.length - items) + " more");
       return out;
     }
     if (typeof File !== "undefined" && v instanceof File) return { file: v.name, size: v.size, type: v.type };
@@ -60,10 +61,10 @@
     const out = {};
     let n = 0;
     for (const k of Object.keys(v)) {
-      if (++n > 60) { out["…"] = Object.keys(v).length - 60 + " more keys"; break; }
+      if (++n > items) { out["…"] = Object.keys(v).length - items + " more keys"; break; }
       let x;
       try { x = v[k]; } catch (e) { x = "[unreadable]"; }
-      out[k] = SECRET_KEY.test(k) && x != null && x !== "" && typeof x !== "boolean" ? "[secret]" : safe(x, max, depth - 1, seen);
+      out[k] = SECRET_KEY.test(k) && x != null && x !== "" && typeof x !== "boolean" ? "[secret]" : safe(x, max, depth - 1, seen, items);
     }
     return out;
   }
@@ -97,7 +98,8 @@
   function labelOf(el) {
     try {
       if (!el || el.nodeType !== 1) return "";
-      const doc = el.ownerDocument;
+      const top = el.getRootNode && el.getRootNode();
+      const doc = top && top.getElementById && top.querySelector ? top : el.ownerDocument; // inside a web component too
       const by = el.getAttribute("aria-labelledby");
       if (by) {
         const t = by.split(/\s+/).map((id) => doc.getElementById(id)).filter(Boolean).map((x) => x.textContent).join(" ").trim();
@@ -127,7 +129,7 @@
       const hint = ((el && (el.name || el.id || el.autocomplete)) || "") + " " + labelOf(el);
       if (type === "password" || SECRET_KEY.test(hint) || /one.?time|verification code|security code|cvv|card number|iban|ssn|social security/i.test(hint)) return "[secret]";
     } catch (e) {}
-    return clip(scrubString(v == null ? "" : v), 400);
+    return clip(scrubString(v == null ? "" : v), 4000);
   }
 
   // Personal details out, for an export you share.

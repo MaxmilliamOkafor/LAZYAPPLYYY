@@ -244,8 +244,8 @@
         if (!e || typeof e !== "object") continue;
         push(Object.assign({ run: ctx.run }, ctx.run ? j : {}, e, {
           ts: Number(e.ts) || Date.now(), src: "page", tab: tabId, frame: sender && sender.frameId,
-          url: C.clip(C.scrubString(e.url || url), 300), msg: C.clip(C.scrubString(e.msg || ""), 800),
-          data: e.data === undefined ? undefined : C.safe(e.data, e.cat === "ai" || e.cat === "snapshot" ? 8000 : 2000, 6),
+          url: C.clip(C.scrubString(e.url || url), 300), msg: C.clip(C.scrubString(e.msg || ""), 1500),
+          data: e.data === undefined ? undefined : C.safe(e.data, /^(ai|snapshot|sheet|field|press)$/.test(e.cat) ? 8000 : 2000, 6, undefined, /^(snapshot|sheet)$/.test(e.cat) ? 500 : 60),
         }));
       }
       sendResponse({ ok: true });
@@ -387,6 +387,50 @@
     };
     f.__lazyDbg = true;
     g.fetch = f;
+  }
+
+  // ---- what the page itself sends (saves, uploads, submits) and what fails ------
+  // Read from Chrome's own list of requests: nothing on the page is touched.
+  if (chrome.webRequest) {
+    const open = new Map();
+    const ASSET = /\.(png|jpe?g|gif|svg|webp|woff2?|ttf|css|ico|mp4)(\?|$)/i;
+    const NOISE = /(google-analytics|googletagmanager|doubleclick|facebook\.|hotjar|segment\.(io|com)|sentry\.io|datadoghq|newrelic|nr-data|snowplow|pendo\.io|fullstory|clarity\.ms|linkedin\.com\/(px|li)|bing\.com)/i;
+    const filter = { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest", "main_frame", "sub_frame", "other"] };
+    const mine = (d) => d.tabId >= 0 && ctx.run && isTracked(d.tabId, d.url) && d.tabId !== ctx.dashTab && !(d.initiator && /^chrome-extension:/.test(d.initiator) && /lazyapply\.com/.test(d.url)) && !ASSET.test(d.url) && !NOISE.test(d.url);
+    // The names of what was sent, never the values (they are in the answer sheet).
+    const sent = (b) => {
+      try {
+        if (!b) return undefined;
+        if (b.formData) return { fields: Object.keys(b.formData).slice(0, 200) };
+        const raw = b.raw || [];
+        const file = raw.filter((x) => x.file).length;
+        const bytes = raw.reduce((n, x) => n + (x.bytes ? x.bytes.byteLength : 0), 0);
+        const out = { bytes };
+        if (file) out.files = file;
+        if (raw[0] && raw[0].bytes && bytes < 300000) {
+          const t = new TextDecoder().decode(raw[0].bytes);
+          if (/^\s*[{[]/.test(t)) { try { const j = JSON.parse(t); out.keys = Object.keys(Array.isArray(j) ? j[0] || {} : j).slice(0, 60); } catch (e) {} }
+          else { const n = [...t.matchAll(/name="([^"]{1,80})"/g)].map((m) => m[1]); if (n.length) out.fields = n.slice(0, 200); }
+        }
+        return out;
+      } catch (e) { return undefined; }
+    };
+    const path = (u) => C.clip(C.scrubString(String(u)).replace(/^https?:\/\//, "").replace(/\?.*$/, ""), 220);
+    const done = (d, status, err) => {
+      const o = open.get(d.requestId) || {};
+      open.delete(d.requestId);
+      const write = !/^(GET|HEAD|OPTIONS)$/.test(d.method);
+      if (/ERR_ABORTED/.test(err || "") && !write) return;
+      const bad = !!err || status >= 400;
+      if (!write && !bad && d.type !== "main_frame") return;
+      const ms = o.t ? Math.round(d.timeStamp - o.t) : 0;
+      log("pagenet", bad ? (err || status >= 500 ? "error" : "warn") : write ? "info" : "debug", "The page " + (write ? "sent " : "asked for ") + d.method + " " + path(d.url) + " → " + (err || status) + (ms ? " in " + ms + " ms" : ""), { type: d.type, status, error: err, ms, sent: o.sent }, Object.assign({ tab: d.tabId, url: C.clip(C.scrubString(d.url), 300) }, jobFor(d.tabId)));
+    };
+    try {
+      chrome.webRequest.onBeforeRequest.addListener((d) => { if (mine(d)) { if (open.size > 2000) open.clear(); open.set(d.requestId, { t: d.timeStamp, sent: sent(d.requestBody) }); } }, filter, ["requestBody"]);
+      chrome.webRequest.onCompleted.addListener((d) => { if (mine(d)) done(d, d.statusCode); }, filter);
+      chrome.webRequest.onErrorOccurred.addListener((d) => { if (mine(d)) done(d, 0, d.error); }, filter);
+    } catch (e) {}
   }
 
   // ---- background errors and console --------------------------------------------

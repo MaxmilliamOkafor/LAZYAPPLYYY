@@ -1097,7 +1097,7 @@
       const t = /^https:\/\/[^/]+\/wday\/cxs\/([^/]+)/.exec(url);
       return h + (t ? "/" + t[1] : "");
     }
-    return (/(greenhouse\.io|lever\.co|ashbyhq\.com|rippling\.com|smartrecruiters\.com|workable\.com)$/.exec(h) || [h])[0];
+    return (/(greenhouse\.io|lever\.co|ashbyhq\.com|rippling\.com|smartrecruiters\.com|workable\.com|recruitee\.com|teamtailor\.com|personio\.(?:de|com)|pinpointhq\.com|breezy\.hr|bamboohr\.com|comeet\.com)$/.exec(h) || [h])[0];
   };
   const paused = (url) => (pausedUntil[siteOf(url)] || 0) > Date.now();
   // One refusal used to stop the whole site (every Greenhouse company) for 10
@@ -1119,12 +1119,15 @@
   // About 1,000 a minute from one address: faster, and Greenhouse refuses
   // every request for a while, which used to leave most of its companies unread.
   const GH_RATE = 14;
-  let ghNext = 0;
+  // The other sites whose limit was measured (29 Dec 2026), requests a second.
+  const SITE_RATE = [[/greenhouse\.io\//, GH_RATE], [/\.recruitee\.com\//, 4], [/\.teamtailor\.com\//, 12], [/\.personio\.(de|com)\//, 8], [/smartrecruiters\.com\//, 15], [/\.pinpointhq\.com\//, 10], [/\.breezy\.hr\//, 10], [/\.bamboohr\.com\//, 12], [/comeet\.com\//, 6], [/apply\.workable\.com\//, 1.5]];
+  const nextAt = {};
   const ghTurn = async (url) => {
-    if (!/greenhouse\.io\//.test(url)) return;
+    const r = SITE_RATE.find(([re]) => re.test(url));
+    if (!r) return;
     const now = Date.now();
-    const at = Math.max(now, ghNext);
-    ghNext = at + 1000 / GH_RATE;
+    const at = Math.max(now, nextAt[r[0]] || 0);
+    nextAt[r[0]] = at + 1000 / r[1];
     if (at > now) await new Promise((r) => setTimeout(r, at - now));
   };
 
@@ -1213,6 +1216,8 @@
   const gone = new Set(); // links that answered "no such board"
   // A page or feed as text (Teamtailor's RSS, Comeet's company page).
   async function getText(url) {
+    if (paused(url)) return null;
+    await ghTurn(url);
     if (paused(url)) return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
@@ -1320,6 +1325,20 @@
   // boost covers more companies the more you search.
   const TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,60}$/;
 
+  // Teamtailor, Recruitee, Personio, Pinpoint, Breezy, BambooHR, Oracle, Comeet.
+  function otherBoard(host, parts) {
+    const h = host.toLowerCase();
+    const sub = /^([a-z0-9][a-z0-9-]{0,60})\.(teamtailor\.com|recruitee\.com|pinpointhq\.com|breezy\.hr|bamboohr\.com)$/.exec(h);
+    if (sub && !/^(www|app|api|career|careers|docs|help|support|assets|cdn|images|static|status)$/.test(sub[1])) return { kind: { "teamtailor.com": "teamtailor", "recruitee.com": "recruitee", "pinpointhq.com": "pinpoint", "breezy.hr": "breezy", "bamboohr.com": "bamboohr" }[sub[2]], token: sub[1] };
+    const pe = /^([a-z0-9][a-z0-9-]{0,60})\.jobs\.personio\.(de|com)$/.exec(h);
+    if (pe) return { kind: "personio", token: pe[1] + "." + pe[2] };
+    if (/\.oraclecloud\.com$/.test(h)) {
+      const i = parts.indexOf("sites");
+      return i >= 0 && /^[A-Za-z0-9_-]{1,40}$/.test(parts[i + 1] || "") ? { kind: "oracle", token: h + "/" + parts[i + 1] } : null;
+    }
+    if (h === "www.comeet.com" && parts[0] === "jobs" && /^[\w-]{1,60}$/.test(parts[1] || "") && /^[0-9A-Za-z]{1,4}\.[0-9A-Za-z]{3}$/.test(parts[2] || "")) return { kind: "comeet", token: parts[1] + "/" + parts[2] };
+    return null;
+  }
   function boardFromUrl(u) {
     let url;
     try {
@@ -1360,6 +1379,8 @@
       if (host === "jobs.smartrecruiters.com" && parts[0] && /^[A-Za-z0-9_-]{2,60}$/.test(parts[0]) && parts[1]) {
         return { kind: "smartrecruiters", token: parts[0] };
       }
+      const other = otherBoard(host, parts);
+      if (other) return other;
       return null;
     }
     token = token && decodeURIComponent(token).toLowerCase();
@@ -1462,7 +1483,7 @@
   const leverWait = [];
   const leverTurn = () => (leverBusy < SLOW_CONCURRENCY ? (leverBusy++, Promise.resolve()) : new Promise((r) => leverWait.push(r)));
   const leverDone = () => { const n = leverWait.shift(); if (n) n(); else leverBusy--; };
-  const boardUrl = (kind, t) => ({ greenhouse: `https://boards-api.greenhouse.io/v1/boards/${t}/jobs`, lever: `https://api.eu.lever.co/v0/postings/${t}?mode=json`, ashby: `https://api.ashbyhq.com/posting-api/job-board/${t}`, rippling: `https://ats.rippling.com/api/v2/board/${t}/jobs?page=0&pageSize=100`, recruitee: `https://${t}.recruitee.com/api/offers/`, teamtailor: `https://${t}.teamtailor.com/jobs.rss`, comeet: `https://www.comeet.com/jobs/${t}`, bamboohr: `https://${t}.bamboohr.com/careers/list`, workableco: `https://apply.workable.com/api/v1/widget/accounts/${t}` })[kind];
+  const boardUrl = (kind, t) => ({ greenhouse: `https://boards-api.greenhouse.io/v1/boards/${t}/jobs`, lever: `https://api.eu.lever.co/v0/postings/${t}?mode=json`, ashby: `https://api.ashbyhq.com/posting-api/job-board/${t}`, rippling: `https://ats.rippling.com/api/v2/board/${t}/jobs?page=0&pageSize=100`, recruitee: `https://${t}.recruitee.com/api/offers/`, teamtailor: `https://${t}.teamtailor.com/jobs.rss`, personio: `https://${t.replace(/\.(de|com)$/, "")}.jobs.personio.${/\.com$/.test(t) ? "com" : "de"}/search.json`, pinpoint: `https://${t}.pinpointhq.com/postings.json`, breezy: `https://${t}.breezy.hr/json`, smartrecruiters: `https://api.smartrecruiters.com/v1/companies/${t}/postings?limit=100&offset=0`, comeet: `https://www.comeet.com/jobs/${t}`, bamboohr: `https://${t}.bamboohr.com/careers/list`, workableco: `https://apply.workable.com/api/v1/widget/accounts/${t}` })[kind];
   const LOADERS = {
     async greenhouse(token) {
       const j = await getJson(`https://boards-api.greenhouse.io/v1/boards/${token}/jobs`);
@@ -1647,6 +1668,10 @@
       if (!Array.isArray(list)) return null;
       const nameM = /COMPANY_DATA\s*=\s*\{[\s\S]{0,400}?"name"\s*:\s*"([^"]+)"/.exec(t);
       const company = (nameM && nameM[1]) || pretty(token.split("/")[0].replace(/_/g, " "));
+      // Its list gives only the date of the last edit. A job that was not on the
+      // copy read before is new; its date is when it was first seen.
+      const before = await cacheGet(`boost:comeet:${token}`, 45 * DAY);
+      const known = new Map((before || []).map((j) => [j.id, j]));
       return list.filter((x) => x && x.uid && x.url_comeet_hosted_page).map((x) => {
         const l = x.location || {};
         const place = [l.city || l.name, regionOf(l.country)].filter(Boolean).join(", ");
@@ -1656,8 +1681,8 @@
           company: x.company_name || company,
           locations: place ? [place] : [],
           remote: !!l.is_remote || /remote/i.test(x.workplace_type || ""),
-          posted: time(x.time_updated),
-          editedOnly: true,
+          posted: known.has(String(x.uid)) ? (known.get(String(x.uid)).editedOnly ? time(x.time_updated) : known.get(String(x.uid)).posted) : before ? Date.now() : time(x.time_updated),
+          editedOnly: known.has(String(x.uid)) ? known.get(String(x.uid)).editedOnly : !before,
           url: x.url_comeet_hosted_page,
           platform: "comeet",
           board: token,
@@ -1701,6 +1726,85 @@
       });
       return out;
     },
+    // SmartRecruiters: every country in one list, newest first, so one request
+    // a company reads the last days.
+    async smartrecruiters(token) {
+      const out = [];
+      for (let page = 0; page < 5; page++) {
+        const j = await getJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(token)}/postings?limit=100&offset=${page * 100}`);
+        if (!j || !Array.isArray(j.content)) { if (page) break; return null; }
+        for (const x of j.content) {
+          if (!x || !x.id || !x.name) continue;
+          const l = x.location || {};
+          out.push({
+            id: String(x.id), title: x.name, company: (x.company && x.company.name) || pretty(token),
+            locations: [[l.city, l.region && l.region.length > 3 ? l.region : "", regionOf(l.country)].filter(Boolean).join(", ") || l.fullLocation || ""].filter(Boolean),
+            remote: !!l.remote, posted: time(x.releasedDate), url: `https://jobs.smartrecruiters.com/${token}/${x.id}`, platform: "smartrecruiters", board: token,
+            department: (x.department && x.department.label) || "", type: (x.typeOfEmployment && x.typeOfEmployment.label) || "", kw: [],
+          });
+        }
+        const last = out.length ? out[out.length - 1].posted : 0;
+        if (j.content.length < 100 || (last && Date.now() - last > 8 * DAY)) break;
+      }
+      return out;
+    },
+    // token: "{company}.de" or "{company}.com". The list has no dates: a job
+    // whose title fits has its page read for the date (see needDate).
+    async personio(token) {
+      const m = /^(.+)\.(de|com)$/.exec(token);
+      const host = m ? `${m[1]}.jobs.personio.${m[2]}` : `${token}.jobs.personio.de`;
+      const j = await getJson(`https://${host}/search.json`);
+      if (!Array.isArray(j)) return null;
+      return j.filter((x) => x && x.id && x.name).map((x) => {
+        const locs = [...new Set((Array.isArray(x.offices) && x.offices.length ? x.offices : [x.office]).map((o) => String(o || "").trim()).filter(Boolean))];
+        return {
+          id: String(x.id), title: String(x.name), company: x.subcompany || pretty(m ? m[1] : token), locations: locs, remote: REMOTE_RE.test(norm(locs.join(" "))),
+          posted: null, needDate: true, url: `https://${host}/job/${x.id}`, platform: "personio", board: token, type: x.employment_type || "", department: x.department || "", kw: [],
+        };
+      });
+    },
+    async pinpoint(token) {
+      const j = await getJson(`https://${token}.pinpointhq.com/postings.json`);
+      if (!j || !Array.isArray(j.data)) return null;
+      return j.data.filter((x) => x && x.id && x.url && x.title).map((x) => {
+        const l = x.location || {};
+        const place = [...new Set([l.city, l.province, l.name])].filter((p) => p && !/^remote$/i.test(p)).join(", ");
+        return {
+          id: String(x.id), title: x.title, company: pretty(token), locations: place ? [place] : [], remote: x.workplace_type === "remote" || /^remote/i.test(l.name || ""),
+          posted: null, needDate: true, url: x.url, platform: "pinpoint", board: token, type: x.employment_type_text || "",
+          department: (x.job && x.job.department && x.job.department.name) || "", kw: [],
+        };
+      });
+    },
+    async breezy(token) {
+      const j = await getJson(`https://${token}.breezy.hr/json`);
+      if (!Array.isArray(j)) return null;
+      return j.filter((x) => x && x.id && x.url && x.name).map((x) => {
+        const ls = Array.isArray(x.locations) && x.locations.length ? x.locations : [x.location].filter(Boolean);
+        const locs = [...new Set(ls.map((l) => [l.city, l.country && l.country.id ? regionOf(l.country.id) : ""].filter(Boolean).join(", ") || l.name || "").filter(Boolean))];
+        const det = ls.map((l) => (l.remote_details && l.remote_details.value) || "").join(" ");
+        return {
+          id: String(x.id), title: x.name, company: (x.company && x.company.name) || pretty(token), locations: locs, remote: ls.some((l) => l.is_remote) && !/hybrid/i.test(det),
+          posted: time(x.published_date), url: x.url, platform: "breezy", board: token, type: (x.type && x.type.name) || "", department: x.department || "", kw: [],
+        };
+      });
+    },
+    // token: "{host}/{career site}". Newest first; the dates are days.
+    async oracle(token) {
+      const i = token.indexOf("/");
+      const host = token.slice(0, i), site = token.slice(i + 1);
+      const j = await getJson(`https://${host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=${encodeURIComponent(site)},limit=100,sortBy=POSTING_DATES_DESC`);
+      const it = j && Array.isArray(j.items) ? j.items[0] : null;
+      if (!it || !Array.isArray(it.requisitionList)) return null;
+      return it.requisitionList.filter((x) => x && x.Id && x.Title).map((x) => {
+        const locs = [...new Set([x.PrimaryLocation].concat((x.secondaryLocations || []).map((l) => l && l.Name)).filter(Boolean))];
+        return {
+          id: String(x.Id), title: String(x.Title).trim(), company: pretty(token), locations: locs, remote: /remote/i.test(x.WorkplaceType || ""),
+          posted: time(x.PostedDate), dayPrecision: true, day: x.PostedDate || "", url: `https://${host}/hcmUI/CandidateExperience/en/sites/${site}/job/${x.Id}`, platform: "oracle", board: token,
+          type: x.JobSchedule || "", department: x.JobFamily || "", kw: [],
+        };
+      });
+    },
     // One company's Workable board (the site-wide Workable search misses companies it does not index).
     async workableco(token) {
       const j = await getJson(`https://apply.workable.com/api/v1/widget/accounts/${token}`);
@@ -1714,6 +1818,7 @@
           locations: locs,
           remote: !!x.telecommuting,
           posted: time(x.published_on || x.created_at),
+          ...(/^\d{4}-\d\d-\d\d$/.test(x.published_on || x.created_at || "") ? { dayPrecision: true, day: x.published_on || x.created_at } : {}),
           url: x.url,
           platform: "workable",
           board: token,
@@ -1819,6 +1924,26 @@
     const g = [[], [], [], [], [], []];
     for (const t of tokens) g[READ_ORDER[(isQuiet(kind, t) ? 3 : 0) + (near ? nearRank(kind, t, ccs) : 0)]].push(t);
     return [].concat(...g);
+  }
+
+  // "Remote / Pakistan" in a search of Ireland, the UK and Europe: remote, but
+  // only for people there. Left out when every place it names is a country that
+  // was not searched (the US and Canada stay: a plain "Remote" covers them).
+  let countryNames = null;
+  function namedCountry(text) {
+    if (!countryNames) {
+      countryNames = new Map();
+      for (let i = 65; i < 91; i++) for (let k = 65; k < 91; k++) { const c = String.fromCharCode(i, k), n = countryName(c); if (n && n !== c) countryNames.set(norm(n), c); }
+    }
+    const parts = String(text || "").split(/[,|/]/).map(norm).filter(Boolean);
+    for (const p of parts.reverse()) { if (countryNames.has(p)) return countryNames.get(p); }
+    const c = api.countryOf(text);
+    return c ? String(c).toUpperCase().replace("UK", "GB") : "";
+  }
+  function remoteElsewhere(j, ccs) {
+    if (!ccs || !ccs.size || !j.locations.length) return false;
+    const cs = j.locations.map(namedCountry);
+    return cs.every((c) => c && c !== "US" && c !== "CA" && !ccs.has(c));
   }
 
   const REGION_TERMS = new Set(["emea","europe","eu","apac","asia","americas","north america","nordics","dach"]);
@@ -2197,103 +2322,15 @@
     return out;
   }
 
-  // ------------------------------------------------------ smartrecruiters --
-  // Public postings API, filtered by country on the server and listed newest
-  // first, with exact posting times (good for hour / minute windows).
-  const SR_COUNTRY = {
-    ireland: "ie", "united kingdom": "gb", uk: "gb", england: "gb", scotland: "gb", wales: "gb", "northern ireland": "gb",
-    germany: "de", deutschland: "de", france: "fr", netherlands: "nl", belgium: "be", luxembourg: "lu", spain: "es",
-    portugal: "pt", italy: "it", austria: "at", switzerland: "ch", poland: "pl", czechia: "cz", "czech republic": "cz",
-    slovakia: "sk", hungary: "hu", romania: "ro", bulgaria: "bg", croatia: "hr", slovenia: "si", greece: "gr",
-    cyprus: "cy", malta: "mt", denmark: "dk", sweden: "se", norway: "no", finland: "fi", iceland: "is",
-    estonia: "ee", latvia: "lv", lithuania: "lt", liechtenstein: "li", "united states": "us", usa: "us", us: "us",
-    canada: "ca", dublin: "ie", cork: "ie", galway: "ie", limerick: "ie", london: "gb", berlin: "de", paris: "fr",
-    amsterdam: "nl", madrid: "es", lisbon: "pt", warsaw: "pl", munich: "de",
-  };
-  // Off until the auto-apply automation supports SmartRecruiters forms; jobs
-  // it cannot apply to would only stall the queue.
-  const SR_ENABLED = false;
-  const SR_PAGE = 100;
-  const SR_MAX_PAGES = 20;
-
-  function srCountries(loc) {
-    if (!loc) return [null];
-    const cc = new Set();
-    for (const t of loc.terms) if (SR_COUNTRY[t]) cc.add(SR_COUNTRY[t]);
-    return cc.size ? [...cc] : [];
-  }
-
-  async function searchSmartRecruiters(company, loc, deadline, win) {
-    const countries = srCountries(loc);
-    const out = [];
-    for (const cc of countries) {
-      if (Date.now() > deadline) break;
-      const key = `boostsr:${company}:${cc || "*"}`;
-      let list = await cacheGet(key);
-      if (!list) {
-        list = [];
-        let complete = true;
-        const maxPages = cc ? SR_MAX_PAGES : 3;
-        for (let page = 0; page < maxPages; page++) {
-          if (Date.now() > deadline) { complete = false; break; }
-          const j = await getJson(
-            `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(company)}/postings?limit=${SR_PAGE}&offset=${page * SR_PAGE}` +
-              (cc ? `&country=${cc}` : "")
-          );
-          if (!j || !Array.isArray(j.content)) { complete = page > 0; break; }
-          for (const x of j.content) {
-            if (!x || !x.id || !x.name) continue;
-            const l = x.location || {};
-            list.push({
-              id: String(x.id),
-              title: x.name,
-              company: (x.company && x.company.name) || pretty(company),
-              locations: [l.fullLocation || [l.city, l.region, l.country].filter(Boolean).join(", ")].filter(Boolean),
-              remote: !!l.remote,
-              posted: x.releasedDate ? Date.parse(x.releasedDate) || null : null,
-              url: `https://jobs.smartrecruiters.com/${company}/${x.id}`,
-              platform: "smartrecruiters",
-              board: company,
-              department: (x.department && x.department.label) || "",
-              type: (x.typeOfEmployment && x.typeOfEmployment.label) || "",
-              kw: [],
-              locFiltered: !!cc,
-            });
-          }
-          if (j.content.length < SR_PAGE || (page + 1) * SR_PAGE >= (j.totalFound || 0)) break;
-        }
-        if (complete) await cacheSet(key, list);
-      }
-      out.push(...list);
-    }
-    return win ? out.filter((x) => x.posted && Date.now() - x.posted <= win) : out;
-  }
-
-
   // --------------------------------------------------------------- iCIMS --
   // iCIMS has no job API, but each company's career site answers a keyword
   // search with a plain page ({company}.icims.com/jobs/search?searchKeyword=).
   // Companies come from job links already seen (LazyApply's own results and
   // boolean searches read by serpHarvest.js) plus a few known ones.
-  const ICIMS_SEED = ["careers-kinaxis"];
+  const ICIMS_SEED = ["careers-kinaxis", "careers-rws", "careers-linesight", "careers-axway", "careers-indeed", "careers-sig", "hubcareers-docusign", "globalcareers-atlassian", "emea-cookmedical", "emeacareers-trinseo", "careers-mrocorp", "careers-eimagine", "careerslit-libertymutual"];
   const ICIMS_KEYWORDS = 40; // keywords per company and search
   const ICIMS_PAGES = 5; // result pages per keyword (about 20 jobs each)
   const ICIMS_CC = { US: "United States", CA: "Canada", GB: "United Kingdom", UK: "United Kingdom", IE: "Ireland", IN: "India", DE: "Germany", FR: "France", NL: "Netherlands", ES: "Spain", PL: "Poland", PT: "Portugal", IT: "Italy", BE: "Belgium", CH: "Switzerland", AT: "Austria", SE: "Sweden", DK: "Denmark", NO: "Norway", FI: "Finland", CZ: "Czechia", RO: "Romania", HU: "Hungary", AU: "Australia", NZ: "New Zealand", SG: "Singapore", MX: "Mexico", BR: "Brazil", JP: "Japan", IL: "Israel", AE: "United Arab Emirates", PH: "Philippines", CR: "Costa Rica" };
-  async function getText(url) {
-    if (paused(url)) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const r = await fetch(url, { signal: ctrl.signal, credentials: "omit" });
-      noteStatus(url, r.status);
-      if (!r.ok) return null;
-      return await r.text();
-    } catch (e) {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
   const unent = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
   function icimsPlace(raw) {
     const t = unent(raw);
@@ -2358,9 +2395,9 @@
   // jobs.workable.com searches every company on Workable at once (the same
   // search its own site uses): one search per keyword, a few pages each,
   // newest dates kept. Applied to by workableAts.js on the job's own page.
-  const WORKABLE_PAGES = 10;
-  const WORKABLE_KEYWORDS = 300; // keywords sent to Workable per search
   const WORKABLE_ENABLED = true;
+  const WORKABLE_GAP_MS = 3000; // between two requests
+  const WORKABLE_REST_MS = 60000; // after a refusal
   const stripHtml = (h) => String(h || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;|&amp;nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ");
   function workableJob(x) {
     if (!x || !x.id || !x.url || !x.title || (x.state && x.state !== "published")) return null;
@@ -2384,40 +2421,109 @@
       ...textMark(time(x.created), [x.title, c.title, x.description, x.requirementsSection]),
     };
   }
-  // The places to ask Workable for: every searched place that is not just
-  // "Remote" (at most 4), or "" (anywhere) when there is none.
-  function workablePlaces(locations) {
-    const out = [];
+  // What to ask Workable. It takes "every job of the last N days in this
+  // place" with no keyword, 20 a page, and refuses more than about one request
+  // every few seconds: 151 keywords x 4 places, six at a time, was refused
+  // from the first second and brought nothing (28 Dec 2026). A search of a few
+  // days reads the whole list of each place once and matches the titles here;
+  // an older one asks per keyword, the first keywords first.
+  function workableQueries(locations, keywords, win, remoteOnly) {
+    const places = [], add = (p) => { if (!places.some((x) => norm(x) === norm(p))) places.push(p); };
+    let remote = remoteOnly, anywhere = false;
     for (const l of locations || []) {
       const t = String(l || "").trim();
-      if (t && !/^\s*(fully\s+|100%?\s+)?remote(\s+only)?\s*$/i.test(t) && !ANYWHERE.has(norm(t))) {
-        const p = t.replace(/\b(remote|hybrid|on-?site)\b/gi, "").replace(/^[\s,/-]+|[\s,/-]+$/g, "");
-        if (p && !out.some((o) => norm(o) === norm(p))) out.push(p);
-      } else if (t && ANYWHERE.has(norm(t))) return [""];
+      if (!t) continue;
+      if (ANYWHERE.has(norm(t))) { anywhere = true; continue; }
+      if (/\bremote\b/i.test(t)) remote = true;
+      const p = t.replace(/\b(fully|100%?|remote|hybrid|on-?site|only)\b/gi, "").replace(/^[\s,/()-]+|[\s,/()-]+$/g, "");
+      if (!p) continue;
+      // Workable does not know "EU" or "EMEA" and answers with the whole world.
+      if (/^(eu|eea|emea|europe|european union)$/.test(norm(p))) add("Europe");
+      else add(p);
     }
-    return out.length ? out.slice(0, 4) : [""];
+    const inEurope = (p) => { const c = api.countryOf(p); return !!c && EU_CC.includes(String(c).toUpperCase().replace("UK", "GB")); };
+    // Named places first (short lists), then the region that holds them.
+    const list = places.filter((p) => p !== "Europe").concat(places.includes("Europe") ? ["Europe"] : []);
+    // "ireland" and "ie" are one request, and so are "United Kingdom" and "London".
+    const whole = (p) => (/^[a-z]{2}$/i.test(p) ? p.toUpperCase().replace("UK", "GB") : AA_COUNTRY[norm(p)] || "");
+    const land = (p) => whole(p) || api.countryOf(p) || "";
+    const keepPlaces = list.filter((p, i) => !list.some((x, k) => k !== i && whole(x) && whole(x) === land(p) && (!whole(p) || k < i)));
+    const days = win ? Math.max(1, Math.ceil(win / DAY)) : 0;
+    const out = [];
+    const all = (qs, pages) => out.push({ qs, pages });
+    if (days && days <= 3) {
+      for (const p of keepPlaces) all(`location=${encodeURIComponent(p)}&day_range=${days}${remoteOnly ? "&workplace=remote" : ""}`, p === "Europe" ? 40 : 15);
+      if (remote || anywhere || !keepPlaces.length) all(`day_range=${days}${anywhere || (!remote && !keepPlaces.length) ? "" : "&workplace=remote"}`, 40);
+      return out;
+    }
+    const wide = places.includes("Europe") ? ["Europe"].concat(keepPlaces.filter((p) => p !== "Europe" && !inEurope(p))) : keepPlaces.length ? keepPlaces : [""];
+    for (const kw of keywords.slice(0, 60)) for (const p of wide.slice(0, 3)) all(`query=${encodeURIComponent(kw)}&location=${encodeURIComponent(p)}${days ? "&day_range=" + days : ""}${remoteOnly ? "&workplace=remote" : ""}`, 2);
+    return out;
   }
-  const workablePlace = (locations) => workablePlaces(locations)[0];
-  async function searchWorkable(keyword, place, remoteOnly, deadline, win) {
-    const key = `boostwk:${norm(keyword)}:${norm(place)}:${remoteOnly ? 1 : 0}${textNow.key ? ":t" : ""}`;
-    let list = await cacheGet(key);
-    if (!list) {
-      list = [];
-      let complete = true;
-      let token = "";
-      for (let page = 0; page < WORKABLE_PAGES; page++) {
-        if (Date.now() > deadline) { complete = false; break; }
-        const u = "https://jobs.workable.com/api/v1/jobs?query=" + encodeURIComponent(keyword) + "&location=" + encodeURIComponent(place) +
-          (remoteOnly ? "&workplace=remote" : "") + (token ? "&pageToken=" + encodeURIComponent(token) : "");
-        const j = await getJson(u);
-        if (!j || !Array.isArray(j.jobs)) { complete = page > 0; break; }
-        for (const x of j.jobs) { const w = workableJob(x); if (w) list.push(w); }
-        token = j.nextPageToken || "";
-        if (!token || j.jobs.length < 10) break;
+  let wkNext = 0; // when Workable may be asked again
+  let wkGap = WORKABLE_GAP_MS;
+  let wkChain = Promise.resolve();
+  // One Workable page, one request at a time, waiting its turn. A refusal is
+  // waited out and asked again; it is never taken for "no jobs".
+  function workablePage(qs, over) {
+    const p = wkChain.then(async () => {
+      for (let tries = 0; tries < 12 && !over(); tries++) {
+        while (Date.now() < wkNext && !over()) await nap(Math.min(500, wkNext - Date.now()));
+        if (over()) return null;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+        let r = null, j = null;
+        try { r = await fetch("https://jobs.workable.com/api/v1/jobs?" + qs, { signal: ctrl.signal, headers: { Accept: "application/json" } }); if (r.ok) j = await r.json(); } catch (e) {} finally { clearTimeout(timer); }
+        if (j && Array.isArray(j.jobs)) { wkNext = Date.now() + wkGap; return j; }
+        if (r && r.status === 429) { wkGap = Math.min(20000, Math.round(wkGap * 1.5)); wkNext = Date.now() + Math.max(WORKABLE_REST_MS, (Number(r.headers.get("retry-after")) || 0) * 1000); }
+        else if (r && r.status >= 400 && r.status < 500) return null;
+        else wkNext = Date.now() + 3000;
       }
-      if (complete) await cacheSet(key, list);
+      return null;
+    });
+    wkChain = p.catch(() => {});
+    return p;
+  }
+  async function searchWorkable(queries, { win, over, accept, mine }) {
+    // Saved pages first: they answer at once.
+    const todo = [];
+    for (const q of queries) {
+      const got = await cacheGet(`boostwk2:${q.qs}`, 30 * 60000);
+      if (got) await accept(fresh(got)); else todo.push(q);
     }
-    return win ? list.filter((x) => x.posted && Date.now() - x.posted <= win) : list;
+    function fresh(list) { return win ? list.filter((x) => x.posted && Date.now() - x.posted <= win) : list; }
+    for (const q of todo) {
+      if (over()) { mine.unread++; continue; }
+      // Read part of the way last time: on from there.
+      const part = await cacheGet(`boostwkp:${q.qs}`, 60 * 60000);
+      const list = part ? part.list.slice() : [];
+      let token = part ? part.token : "", complete = true;
+      if (part) await accept(fresh(list));
+      for (let page = part ? part.page : 0; page < q.pages; page++) {
+        const j = await workablePage(q.qs + (token ? "&pageToken=" + encodeURIComponent(token) : ""), over);
+        if (!j) { complete = false; break; }
+        const got = j.jobs.map(workableJob).filter(Boolean);
+        list.push(...got);
+        await accept(fresh(got));
+        token = j.nextPageToken || "";
+        if (!token || j.jobs.length < 20) break;
+        await cacheSet(`boostwkp:${q.qs}`, { list, token, page: page + 1 });
+      }
+      if (complete) { await cacheSet(`boostwk2:${q.qs}`, list); await cacheSet(`boostwkp:${q.qs}`, null); }
+      else mine.unread++;
+    }
+    if (mine.unread) mine.state = "slow";
+  }
+  let icimsDownUntil = 0;
+  async function icimsOffline(tenants) {
+    if (Date.now() < icimsDownUntil) return true;
+    for (const t of tenants.slice(0, 3)) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      try { await fetch(`https://${t}.icims.com/jobs/search?ss=1&in_iframe=1`, { signal: ctrl.signal, credentials: "omit" }); icimsDownUntil = 0; return false; } catch (e) {} finally { clearTimeout(timer); }
+    }
+    icimsDownUntil = Date.now() + 10 * 60000;
+    return true;
   }
 
   // A board list older than CACHE_TTL_MS is still used (up to STALE_MAX_MS)
@@ -2537,6 +2643,10 @@
     return done >= items.length;
   }
 
+  const SITE_AT_ONCE = { greenhouse: 40, ashby: 40, lever: SLOW_CONCURRENCY, rippling: 4, smartrecruiters: 8, teamtailor: 8, recruitee: 4, personio: 10, pinpoint: 5, breezy: 5, bamboohr: 6, oracle: 12, comeet: 3, workableco: 5 };
+  // Big or slow lists of companies that post now and then: read again after three hours.
+  const SLOW_NEWS = new Set(["teamtailor", "recruitee", "personio", "pinpoint", "breezy", "bamboohr", "oracle", "comeet", "smartrecruiters", "workableco"]);
+  const SLOW_NEWS_MS = 3 * 3600000;
   async function loadAll(deadline, keep, freshMs, off) {
     const learned = await getLearned();
     off = off || (await getAtsOff());
@@ -2551,21 +2661,27 @@
     // Ashby would never get its turn. Companies hiring where you last
     // searched are loaded first.
     const tasks = { fast: [], slow: [], gh: [] };
+    const small = {}; // each smaller site has its own queue and pace: none holds up another
     let ccs = null;
     try { const p = hasChrome && (await chrome.storage.local.get("lazyLastSearchPlace")).lazyLastSearchPlace; if (p) ccs = searchedCountries(String(p).split(" | ")); } catch (e) {}
     for (const kind of ["greenhouse", "ashby", "rippling", ...Object.keys(LOADERS).filter((k) => !["greenhouse", "ashby", "rippling"].includes(k))]) {
       if (!LOADERS[kind] || kindOff(off, kind)) continue;
       const tokens = nearFirst(kind, [...new Set([...(BASE_BOARDS[kind] || []), ...(learned[kind] || [])])], ccs);
       boards += tokens.length;
-      for (const t of tokens) (kind === "greenhouse" ? tasks.gh : SLOW_KINDS.has(kind) ? tasks.slow : tasks.fast).push([kind, t]);
+      for (const t of tokens) (kind === "greenhouse" ? tasks.gh : SLOW_KINDS.has(kind) ? tasks.slow : SLOW_NEWS.has(kind) ? (small[kind] = small[kind] || []) : tasks.fast).push([kind, t]);
     }
     let unread = 0;
     const one = async ([kind, t]) => {
+      if (SLOW_NEWS.has(kind)) {
+        if (await cacheGet(`boost:${kind}:${t}`, isQuiet(kind, t) ? DAY : SLOW_NEWS_MS)) return;
+        while (paused(boardUrl(kind, t) || "") && Date.now() < deadline) await nap(1000);
+        if (Date.now() > deadline) { unread++; return; }
+      }
       const list = await loadBoard(kind, t, freshMs, deadline);
       if (!list.length && paused(({ greenhouse: "https://boards-api.greenhouse.io/", lever: "https://api.lever.co/", ashby: "https://api.ashbyhq.com/", rippling: "https://api.rippling.com/" })[kind] || "")) unread++;
       for (const j of list) if (!keep || keep(j)) out.push(j);
     };
-    const done = await Promise.all([runPool(tasks.fast, CONCURRENCY, deadline, one), runPool(tasks.slow, SLOW_CONCURRENCY, deadline, one), runPool(tasks.gh, 40, deadline, one)]);
+    const done = await Promise.all([runPool(tasks.fast, CONCURRENCY, deadline, one), runPool(tasks.slow, SLOW_CONCURRENCY, deadline, one), runPool(tasks.gh, 40, deadline, one), ...Object.keys(small).map((k) => runPool(small[k], SITE_AT_ONCE[k] || 4, deadline, one))]);
     return { jobs: out.slice(), boards, complete: done.every(Boolean) && !unread };
   }
 
@@ -2594,6 +2710,14 @@
       // Descriptions of new technical jobs, so skill searches ("python",
       // "sql") match from the cache. Cached for KW_TTL_MS; newest first.
       fresh.sort((a, b) => b.posted - a.posted);
+      // Workable's lists for the places last searched, a page now and then: it
+      // allows so few requests that a search alone could not read them in time.
+      if (WORKABLE_ENABLED && !(await getAtsOff()).has("workable")) {
+        try {
+          const last = hasChrome ? (await chrome.storage.local.get("lazyLastSearchPlace")).lazyLastSearchPlace : "";
+          if (last) searchWorkable(workableQueries(String(last).split(" | "), [], DAY, false), { win: DAY, over: () => Date.now() - t0 > 18 * 60000, accept: async () => {}, mine: { unread: 0 } }).catch(() => {});
+        } catch (e) {}
+      }
       const list = fresh.slice(0, 4000);
       await runPool(list, 16, Date.now() + 150000, async (j) => {
         j.kw = await greenhouseSkills(j);
@@ -2654,7 +2778,11 @@
       return p[0] && p[1] === "j" ? ["workable", p[0].toLowerCase()] : null;
     }
     const b = boardFromUrl(url);
-    if (!b) return null;
+    if (!b) {
+      // Sites whose forms atsMulti.js fills and that need no account.
+      const m = /(^|\.)applytojob\.com$/.test(u.hostname) ? "jazzhr" : /(^|\.)jobvite\.com$/.test(u.hostname) ? "jobvite" : /(^|\.)paylocity\.com$/.test(u.hostname) ? "paylocity" : /^jobs\.dayforcehcm\.com$/.test(u.hostname) ? "dayforce" : "";
+      return m ? [m, m === "jazzhr" ? u.hostname.split(".")[0] : (u.pathname.split("/").filter((x) => x && !/^([a-z]{2}(-[A-Z]{2})?|Recruiting|Jobs|Details)$/.test(x))[0] || m).toLowerCase()] : null;
+    }
     // A Workday link must name a posting, not only the company's board.
     if (b.kind === "workday" && !/\/job\/[^/]+\/[^/]+/.test(u.pathname)) return null;
     return [b.kind, b.token];
@@ -2684,7 +2812,7 @@
   async function dbFile(m, chunk) {
     // Saved by what the file holds (its time span and size), not by the day's
     // build: the same past file keeps its name only for a day.
-    const key = `boostdb:${chunk.oldest}|${chunk.newest}|${chunk.rows}`;
+    const key = `boostdb2:${chunk.oldest}|${chunk.newest}|${chunk.rows}`;
     const settled = Date.now() - (Date.parse(String(chunk.newest) + "Z") || 0) > 2 * DAY;
     const got = hasIDB ? await idbGet(key) : undefined;
     if (got && Date.now() - got.at < (settled ? DB_OLD_FILE_TTL : DB_FILE_TTL) && Array.isArray(got.v)) return got.v;
@@ -3120,7 +3248,6 @@
   // Nobody asked for its jobs: it stops. A page drawing thousands of job cards,
   // or a computer short of memory, can be silent for well over 30 seconds.
   const ABANDON_MS = 120000;
-  const SITE_AT_ONCE = { greenhouse: 40, ashby: 40, lever: SLOW_CONCURRENCY, rippling: 4 };
   function openSearch(q) {
     const started = Date.now();
     const deadline = started + (Number(q.maxMs) || SEARCH_MS);
@@ -3143,7 +3270,9 @@
     const known = new Set((q.excludeUrls || []).map(jobKey));
     const limit = Math.max(1, Math.min(MAX_RESULTS, Number(q.limit) || 100));
     const tix = buildTitleIndex(titles);
-    const st = { id: Math.random().toString(36).slice(2), out: [], read: 0, unread: 0, boards: 0, done: !titles.length, stopped: false, touched: started, firstAt: 0, timing: {} };
+    const ccs0 = searchedCountries(q.locations);
+    const st = { id: Math.random().toString(36).slice(2), out: [], read: 0, unread: 0, boards: 0, done: !titles.length, stopped: false, touched: started, firstAt: 0, timing: {}, sites: {} };
+    const site = (k) => (st.sites[k] = st.sites[k] || { read: 0, found: 0, boards: 0, unread: 0, state: "" });
     const ready = []; // found, not handed over
     const seen = new Set();
     const perCompany = new Map();
@@ -3169,6 +3298,8 @@
       cheap0(j) && !mine(j);
     const cheap0 = (j) =>
       j.url &&
+      !(win && win <= DAY && j.editedOnly) && // the date is of the last edit, not of the posting
+      !(j.remote && SLOW_NEWS.has(j.platform) && remoteElsewhere(j, ccs0)) &&
       j.title &&
       !known.has(jobKey(j.url)) &&
       !(exclude.size && excludedCompany(j, exclude)) &&
@@ -3190,6 +3321,7 @@
       seen.add(id);
       seen.add(key);
       total++;
+      site(j.platform).found++;
       ready.push({ j, best: best + applyBonus(j, Date.now()), text: text || "" });
       if (!st.firstAt) st.firstAt = Date.now() - started;
       wake();
@@ -3215,6 +3347,29 @@
           const b = scoreOf(j);
           if (b) keep(j, b);
         })).finally(() => { detailBusy--; pumpDetails(); });
+      }
+    };
+    // Personio and Pinpoint lists carry no dates: a job that fits has its own
+    // page read for the date, once (the date is then kept).
+    const undated = [], dateSeen = new Set();
+    let dateBusy = 0;
+    const pumpDates = () => {
+      while (dateBusy < 8 && undated.length && !over()) {
+        const [j, best] = undated.shift();
+        dateBusy++;
+        track((async () => {
+          const key = `boostdt:${j.url}`;
+          let at = await cacheGet(key, 45 * DAY);
+          if (!at) {
+            const t = await getText(j.url);
+            const m = t && (/published_at\\?"\s*:\s*\\?"([^"\\]+)/.exec(t) || /"datePosted"\s*:\s*"([^"]+)"/.exec(t));
+            at = m ? time(m[1]) : null;
+            if (at) await cacheSet(key, at);
+          }
+          if (!at) return;
+          const k = { ...j, posted: at, needDate: false };
+          if (cheap(k)) keep(k, best);
+        })()).finally(() => { dateBusy--; pumpDates(); });
       }
     };
     const skillTitles = titles.filter((m) => m.core.length === 1 && SKILLS.has(m.core[0]));
@@ -3299,9 +3454,17 @@
       let n = 0;
       for (const j of list || []) {
         st.read++;
+        site(j.platform).read++;
         if (++n % 3000 === 0) await nap(0); // let answers through
         // Title first: the quickest test, and it drops the most.
         const best = scoreOf(j);
+        if (j.day) j.ageDays = Math.max(0, Math.floor((Date.now() - Date.parse(j.day)) / DAY));
+        if (j.needDate && !j.posted) {
+          if (!best) continue;
+          if (!win) { if (cheap(j)) keep(j, best); continue; }
+          if (cheap({ ...j, posted: Date.now() }) && !dateSeen.has(j.url)) { dateSeen.add(j.url); undated.push([j, best]); }
+          continue;
+        }
         if (!best && !(skillTitles.length && j.kw === null && [...titleWords(j)].some((w) => TECHNICAL_TITLE.has(w)) && skillTitles.some((m) => couldMatchWithDetails(j, m)))) { byText(j); continue; }
         if (!cheap(j)) { if (best) noteMine(j); continue; }
         if (best) keep(j, best);
@@ -3313,6 +3476,7 @@
         }
       }
       pumpDetails();
+      pumpDates();
       pumpText();
     };
     const each = async (items, size, fn) => {
@@ -3347,16 +3511,23 @@
         // and takes Lever 35-50 s to send).
         const tokens = tokensOf(kind).filter((t) => !(exclude.size && (exclude.has(companyKey(t)) || exclude.has(companyKey(pretty(t))))));
         st.boards += tokens.length;
+        const mine = site(KIND_SITE[kind] || kind);
+        mine.boards += tokens.length;
+        mine.running = (mine.running || 0) + 1;
+        const kindAge = SLOW_NEWS.has(kind) ? Math.max(maxAge, SLOW_NEWS_MS) : maxAge;
         for (const t of tokens) knownBoards.add(kind + ":" + t);
         boardWork.push(track((async () => {
           const fetchNow = [];
           const refreshAfter = []; // already answered from an older copy: read again last
           await each(tokens, 60, async (t) => {
             const key = `boost:${kind}:${t}`;
-            const fresh = await cacheGet(key, maxAge);
+            const fresh = await cacheGet(key, SLOW_NEWS.has(kind) && isQuiet(kind, t) ? Math.max(kindAge, DAY) : kindAge);
             if (fresh && !staleText(kind, fresh)) return accept(fresh);
             const old = fresh || (await cacheGet(key, STALE_MAX_MS));
             if (old) await accept(old);
+            // Quiet companies of the smaller sites are read in the background, a
+            // few at a time (loadAll), not while you wait for a search of the last days.
+            if (!old && SLOW_NEWS.has(kind) && kind !== "oracle" && kind !== "comeet" && isQuiet(kind, t) && win && win <= 7 * DAY) return;
             if (old) refreshAfter.push([t, old.reduce((m, j) => Math.max(m, j.posted || 0), 0)]);
             else fetchNow.push(t);
           });
@@ -3366,6 +3537,10 @@
           const again = [];
           const one = (retry) => async (t) => {
             const key = `boost:${kind}:${t}`;
+            // A smaller site that asked for a pause gets it: its companies wait
+            // instead of being passed over one after the other.
+            if (SLOW_NEWS.has(kind)) while (paused(boardUrl(kind, t) || "") && !over()) await nap(Math.min(1000, Math.max(50, (pausedUntil[siteOf(boardUrl(kind, t))] || 0) - Date.now())));
+            if (over()) { again.push(t); return; }
             let p = inflight.get(key);
             if (!p) {
               p = fetchBoard(kind, t).catch(() => null);
@@ -3374,9 +3549,9 @@
             }
             const list = await p;
             // Another search's shared read gives [] when it failed: the saved copy tells.
-            if (list && (list.length || (await cacheGet(key, maxAge)))) return accept(list);
+            if (list && (list.length || (await cacheGet(key, kindAge)))) return accept(list);
             if (retry) again.push(t);
-            else st.unread++;
+            else { st.unread++; mine.unread++; }
           };
           st.unread += await each(fetchNow, SITE_AT_ONCE[kind] || 8, one(true));
           // Refused or failed: once more, after the pause the site asked for.
@@ -3387,7 +3562,7 @@
             st.unread += await each(again, Math.min(12, SITE_AT_ONCE[kind] || 8), one(false));
           }
           mark(kind);
-        })()));
+        })().finally(() => { mine.running--; })));
       }
 
       if (!off.has("workday")) {
@@ -3398,17 +3573,28 @@
         const sites = loc ? await workdayOrder(tokensOf("workday"), loc) : tokensOf("workday");
         st.boards += sites.length;
         st.wdLeft = sites.length;
+        site("workday").boards = sites.length;
         track(each(sites, WORKDAY_CONCURRENCY, async (ts) => { accept(await searchWorkday(ts, raw, loc, deadline, win, later)); st.wdLeft--; })
           .then(() => { st.unread += Math.max(0, st.wdLeft); mark("workday"); }));
       }
       if (!off.has("icims")) {
         const tenants = [...new Set([...ICIMS_SEED, ...(BASE_BOARDS.icims || []), ...(learned.icims || [])])];
         st.boards += tenants.length;
-        track(each(tenants, 6, async (t) => accept(await searchIcims(t, raw, deadline, win))).then(() => mark("icims")));
+        const mine = site("icims");
+        mine.boards = tenants.length;
+        mine.running = 1;
+        track((async () => {
+          // iCIMS took all its career sites offline on 17 Dec 2026: two
+          // companies are tried first, and with no answer from either the rest
+          // are left for the next search instead of failing one by one.
+          if (await icimsOffline(tenants)) { mine.state = "offline"; mine.unread = tenants.length; return; }
+          await each(tenants, 6, async (t) => accept(await searchIcims(t, raw, deadline, win)));
+        })().finally(() => { mine.running = 0; mark("icims"); }));
       }
       if (WORKABLE_ENABLED && !off.has("workable")) {
-        const places = workablePlaces(q.locations);
-        track(each(raw.slice(0, WORKABLE_KEYWORDS), 6, async (kw) => { for (const place of places) accept(await searchWorkable(kw, place, !!(loc && loc.remoteOnly), deadline, win)); }).then(() => mark("workable")));
+        const mine = site("workable");
+        mine.running = (mine.running || 0) + 1;
+        track(searchWorkable(workableQueries(q.locations, raw, win, !!(loc && loc.remoteOnly)), { win, over, accept, mine }).finally(() => { mine.running--; mark("workable"); }));
       }
       // AI Apply's daily job catalogue (the user's own sign-in), its own switch "aiapply".
       if (!off.has("aiapply")) {
@@ -3446,7 +3632,7 @@
       }
       // Until nothing is running (late work can start more).
       while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
-      while (details.length && !over()) await nap(100);
+      while ((details.length || undated.length) && !over()) await nap(100);
       startText();
       while (open.size && !over()) await Promise.race([Promise.all([...open]), nap(500)]);
       if (Date.now() > deadline) st.unread += open.size;
@@ -3531,6 +3717,9 @@
         scanned: st.read,
         read: st.read,
         unread: st.done ? st.unread : 0,
+        sites: JSON.parse(JSON.stringify(st.sites)),
+        // Sites other than Workday still being read: the search is not over yet.
+        pending: Object.keys(st.sites).filter((k) => k !== "workday" && st.sites[k].running > 0),
         boards: st.boards,
         ms: Date.now() - started,
         partial: !st.done && handed < limit,
@@ -3594,7 +3783,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workablePlace, workablePlaces, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, searchedCountries, nearFirst, isQuiet },
+    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workableQueries, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, remoteElsewhere, namedCountry, searchedCountries, nearFirst, isQuiet },
   };
 
   // Background wiring: requests forwarded from the dashboard page.

@@ -68,6 +68,14 @@
   .filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
   .empty{color:var(--muted);padding:30px;text-align:center}
   .small{font-size:12px}
+  .tag{display:inline-block;border:1px solid #363636;border-radius:4px;padding:0 6px;font-size:11.5px;white-space:nowrap}
+  .tag.s3{color:var(--err);border-color:#5a2b2b}.tag.s2{color:var(--warn);border-color:#58431f}.tag.s1{color:var(--accent);border-color:#2d4766}
+  table.ans td{word-break:break-word}
+  table.ans td.v{white-space:pre-wrap;max-width:520px}
+  table.ans tr.step td{background:#202020;color:var(--muted);font-size:12px}
+  .scroll{max-height:560px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+  .scroll th{position:sticky;top:0;background:var(--panel)}
+  .more{margin-top:8px}
   a{color:var(--accent)}
   @media (max-width:800px){main{grid-template-columns:1fr}aside{max-height:30vh;border-right:0;border-bottom:1px solid var(--line)}.row{grid-template-columns:70px 12px 60px minmax(0,1fr)}.row .d,.row .j{display:none}}
 </style>
@@ -90,6 +98,7 @@
     <button class="primary" id="exportBtn">Export ▾</button>
     <div class="list">
       <button data-x="md">Fix report (.md): causes, errors, last steps of each job</button>
+      <button data-x="csv">Every answer of every application (.csv, opens in Excel)</button>
       <button data-x="json">Selected session, every event (.json)</button>
       <button data-x="all">Everything recorded (.json)</button>
       <label><input type="checkbox" id="mask" checked> Hide personal details (emails, phone numbers, your name, profile links)</label>
@@ -108,6 +117,7 @@
 </main>
 <script src="debugCore.js"></script>
 <script src="runReport.js"></script>
+<script src="debugAnswers.js"></script>
 <script src="debugger.js"></script>
 </body>
 </html>
