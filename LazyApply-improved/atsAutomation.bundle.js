@@ -1952,6 +1952,12 @@
       if (a) return a;
     }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) { const a = closest(real, STD.birthCountry); if (a) return a; }
+    // Jobvite asks where you live as a list of areas: "US", "European Economic Area", "Other Areas".
+    if (/^(your )?(location|country|region|place|area) of residence\b/.test(t) && real.some((o) => /\beuropean economic area\b|\beea\b/.test(norm(o)))) {
+      const home = canon(personal(profile).country || ""), eea = EU.includes(home) || EEA_EXTRA.includes(home);
+      const a = real.find((o) => canon(norm(o)) === home) || real.find((o) => { const n = norm(o); return eea ? /\beuropean economic area\b|\beea\b/.test(n) : home && home !== "united states" && home !== "canada" && /^other\b/.test(n); });
+      if (a) return a;
+    }
     if (DRUG_Q.test(t)) { const a = yn(STD.drugTest, opts); if (a) return a; }
     else if (BACKGROUND_Q.test(t) && /\b(willing|consent|agree|able|happy|undergo|submit|pass|comfortable)\b/.test(t)) { const a = yn(STD.background, opts); if (a) return a; }
     if (ASSESS_Q.test(t) && WILLING.test(t)) { const a = yn(STD.assessments, opts); if (a) return a; }

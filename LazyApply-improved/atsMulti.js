@@ -38,7 +38,7 @@
   const SITES = [
     { id: "teamtailor", host: /(^|\.)teamtailor\.com$|^careers\.aqemia\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
     { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "form", "spl-form"] },
-    { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'] },
+    { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'], next: ['form[name="consentForm"] button[type="submit"]'] },
     { id: "talemetry", host: /^apply\.(app\.jobvite|talemetry)\.com$/i, open: [], form: ["form"] },
     { id: "join", host: /(^|\.)join\.com$/i, open: ['[data-testid="ApplyButton"]'], form: ["form"] },
     { id: "pinpoint", host: /(^|\.)pinpointhq\.com$/i, open: ['a.external-button[href$="/applications/new"]', 'a[href$="/applications/new"]'], form: ["form#application-form"] },
@@ -804,6 +804,8 @@
     try { if (g.__lazyAnswers) g.__lazyAnswers.fix(ask, { resume_data: p.resume_data }); } catch (e) {}
     // A second address line the form insists on (Dayforce), for an address of one line.
     for (const q of ask) if (q.type === "text" && q.required && (q.answer == null || q.answer === "") && /^address (line )?(2|two)$/i.test(q.question)) q.answer = "N/A";
+    // Dayforce wants a line of detail beside "How did you hear about this job?".
+    if (SITE && SITE.id === "dayforce") for (const q of ask) if (/^text/.test(q.type) && q.required && !q.answer && /^additional details$/i.test(q.question)) q.answer = "Online job board";
     // Text messages are never agreed to for the user, when there is a "No" to choose.
     for (const q of ask) {
       if ((q.type === "radio" || q.type === "select") && /\b(sms|text messages?|text you|texts)\b/i.test(q.question) && /\b(consent|permission|agree|opt|may we|can we|receive)\b/i.test(q.question)) { const no = (q.options || []).find((o) => /^no\b/i.test(o)); if (no) q.answer = no; }
