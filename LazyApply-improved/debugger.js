@@ -354,11 +354,12 @@
     return w;
   }
   // The sites the last search read, and what each gave.
+  const SITE_NAME = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", teamtailor: "Teamtailor", recruitee: "Recruitee", personio: "Personio", pinpoint: "Pinpoint", breezy: "Breezy", bamboohr: "BambooHR", oracle: "Oracle", comeet: "Comeet", jazzhr: "JazzHR", jobvite: "Jobvite", paylocity: "Paylocity", dayforce: "Dayforce" };
   function sitesCard(events) {
     const e = events.filter((x) => x.cat === "search" && x.data && x.data.sites).pop();
     if (!e) return null;
     const c = card("Job sites searched", "");
-    c.insertAdjacentHTML("beforeend", "<table><tr><th>Site</th><th class=num>Companies read</th><th class=num>Jobs read</th><th class=num>Matching</th><th>State</th></tr>" + Object.entries(e.data.sites).sort((a, b) => b[1].found - a[1].found).map(([k, s]) => "<tr><td><b>" + esc(k) + '</b></td><td class="num">' + Math.max(0, (s.boards || 0) - (s.unread || 0)).toLocaleString() + '</td><td class="num">' + (s.read || 0).toLocaleString() + '</td><td class="num ' + (s.found ? "okc" : "") + '">' + (s.found || 0) + '</td><td class="' + (s.state || s.unread ? "wc" : "okc") + '">' + (s.state === "offline" ? "Offline: the site itself does not answer" : s.off ? "Unticked by you" : s.unread ? s.unread + " not read in time" : "Read in full") + "</td></tr>").join("") + "</table>");
+    c.insertAdjacentHTML("beforeend", "<table><tr><th>Site</th><th class=num>Companies read</th><th class=num>Jobs read</th><th class=num>Matching</th><th>State</th></tr>" + Object.entries(e.data.sites).sort((a, b) => b[1].found - a[1].found).map(([k, s]) => "<tr><td><b>" + esc(SITE_NAME[k] || k) + '</b></td><td class="num">' + Math.max(0, (s.boards || 0) - (s.unread || 0) - (s.quiet || 0)).toLocaleString() + '</td><td class="num">' + (s.read || 0).toLocaleString() + '</td><td class="num ' + (s.found ? "okc" : "") + '">' + (s.found || 0) + '</td><td class="' + (s.state || s.unread || s.running > 0 ? "wc" : "okc") + '">' + (s.state === "offline" ? "Offline: the site itself does not answer" : s.off ? "Unticked by you" : [s.unread ? s.unread.toLocaleString() + " not read in time" : "", s.running > 0 ? "still being read when the search ended" : "", s.quiet ? s.quiet.toLocaleString() + " that rarely post are read in the background" : ""].filter(Boolean).join(", ") || "Read in full") + "</td></tr>").join("") + "</table>");
     return c;
   }
 

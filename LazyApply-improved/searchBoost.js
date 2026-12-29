@@ -3527,7 +3527,7 @@
             if (old) await accept(old);
             // Quiet companies of the smaller sites are read in the background, a
             // few at a time (loadAll), not while you wait for a search of the last days.
-            if (!old && SLOW_NEWS.has(kind) && kind !== "oracle" && kind !== "comeet" && isQuiet(kind, t) && win && win <= 7 * DAY) return;
+            if (!old && SLOW_NEWS.has(kind) && kind !== "oracle" && kind !== "comeet" && isQuiet(kind, t) && win && win <= 7 * DAY) { mine.quiet = (mine.quiet || 0) + 1; return; }
             if (old) refreshAfter.push([t, old.reduce((m, j) => Math.max(m, j.posted || 0), 0)]);
             else fetchNow.push(t);
           });
