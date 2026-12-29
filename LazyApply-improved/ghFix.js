@@ -645,7 +645,9 @@
     const inp = document.getElementById("location-input") || document.querySelector('input[name="location"].location-input, input[data-qa="location-input"]');
     const hidden = document.getElementById("selected-location") || document.querySelector('input[name="selectedLocation"]');
     if (!inp || !hidden || hidden.value || leverTries >= 3 || assisting) return;
-    const typed = (inp.value || leverTyped).trim();
+    const mine = (profile().resume_data || {}).personalInformation || {};
+    // Required and still empty: your own place.
+    const typed = (inp.value || leverTyped || (inp.required && mine.city ? [homeOf(mine), mine.country].filter(Boolean).join(", ") : "")).trim();
     if (!typed || document.activeElement === inp || Date.now() - leverTypedAt < 4000) return;
     leverTries++;
     assisting = true;
@@ -665,7 +667,8 @@
         inp.focus();
         nativeSet(inp, q);
         inp.dispatchEvent(new Event("input", { bubbles: true }));
-        inp.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
+        // Lever searches on keydown, half a second later, and empties the box when it loses focus.
+        for (const t of ["keydown", "keyup"]) inp.dispatchEvent(new KeyboardEvent(t, { key: q.slice(-1), bubbles: true }));
         let opts = [];
         for (let t = 0; t < 5000 && !opts.length; t += 250) {
           await sleep(250);

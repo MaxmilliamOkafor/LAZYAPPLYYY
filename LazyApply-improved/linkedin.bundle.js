@@ -52,13 +52,16 @@
     return (texts || []).length === 1 && YES.test(norm(want)) ? 0 : -1;
   }
   const pickEl = (els, want) => { const l = Array.from(els || []); const i = pick(l.map((e) => e.textContent), want); return i >= 0 ? l[i] : null; };
+  // Lever ends its places in a three-letter code: "Dublin, IRL", "Lucan, MN, USA".
+  const LAND = { ireland: ["irl", "ie", "republic of ireland"], "united kingdom": ["gbr", "uk", "gb", "great britain", "england", "scotland", "wales", "northern ireland"], "united states": ["usa", "us", "united states of america"], germany: ["deu", "de"], france: ["fra", "fr"], spain: ["esp", "es"], netherlands: ["nld", "nl"], canada: ["can"], australia: ["aus"], india: ["ind"], poland: ["pol"], portugal: ["prt"], italy: ["ita"], switzerland: ["che"], sweden: ["swe"], belgium: ["bel"], austria: ["aut"], denmark: ["dnk"], norway: ["nor"], finland: ["fin"] };
+  const inLand = (text, k) => (" " + norm(text) + " ").includes(" " + k + " ") || (LAND[k] || []).includes(norm(String(text).split(",").pop()));
   /** The option for a place: its first part is the city itself ("Swords", not "Swords Heights"). */
   function pickCity(els, city, country) {
     const c = norm(city), k = norm(country);
     if (!c) return null;
     const l = Array.from(els || []);
     const same = l.filter((e) => norm(String(e.textContent).split(",")[0]) === c);
-    const inCountry = same.filter((e) => k && (" " + norm(e.textContent) + " ").includes(" " + k + " "));
+    const inCountry = same.filter((e) => k && inLand(e.textContent, k));
     return k ? inCountry[0] || null : same.length === 1 ? same[0] : null;
   }
 
@@ -68,7 +71,7 @@
   function cityOk(text, city, state, country) {
     const first = norm(String(text).split(",")[0]), all = " " + norm(text) + " ", c = norm(city), k = norm(country);
     const county = (x) => norm(x).replace(/^(county|co) /, "");
-    if (k && !all.includes(" " + k + " ")) return false;
+    if (k && !inLand(text, k)) return false;
     return !!c && (first === c || (" " + first + " ").includes(" " + c + " ") || (!!norm(state) && county(first) === county(state)));
   }
 
