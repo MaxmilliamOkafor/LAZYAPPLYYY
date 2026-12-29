@@ -106,7 +106,7 @@
   // LazyApply's server's included. Every site is on until the user unticks it.
   let textOff = true;
   let atsOff = new Set();
-  const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", teamtailor: "Teamtailor", recruitee: "Recruitee", personio: "Personio", pinpoint: "Pinpoint", breezy: "Breezy", bamboohr: "BambooHR", oracle: "Oracle", comeet: "Comeet", jazzhr: "JazzHR", jobvite: "Jobvite", paylocity: "Paylocity", dayforce: "Dayforce", other: "Wellfound and VivaHR" };
+  const ATS_NAMES = { workday: "Workday", greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", icims: "iCIMS", rippling: "Rippling", workable: "Workable", smartrecruiters: "SmartRecruiters", teamtailor: "Teamtailor", recruitee: "Recruitee", personio: "Personio", pinpoint: "Pinpoint", breezy: "Breezy", bamboohr: "BambooHR", oracle: "Oracle", comeet: "Comeet", jazzhr: "JazzHR", jobvite: "Jobvite", paylocity: "Paylocity", dayforce: "Dayforce", manatal: "Manatal", softgarden: "softgarden", join: "JOIN", zohorecruit: "Zoho Recruit", moresites: "Smaller job sites", other: "Wellfound and VivaHR" };
   window.addEventListener("message", (e) => {
     if (e.source !== window || !e.data || e.data.__lazyBoost !== "ats" || !Array.isArray(e.data.off)) return;
     const was = [...atsOff].sort().join();
@@ -641,7 +641,7 @@
   // Application sites LazyApply's autofill runs on (see manifest content
   // scripts). Jobs elsewhere cannot be applied to automatically, so they are
   // left out.
-  const AUTOFILL_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|icims\.com|rippling\.com|vivahr\.com|wellfound\.com|workable\.com|smartrecruiters\.com|teamtailor\.com|recruitee\.com|personio\.(de|com)|pinpointhq\.com|breezy\.hr|bamboohr\.com|oraclecloud\.com|comeet\.com|applytojob\.com|jobvite\.com|paylocity\.com|dayforcehcm\.com)$/i;
+  const AUTOFILL_HOST_RE = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|myworkdayjobs\.com|icims\.com|rippling\.com|vivahr\.com|wellfound\.com|workable\.com|smartrecruiters\.com|teamtailor\.com|recruitee\.com|personio\.(de|com)|pinpointhq\.com|breezy\.hr|bamboohr\.com|oraclecloud\.com|comeet\.com|applytojob\.com|jobvite\.com|paylocity\.com|dayforcehcm\.com|careers-page\.com|softgarden\.(io|de)|join\.com|zohorecruit\.(com|eu|in|ca|com\.au)|hire\.trakstar\.com|catsone\.com|freshteam\.com|hiringthing\.com|traffit\.com|clearcompany\.com|hrmdirect\.com|careerplug\.com|jobs\.gusto\.com|careers\.hibob\.com|emp\.jobylon\.com|careers\.kula\.ai|jobs\.polymer\.co|teamdash\.com|heyrecruit\.de|candidate\.hr-manager\.net|ripplehire\.com|gohire\.io|revolutpeople\.com|people-jobs\.com)$/i;
   function autofillSupported(j) {
     const m = /^https?:\/\/([^/?#:]+)/i.exec(String((j && (j.apply_url || j.link || j.url)) || ""));
     return !!m && AUTOFILL_HOST_RE.test(m[1]);
@@ -680,6 +680,9 @@
     const u = String((j && (j.apply_url || j.link || j.url || j.job_url || j.jobUrl)) || "").toLowerCase();
     const p = String((j && (j.platform || j.ats || j.source || j.ats_platform)) || "").toLowerCase();
     const s = k + " " + u + " " + p;
+    // Sites whose jobs come from the public job database (searchBoost.js, MORE_SITES).
+    const more = /^https?:\/\/(?:[^/]*\.)?(?:(careers-page\.com)|(softgarden\.(?:io|de))|(join\.com)|(zohorecruit\.[a-z.]+)|hire\.trakstar\.com|catsone\.com|freshteam\.com|hiringthing\.com|traffit\.com|clearcompany\.com|hrmdirect\.com|careerplug\.com|jobs\.gusto\.com|careers\.hibob\.com|emp\.jobylon\.com|careers\.kula\.ai|jobs\.polymer\.co|teamdash\.com|heyrecruit\.de|candidate\.hr-manager\.net|ripplehire\.com|gohire\.io|revolutpeople\.com|people-jobs\.com)\//.exec(u);
+    if (more) return more[1] ? "manatal" : more[2] ? "softgarden" : more[3] ? "join" : more[4] ? "zohorecruit" : "moresites";
     if (/^wd:/.test(k) || /myworkday|workday/.test(s)) return "workday";
     if (/^gh:/.test(k)) return "greenhouse";
     if (/icims/.test(s)) return "icims";

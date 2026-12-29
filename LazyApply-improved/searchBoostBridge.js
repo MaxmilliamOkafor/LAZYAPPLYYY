@@ -74,6 +74,8 @@
     ["teamtailor", "Teamtailor"], ["recruitee", "Recruitee"], ["personio", "Personio"], ["pinpoint", "Pinpoint"],
     ["bamboohr", "BambooHR"], ["breezy", "Breezy"], ["oracle", "Oracle"], ["comeet", "Comeet"],
     ["jazzhr", "JazzHR"], ["jobvite", "Jobvite"], ["paylocity", "Paylocity"], ["dayforce", "Dayforce"],
+    ["manatal", "Manatal"], ["softgarden", "softgarden"], ["join", "JOIN"], ["zohorecruit", "Zoho Recruit"],
+    ["moresites", "Smaller job sites (Trakstar, CATS, Traffit, ClearCompany, CareerPlug, HiBob, Freshteam and others)"],
     ["other", "Wellfound and VivaHR"],
     ["skipapplied", "Leave out jobs I already applied to, and companies whose application limit I reached"],
     ["fulltext", "Also find jobs that name the keyword in their text, like a Google search (much slower)"],

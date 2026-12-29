@@ -1030,7 +1030,7 @@
             if (!c) return;
             const k = String(c.key);
             // AIHawk database files: only the build now published is worth keeping.
-            const keep = /^boost(kw|tx):/.test(k) ? KW_TTL_MS : k.startsWith("boostdb:") ? (dbManifest && !k.startsWith("boostdb:" + dbManifest.build + ":") ? 0 : 12 * 3600 * 1000) : STALE_MAX_MS;
+            const keep = k === "boostdir" ? 400 * DAY : /^boost(kw|tx):/.test(k) ? KW_TTL_MS : k.startsWith("boostdb:") ? (dbManifest && !k.startsWith("boostdb:" + dbManifest.build + ":") ? 0 : 12 * 3600 * 1000) : STALE_MAX_MS;
             if (!c.value || !(c.value.at > now - keep)) c.delete();
             c.continue();
           };
@@ -1097,6 +1097,10 @@
       const t = /^https:\/\/[^/]+\/wday\/cxs\/([^/]+)/.exec(url);
       return h + (t ? "/" + t[1] : "");
     }
+    // Ashby's careers pages (read for the few companies that hide their list)
+    // refuse much sooner than its lists do: they have their own pause, or a few
+    // of them stopped every other Ashby company of the search.
+    if (h === "jobs.ashbyhq.com") return h;
     return (/(greenhouse\.io|lever\.co|ashbyhq\.com|rippling\.com|smartrecruiters\.com|workable\.com|recruitee\.com|teamtailor\.com|personio\.(?:de|com)|pinpointhq\.com|breezy\.hr|bamboohr\.com|comeet\.com)$/.exec(h) || [h])[0];
   };
   const paused = (url) => (pausedUntil[siteOf(url)] || 0) > Date.now();
@@ -1120,7 +1124,7 @@
   // every request for a while, which used to leave most of its companies unread.
   const GH_RATE = 14;
   // The other sites whose limit was measured (29 Dec 2026), requests a second.
-  const SITE_RATE = [[/greenhouse\.io\//, GH_RATE], [/\.recruitee\.com\//, 4], [/\.teamtailor\.com\//, 12], [/\.personio\.(de|com)\//, 8], [/smartrecruiters\.com\//, 15], [/\.pinpointhq\.com\//, 10], [/\.breezy\.hr\//, 10], [/\.bamboohr\.com\//, 12], [/comeet\.com\//, 6], [/apply\.workable\.com\//, 1.5]];
+  const SITE_RATE = [[/greenhouse\.io\//, GH_RATE], [/jobs\.ashbyhq\.com\//, 4], [/\.recruitee\.com\//, 4], [/\.teamtailor\.com\//, 12], [/\.personio\.(de|com)\//, 8], [/smartrecruiters\.com\//, 15], [/\.pinpointhq\.com\//, 10], [/\.breezy\.hr\//, 10], [/\.bamboohr\.com\//, 12], [/comeet\.com\//, 6], [/apply\.workable\.com\//, 1.5]];
   const nextAt = {};
   const ghTurn = async (url) => {
     const r = SITE_RATE.find(([re]) => re.test(url));
@@ -1324,6 +1328,10 @@
   // Company boards seen in LazyApply's own results are remembered, so the
   // boost covers more companies the more you search.
   const TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,60}$/;
+  // Lever's addresses mind capitals ("BlackCloak" answers, "blackcloak" does
+  // not), and Ashby's may hold spaces and dots ("kobalt labs", "abaka.ai").
+  const LEVER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
+  const ASHBY_RE = /^[a-z0-9][a-z0-9 ._&'+%()-]{0,60}$/;
 
   // Teamtailor, Recruitee, Personio, Pinpoint, Breezy, BambooHR, Oracle, Comeet.
   function otherBoard(host, parts) {
@@ -1383,8 +1391,9 @@
       if (other) return other;
       return null;
     }
-    token = token && decodeURIComponent(token).toLowerCase();
-    return kind && token && TOKEN_RE.test(token) ? { kind, token } : null;
+    try { token = token && decodeURIComponent(token); } catch (e) { return null; }
+    if (token && kind !== "lever") token = token.toLowerCase();
+    return kind && token && (kind === "lever" ? LEVER_RE : kind === "ashby" ? ASHBY_RE : TOKEN_RE).test(token) ? { kind, token } : null;
   }
 
   async function getLearned() {
@@ -1395,6 +1404,105 @@
     } catch (e) {
       return {};
     }
+  }
+
+  // -------------------------------------------------- company directory --
+  // Max, 29 Dec 2026: "maximise its reach, not limiting itself to only certain
+  // specific job company names". The companies searched are not a fixed list:
+  // searchBoostDirectory.js holds every company board the public job database
+  // named by 27 Dec 2026, and each file of that database read since (every
+  // search, and every 20 minutes while the dashboard is open) adds the
+  // companies it names, whatever their jobs, with where they hire and when
+  // they last posted. Saved in this browser; a company that has not posted for
+  // DIR_KEEP_DAYS is no longer asked.
+  const DIR_KEY = "boostdir";
+  const DIR_KEEP_DAYS = 45;
+  const DIR_FRESH_DAYS = 7;
+  const dir = { map: new Map(), day: 0, files: new Set(), cover: 0, added: 0, dirty: false, ready: null };
+  // One company, however its link is written: capitals and the Workday server do not make another one.
+  const boardId = (kind, token) => kind + ":" + (kind === "workday" ? String(token).split("/").slice(0, 2).join("/") : String(token)).toLowerCase();
+  const dirNote = (kind, token, ccs, day, name) => {
+    const id = boardId(kind, token);
+    let e = dir.map.get(id);
+    const isNew = !e;
+    if (!e) dir.map.set(id, (e = { k: kind, t: token, c: "", d: 0, n: "" }));
+    for (let i = 0; i + 1 < ccs.length && e.c.length < 80; i += 2) {
+      const c = ccs.slice(i, i + 2);
+      let has = false;
+      for (let j = 0; j < e.c.length; j += 2) if (e.c.slice(j, j + 2) === c) { has = true; break; }
+      if (!has) { e.c += c; e.x = 1; }
+    }
+    if (day > e.d) { e.d = day; e.x = 1; }
+    if (name && !e.n) {
+      e.n = name;
+      const key = (kind === "workday" ? String(token).split("/")[0] : String(token)).toLowerCase();
+      if (!COMPANY_NAMES[key]) COMPANY_NAMES[key] = name;
+    }
+    if (day > dir.day) dir.day = day;
+    return isNew;
+  };
+  function loadDirectory() {
+    if (!dir.ready) dir.ready = (async () => {
+      const seed = root.LAZYAPPLY_DIRECTORY;
+      if (seed && seed.boards) for (const k of Object.keys(seed.boards)) for (const x of String(seed.boards[k]).split("|")) {
+        const [t, c, ago, n] = x.split(":");
+        if (t) dirNote(k, t, c || "", seed.day - (Number(ago) || 0), n || "");
+      }
+      for (const e of dir.map.values()) e.x = 0;
+      const v = hasIDB ? await idbGet(DIR_KEY) : null;
+      if (v && Array.isArray(v.v)) {
+        for (const [k, t, c, d, n] of v.v) { dirNote(k, t, c, d, n); dir.map.get(boardId(k, t)).x = 1; }
+        dir.cover = v.cover || 0;
+        dir.files = new Set(v.files || []);
+      }
+    })().catch(() => {});
+    return dir.ready;
+  }
+  // Only what differs from the list the extension came with is saved.
+  async function saveDirectory() {
+    if (!dir.dirty || !hasIDB) return;
+    dir.dirty = false;
+    const v = [];
+    for (const e of dir.map.values()) if (e.x && dir.day - e.d <= DIR_KEEP_DAYS) v.push([e.k, e.t, e.c, e.d, e.n]);
+    await idbSet(DIR_KEY, { at: Date.now(), v, cover: dir.cover, files: [...dir.files].slice(-400) });
+  }
+  // The companies one file of the job database names.
+  async function dirFromRows(key, rows) {
+    await loadDirectory();
+    if (dir.files.has(key)) return 0;
+    dir.files.add(key);
+    const today = Math.floor(Date.now() / DAY);
+    let n = 0, added = 0;
+    for (const [url, , company, location, country, posted] of rows) {
+      if (++n % 2000 === 0) await new Promise((r) => setTimeout(r, 0));
+      const s = dbSite(url);
+      if (!s) continue;
+      const kind = s[0] === "workable" ? "workableco" : s[0];
+      if (!LOADERS[kind] && kind !== "workday" && kind !== "icims") continue;
+      let cc = String(country || "").toUpperCase();
+      if (!/^[A-Z]{2}$/.test(cc)) {
+        const e = dir.map.get(boardId(kind, s[1]));
+        cc = e && e.c ? "" : String(api.countryOf(location) || "").toUpperCase();
+      }
+      if (cc === "UK") cc = "GB";
+      if (ANYWHERE_RE.test(location || "")) cc += "EU";
+      const name = company && company.length <= 60 && !/[:|]/.test(company) && (company !== company.toLowerCase() || /\s/.test(company)) && !/\/wd\d/.test(company) ? company : "";
+      if (dirNote(kind, s[1], cc, Math.min(today, Math.floor((posted || 0) / DAY)), name)) added++;
+    }
+    dir.added += added;
+    dir.dirty = true;
+    return added;
+  }
+  const ANYWHERE_RE = /\b(europe|emea|worldwide|anywhere)\b/i;
+  // Every company of a job site: the checked list, the directory, then the
+  // ones learned from links. The same company is asked once.
+  function boardsOf(kind, learned) {
+    const have = new Set(), out = [];
+    const put = (t) => { const id = boardId(kind, t); if (!have.has(id)) { have.add(id); out.push(t); } };
+    (BASE_BOARDS[kind] || []).forEach(put);
+    for (const e of dir.map.values()) if (e.k === kind && dir.day - e.d <= DIR_KEEP_DAYS) put(e.t);
+    ((learned && learned[kind]) || []).forEach(put);
+    return out;
   }
 
   // Job sites the user unticked ("Job sites to search"): {workday: false, ...}.
@@ -1422,7 +1530,7 @@
       const b = boardFromUrl(u);
       if (!b) continue;
       const list = (learned[b.kind] = learned[b.kind] || []);
-      if (!list.includes(b.token) && !(BASE_BOARDS[b.kind] || []).includes(b.token)) {
+      if (!list.includes(b.token) && !baseHas(b.kind, b.token)) {
         list.push(b.token);
         added++;
       }
@@ -1893,13 +2001,18 @@
         (BASE_BOARDS[k] || []).forEach((t, i) => { if (list[i]) seenIn.set(k + ":" + t, list[i]); });
       }
     }
-    return seenIn.get(kind + ":" + token);
+    const e = dir.map.get(boardId(kind, token));
+    return (seenIn.get(kind + ":" + token) || "") + (e ? e.c : "");
   }
   // 0: hires there; 1: not known; 2: seen hiring only elsewhere.
   function nearRank(kind, token, ccs) {
     const s = countriesOf(kind, token);
     if (!s) return 1;
-    for (let i = 0; i < s.length; i += 2) if (ccs.has(s.slice(i, i + 2))) return 0;
+    for (let i = 0; i < s.length; i += 2) {
+      const c = s.slice(i, i + 2);
+      // "EU": it had a job open to all of Europe, EMEA or anywhere.
+      if (ccs.has(c) || (c === "EU" && EU_CC.some((x) => ccs.has(x)))) return 0;
+    }
     return 2;
   }
   // Companies that posted in the past week come first in each list
@@ -1914,7 +2027,16 @@
       const busy = root.LAZYAPPLY_BUSY_BOARDS || {};
       for (const k of Object.keys(busy)) for (const t of (BASE_BOARDS[k] || []).slice(busy[k])) quiet.add(k + ":" + t);
     }
-    return quiet.has(kind + ":" + token);
+    const e = dir.map.get(boardId(kind, token));
+    // For the checked list, only what was seen since counts: its own order was read from the boards themselves.
+    if (e && e.d >= dir.day - DIR_FRESH_DAYS && (e.x || !baseHas(kind, token))) return false;
+    if (quiet.has(kind + ":" + token)) return true;
+    return !!e && !baseHas(kind, token);
+  }
+  let baseIds = null;
+  function baseHas(kind, token) {
+    if (!baseIds) { baseIds = new Set(); for (const k of Object.keys(BASE_BOARDS)) for (const t of BASE_BOARDS[k]) baseIds.add(boardId(k, t)); }
+    return baseIds.has(boardId(kind, token));
   }
   // Busy ones that hire there, busy ones not known, then quiet ones that hire
   // there, busy ones elsewhere, and the other quiet ones.
@@ -2014,6 +2136,7 @@
     const until = deadline || Date.now() + 30000;
     for (let attempt = 0; attempt <= (wd ? WD_RETRIES : 0); attempt++) {
       if (wd && !(await wdSlot(until))) return null;
+      if (!wd) await ghTurn(url);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
       try {
@@ -2098,7 +2221,8 @@
       if (Date.now() < pausedTill || Date.now() < wdPace.until) return { ok: true, paused: true };
       if (await runOpen()) return { ok: true, paused: true, run: true };
       const learned = await getLearned();
-      let all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+      await loadDirectory();
+      let all = boardsOf("workday", learned);
       // Companies hiring where you last searched are mapped first.
       try { const p = s && (await s.get("lazyLastSearchPlace")).lazyLastSearchPlace; if (p) all = nearFirst("workday", all, searchedCountries(String(p).split(" | "))); } catch (e) {}
       const todo = [];
@@ -2154,7 +2278,8 @@
   // How much of the map is done (for tests and the dashboard).
   async function wdMapProgress() {
     const learned = await getLearned();
-    const all = [...new Set([...(BASE_BOARDS.workday || []), ...((learned && learned.workday) || [])])];
+    await loadDirectory();
+    const all = boardsOf("workday", learned);
     let known = 0;
     for (const ts of all) {
       const [tenant, site] = ts.split("/");
@@ -2649,6 +2774,7 @@
   const SLOW_NEWS_MS = 3 * 3600000;
   async function loadAll(deadline, keep, freshMs, off) {
     const learned = await getLearned();
+    await loadDirectory();
     off = off || (await getAtsOff());
     const out = [];
     let boards = 0;
@@ -2666,7 +2792,7 @@
     try { const p = hasChrome && (await chrome.storage.local.get("lazyLastSearchPlace")).lazyLastSearchPlace; if (p) ccs = searchedCountries(String(p).split(" | ")); } catch (e) {}
     for (const kind of ["greenhouse", "ashby", "rippling", ...Object.keys(LOADERS).filter((k) => !["greenhouse", "ashby", "rippling"].includes(k))]) {
       if (!LOADERS[kind] || kindOff(off, kind)) continue;
-      const tokens = nearFirst(kind, [...new Set([...(BASE_BOARDS[kind] || []), ...(learned[kind] || [])])], ccs);
+      const tokens = nearFirst(kind, boardsOf(kind, learned), ccs);
       boards += tokens.length;
       for (const t of tokens) (kind === "greenhouse" ? tasks.gh : SLOW_KINDS.has(kind) ? tasks.slow : SLOW_NEWS.has(kind) ? (small[kind] = small[kind] || []) : tasks.fast).push([kind, t]);
     }
@@ -2725,7 +2851,13 @@
       // AIHawk's database: the last 3 days' files into the cache, so searches start from it.
       let dbFiles = 0;
       try {
-        if (!(await getAtsOff()).has("aihawkdb")) dbFiles = (await searchDb(3 * DAY, Date.now() + 120000, new Set(), () => false)).files;
+        if (!(await getAtsOff()).has("aihawkdb")) {
+          // Further back when the dashboard was not open for a while, so no
+          // company named meanwhile is missed.
+          await loadDirectory();
+          const away = dir.cover ? Date.now() - dir.cover : 0;
+          dbFiles = (await searchDb(Math.max(3 * DAY, Math.min(30 * DAY, away)), Date.now() + 120000, new Set(), () => false)).files;
+        }
       } catch (e) {}
       return { ok: true, boards, complete, details: list.length, dbFiles, ms: Date.now() - t0 };
     })();
@@ -2768,6 +2900,33 @@
     try { return (regionName && regionName.of(k)) || ""; } catch (e) { return ""; }
   };
 
+  // Job sites atsMulti.js fills that have no list of their own to read: their
+  // jobs come from the database. Sites that ask for an account, a password or
+  // a code first (SuccessFactors, Taleo, BrassRing, ADP, Avature, JobScore,
+  // isolved) are not here, nor is Gem (its page has no form to fill): a run
+  // could only skip them.
+  const MORE_SITES = [
+    ["manatal", /^(www\.)?careers-page\.com$/], ["join", /^(www\.)?join\.com$/], ["softgarden", /\.softgarden\.(io|de)$/],
+    ["zohorecruit", /\.zohorecruit\.(com|eu|in|ca|com\.au)$/], ["trakstar", /\.hire\.trakstar\.com$/], ["catsone", /\.catsone\.com$/],
+    ["freshteam", /\.freshteam\.com$/], ["hiringthing", /\.hiringthing\.com$/], ["traffit", /\.traffit\.com$/], ["clearcompany", /\.(clearcompany|hrmdirect)\.com$/],
+    ["careerplug", /\.careerplug\.com$/], ["gusto", /^jobs\.gusto\.com$/], ["hibob", /\.careers\.hibob\.com$/],
+    ["jobylon", /^emp\.jobylon\.com$/], ["kula", /^careers\.kula\.ai$/], ["polymer", /^jobs\.polymer\.co$/], ["teamdash", /\.teamdash\.com$/],
+    ["heyrecruit", /\.heyrecruit\.de$/], ["hrmanager", /^candidate\.hr-manager\.net$/], ["ripplehire", /\.ripplehire\.com$/],
+    ["gohire", /^(jobs|app)\.gohire\.io$/], ["revolutpeople", /\.(revolutpeople|people-jobs)\.com$/],
+  ];
+  const OWN_TICK = new Set(["manatal", "join", "softgarden", "zohorecruit"]);
+  const SMALL_SITES = new Set(MORE_SITES.map((x) => x[0]).filter((k) => !OWN_TICK.has(k)));
+  // The tick box ("Job sites to search") and the count a site belongs to.
+  const tickOf = (k) => KIND_SITE[k] || (SMALL_SITES.has(k) ? "moresites" : k);
+  function moreSite(u) {
+    const hit = MORE_SITES.find(([, re]) => re.test(u.hostname));
+    if (!hit) return null;
+    const p = u.pathname.split("/").filter(Boolean);
+    if (!p.length) return null; // the front page, not a posting
+    const first = p[0] === "companies" ? p[1] : p[0];
+    return [hit[0], (/^(www|jobs|emp|careers|candidate|app)\./.test(u.hostname) || hit[0] === "manatal" || hit[0] === "join" ? first || hit[0] : u.hostname.split(".")[0]).toLowerCase()];
+  }
+
   // The site a posting is on, when LazyApply applies on it: [kind, board] or null.
   function dbSite(url) {
     let u;
@@ -2777,6 +2936,8 @@
       const p = u.pathname.split("/").filter(Boolean);
       return p[0] && p[1] === "j" ? ["workable", p[0].toLowerCase()] : null;
     }
+    const more = moreSite(u);
+    if (more) return more;
     const b = boardFromUrl(url);
     if (!b) {
       // Sites whose forms atsMulti.js fills and that need no account.
@@ -2812,10 +2973,10 @@
   async function dbFile(m, chunk) {
     // Saved by what the file holds (its time span and size), not by the day's
     // build: the same past file keeps its name only for a day.
-    const key = `boostdb2:${chunk.oldest}|${chunk.newest}|${chunk.rows}`;
+    const key = `boostdb3:${chunk.oldest}|${chunk.newest}|${chunk.rows}`;
     const settled = Date.now() - (Date.parse(String(chunk.newest) + "Z") || 0) > 2 * DAY;
     const got = hasIDB ? await idbGet(key) : undefined;
-    if (got && Date.now() - got.at < (settled ? DB_OLD_FILE_TTL : DB_FILE_TTL) && Array.isArray(got.v)) return got.v;
+    if (got && Date.now() - got.at < (settled ? DB_OLD_FILE_TTL : DB_FILE_TTL) && Array.isArray(got.v)) { await dirFromRows(key, got.v); return got.v; }
     if (dbInflight.has(key)) return dbInflight.get(key);
     const p = (async () => {
       const PQ = root.LazyParquet;
@@ -2829,6 +2990,7 @@
         out.push([String(r.url), String(r.title), String(r.company || ""), String(r.location || ""), String(r.country || ""), t]);
       }
       if (hasIDB) await idbSet(key, { at: Date.now(), v: out });
+      await dirFromRows(key, out);
       return out;
     })().catch(() => []);
     dbInflight.set(key, p);
@@ -2888,9 +3050,11 @@
         if (seen.has(row[0])) continue;
         seen.add(row[0]);
         const j = dbJob(row);
-        if (j && !off.has(j.platform) && keep(j)) out.push(j);
+        if (j && !off.has(tickOf(j.platform)) && keep(j)) out.push(j);
       }
     });
+    if (done && builtAt > dir.cover) { dir.cover = builtAt; dir.dirty = true; }
+    await saveDirectory();
     return { jobs: out, files: files.length, complete: done, build: m.build };
   }
 
@@ -3013,7 +3177,7 @@
   }
 
   // --------------------------------------------------------------- search --
-  const BOARD_LABEL = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", rippling: "Rippling", smartrecruiters: "SmartRecruiters", workday: "Workday", workable: "Workable", icims: "iCIMS", teamtailor: "Teamtailor", bamboohr: "BambooHR", comeet: "Comeet", jazzhr: "JazzHR", successfactors: "SuccessFactors", recruitee: "Recruitee", oracle: "Oracle Cloud", breezy: "Breezy", paylocity: "Paylocity", dayforce: "Dayforce", adp: "ADP", ukg: "UKG", careerplug: "CareerPlug", manatal: "Manatal", jobvite: "Jobvite", personio: "Personio", taleo: "Taleo", amazon: "Amazon Jobs", meta: "Meta Careers" };
+  const BOARD_LABEL = { greenhouse: "Greenhouse", lever: "Lever", ashby: "Ashby", rippling: "Rippling", smartrecruiters: "SmartRecruiters", workday: "Workday", workable: "Workable", icims: "iCIMS", teamtailor: "Teamtailor", bamboohr: "BambooHR", comeet: "Comeet", jazzhr: "JazzHR", successfactors: "SuccessFactors", recruitee: "Recruitee", oracle: "Oracle Cloud", breezy: "Breezy", paylocity: "Paylocity", dayforce: "Dayforce", adp: "ADP", ukg: "UKG", careerplug: "CareerPlug", manatal: "Manatal", jobvite: "Jobvite", personio: "Personio", taleo: "Taleo", softgarden: "softgarden", join: "JOIN", zohorecruit: "Zoho Recruit", trakstar: "Trakstar", catsone: "CATS", freshteam: "Freshteam", hiringthing: "HiringThing", traffit: "Traffit", clearcompany: "ClearCompany", gem: "Gem", gusto: "Gusto", hibob: "HiBob", jobylon: "Jobylon", kula: "Kula", polymer: "Polymer", teamdash: "Teamdash", heyrecruit: "heyrecruit", hrmanager: "HR Manager", ripplehire: "RippleHire", gohire: "GoHire", revolutpeople: "Revolut People", amazon: "Amazon Jobs", meta: "Meta Careers" };
 
   // "Posted 42 min ago" / "Posted 5 h ago" / "Posted 3 days ago"
   function postedAgo(j) {
@@ -3321,7 +3485,7 @@
       seen.add(id);
       seen.add(key);
       total++;
-      site(j.platform).found++;
+      site(tickOf(j.platform)).found++;
       ready.push({ j, best: best + applyBonus(j, Date.now()), text: text || "" });
       if (!st.firstAt) st.firstAt = Date.now() - started;
       wake();
@@ -3408,14 +3572,14 @@
     // A company the database names that is not searched yet: its board is
     // read too, so its newer jobs are found as well.
     const newBoard = (j) => {
-      if (!textOn || newBoards.size >= TEXT_NEW_BOARDS || !LOADERS[j.platform]) return;
+      if (newBoards.size >= TEXT_NEW_BOARDS || !LOADERS[j.platform]) return;
       const id = j.platform + ":" + j.board;
-      if (!newBoards.has(id) && !knownBoards.has(id)) newBoards.set(id, [j.platform, j.board]);
+      if (!newBoards.has(id) && !knownBoards.has(boardId(j.platform, j.board))) newBoards.set(id, [j.platform, j.board]);
     };
     const knownBoards = new Set();
     const boardsDone = new Set();
     const pumpBoards = () => {
-      if (!textGo) return;
+      if (!textGo && textOn) return;
       for (const [id, [kind, t]] of newBoards) {
         if (boardBusy >= 12 || over() || enough()) break;
         if (boardsDone.has(id)) continue;
@@ -3454,7 +3618,7 @@
       let n = 0;
       for (const j of list || []) {
         st.read++;
-        site(j.platform).read++;
+        site(tickOf(j.platform)).read++;
         if (++n % 3000 === 0) await nap(0); // let answers through
         // Title first: the quickest test, and it drops the most.
         const best = scoreOf(j);
@@ -3494,6 +3658,7 @@
 
     const work = async () => {
       const learned = await getLearned();
+      await loadDirectory();
       const off = q.atsOff ? new Set(q.atsOff) : await getAtsOff();
       if (!memory && M && hasChrome && !off.has("skipapplied")) { try { memory = await M.read(); } catch (e) {} }
       const raw = textTitles.map((m) => m.raw);
@@ -3504,7 +3669,7 @@
 
       // Company boards (Greenhouse, Ashby, Lever, Rippling).
       const ccs = searchedCountries(q.locations);
-      const tokensOf = (k) => nearFirst(k, [...new Set([...(BASE_BOARDS[k] || []), ...(learned[k] || [])])], ccs);
+      const tokensOf = (k) => nearFirst(k, boardsOf(k, learned), ccs);
       for (const kind of Object.keys(LOADERS)) {
         if (kindOff(off, kind)) continue;
         // An excluded company's list is not read at all (Jobgether's is 29 MB
@@ -3515,7 +3680,7 @@
         mine.boards += tokens.length;
         mine.running = (mine.running || 0) + 1;
         const kindAge = SLOW_NEWS.has(kind) ? Math.max(maxAge, SLOW_NEWS_MS) : maxAge;
-        for (const t of tokens) knownBoards.add(kind + ":" + t);
+        for (const t of tokens) knownBoards.add(boardId(kind, t));
         boardWork.push(track((async () => {
           const fetchNow = [];
           const refreshAfter = []; // already answered from an older copy: read again last
@@ -3527,7 +3692,8 @@
             if (old) await accept(old);
             // Quiet companies of the smaller sites are read in the background, a
             // few at a time (loadAll), not while you wait for a search of the last days.
-            if (!old && SLOW_NEWS.has(kind) && kind !== "oracle" && kind !== "comeet" && isQuiet(kind, t) && win && win <= 7 * DAY) { mine.quiet = (mine.quiet || 0) + 1; return; }
+            // So are the directory's ones seen hiring only in countries you did not search.
+            if (!old && SLOW_NEWS.has(kind) && win && win <= 7 * DAY && ((kind !== "oracle" && kind !== "comeet" && isQuiet(kind, t)) || (ccs.size && !baseHas(kind, t) && nearRank(kind, t, ccs) === 2))) { mine.quiet = (mine.quiet || 0) + 1; return; }
             if (old) refreshAfter.push([t, old.reduce((m, j) => Math.max(m, j.posted || 0), 0)]);
             else fetchNow.push(t);
           });
@@ -3578,7 +3744,7 @@
           .then(() => { st.unread += Math.max(0, st.wdLeft); mark("workday"); }));
       }
       if (!off.has("icims")) {
-        const tenants = [...new Set([...ICIMS_SEED, ...(BASE_BOARDS.icims || []), ...(learned.icims || [])])];
+        const tenants = [...new Set([...ICIMS_SEED, ...boardsOf("icims", learned)])];
         st.boards += tenants.length;
         const mine = site("icims");
         mine.boards = tenants.length;
@@ -3613,10 +3779,10 @@
             if (b) { if (cheap(j)) { keep(j, b); newBoard(j); } else noteMine(j); }
             else if (textOn && recent(j)) {
               // A new company of the searched place: its whole board is read.
-              if (LOADERS[j.platform] && !knownBoards.has(j.platform + ":" + j.board) && cheap(j)) newBoard(j);
+              if (LOADERS[j.platform] && !knownBoards.has(boardId(j.platform, j.board)) && cheap(j)) newBoard(j);
               if (textSeen.size < TEXT_LIMIT * 2) byText(j);
             }
-            if (textGo && !(st.read % 500)) { pumpBoards(); pumpText(); }
+            if ((textGo || !textOn) && !(st.read % 500)) { pumpBoards(); pumpText(); }
             return false;
           });
           pumpBoards();
@@ -3723,6 +3889,7 @@
         boards: st.boards,
         ms: Date.now() - started,
         partial: !st.done && handed < limit,
+        companies: dir.map.size, companiesAdded: dir.added,
         timing: { ...st.timing, first: st.firstAt, texts: textRead, newBoards: boardsDone.size, wdLeft: st.wdLeft, wdRate: Math.round(wdPace.rate * 10) / 10, wdOk: wdStats.ok, wdRefused: wdPace.refused },
         window: subDay ? { askedMs: asked, usedMs: used, widened: used > asked } : null,
     });
@@ -3783,7 +3950,7 @@
     boardFromUrl,
     warmUp,
     jobKey,
-    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dbSite, dbJob, getAtsOff, workableJob, workableQueries, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, remoteElsewhere, namedCountry, searchedCountries, nearFirst, isQuiet },
+    _internal: { remoteOpenTo, excludedCompany, companyKey, LOADERS, kindOff, wdMapStep, wdMapProgress, workdayOrder, wdPace, BASE_BOARDS, searchWorkday, workdayLocationFacets, cleanCompany, toDashboardJob, textIndex, textHit, plainText, jobText, useText, searchDb, dir, boardsOf, loadDirectory, saveDirectory, dirFromRows, nearRank, tickOf, MORE_SITES, dbSite, dbJob, getAtsOff, workableJob, workableQueries, aaCountries, fairByPlatform, siteOf, paused, inUSA, compileTitle, matchScore, buildTitleIndex, candidateTitles, compileLocation, locationMatches, windowMs, skillSet, compileFilters, filtersAllow, remoteOpenTo, remoteElsewhere, namedCountry, searchedCountries, nearFirst, isQuiet },
   };
 
   // Background wiring: requests forwarded from the dashboard page.

@@ -36,7 +36,7 @@ try {
   console.error("Job database reader failed to load", error);
 }
 try {
-  importScripts("searchBoostBoards.js", "searchBoost.js");
+  importScripts("searchBoostBoards.js", "searchBoostDirectory.js", "searchBoost.js");
 } catch (error) {
   console.error("Search boost failed to load", error);
 }
@@ -2011,7 +2011,7 @@ async function openAutomationTab(url) {
 
 // A pop-up the application itself opens: the job's own site, a job system,
 // a sign-in or a captcha page, or a blank page still loading.
-const JOB_POPUP_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|myworkday\.com|smartrecruiters\.com|icims\.com|indeed\.com|linkedin\.com|glassdoor\.[a-z.]+|accounts\.google\.com|google\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|okta\.com|auth0\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com|recruitee\.com|teamtailor\.com|bamboohr\.com|breezy\.hr|jobvite\.com|rippling\.com|personio\.(de|com)|oraclecloud\.(com|eu)|lazyapply\.com|dropbox\.com|drive\.google\.com)$/i;
+const JOB_POPUP_HOST = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|myworkdaysite\.com|myworkday\.com|smartrecruiters\.com|icims\.com|indeed\.com|linkedin\.com|glassdoor\.[a-z.]+|accounts\.google\.com|google\.com|microsoftonline\.com|live\.com|apple\.com|github\.com|okta\.com|auth0\.com|hcaptcha\.com|recaptcha\.net|challenges\.cloudflare\.com|recruitee\.com|teamtailor\.com|bamboohr\.com|breezy\.hr|jobvite\.com|rippling\.com|personio\.(de|com)|oraclecloud\.(com|eu)|careers-page\.com|softgarden\.(io|de)|join\.com|zohorecruit\.(com|eu|in|ca|com\.au)|hire\.trakstar\.com|catsone\.com|freshteam\.com|hiringthing\.com|traffit\.com|clearcompany\.com|hrmdirect\.com|careerplug\.com|jobs\.gem\.com|jobs\.gusto\.com|careers\.hibob\.com|emp\.jobylon\.com|careers\.kula\.ai|jobs\.polymer\.co|teamdash\.com|heyrecruit\.de|candidate\.hr-manager\.net|ripplehire\.com|gohire\.io|revolutpeople\.com|people-jobs\.com|lazyapply\.com|dropbox\.com|drive\.google\.com)$/i;
 function isJobPopupUrl(url, jobHost) {
   if (!url || /^(about:blank|chrome-extension:)/i.test(url)) return true;
   let h = "";
