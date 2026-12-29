@@ -986,9 +986,13 @@
   // Voluntary diversity (EEO) questions.
   const EEO = /\b(gender|race|racial|ethnic|ethnicity|hispanic|latin[oax]|latine|veteran|disabilit|disabled|sexual orientation|transgender|lgbt)/;
   const DECLINE = /\b(decline|prefer not|don t wish|do not wish|not wish|choose not|rather not|not to (say|answer|disclose|self identify)|wish not|not disclose|undisclosed|do not want|don t want)\b/;
+  // "I am a protected veteran, but I choose not to say which kind" says the user
+  // IS one: only a choice that claims nothing is a way of not answering.
+  const CLAIMS = /^(yes|i am an? |i m an? |i have |i identify as|i belong)/;
+  const declineOf = (opts) => { const all = opts.filter((o) => DECLINE.test(norm(o))); return all.find((o) => !CLAIMS.test(norm(o) + " ")) || null; };
   function eeoAnswer(t, profile, opts) {
     if (!EEO.test(t) || !opts.length) return null;
-    const decline = opts.find((o) => DECLINE.test(norm(o)));
+    const decline = declineOf(opts);
     // Gender (not "transgender" / "gender identity... mark all"): the profile's own.
     if (/\bgender\b|\bsex\b/.test(t) && !/\btransgender|trans\b|identity.*(apply|all)|pronoun/.test(t)) {
       const gnd = norm(personal(profile).gender);
@@ -1222,7 +1226,7 @@
   // day you can join (Air Liquide, 9 Dec, after the notice period question).
   // "What is your earliest availability date?" (Ferrovial, 15 Dec run: not
   // read as a start date, so an AI guess 07//2027 with no day stopped the job).
-  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start|availability)|availability date|date of availability|date available|available from date|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to |be available to )?(start|join|begin)|when (would|will|could) you be available\b|available to (start|begin)|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
+  const START_Q = /\b(start date|starting date|earliest (possible )?(date|start|availability)|availability date|date of availability|date available|available from date|^available from$|^available (from|as of)( \d.*)?$|when (can|could|would) you (be able to )?start|how soon (can|could|would) you (be able to |be available to )?(start|join|begin)|when (would|will|could) you be available\b|available to (start|begin)|availability to start|date of joining|joining date|available start|^incorporation date|incorporation date (to|with|in) (the|our|this) (company|position|role|team))\b/;
   // "Start date" of a past job, a course, a school: a date from the profile,
   // never the availability answer.
   // A past position only ("position held", "your current position"): a
@@ -1546,7 +1550,13 @@
     }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
-    if (NOTICE_PERIOD_Q.test(t)) return STD.notice || ownNotice(profile);
+    if (NOTICE_PERIOD_Q.test(t)) {
+      const mine = STD.notice || ownNotice(profile);
+      // "What is your notice period in weeks?": a month is 4, not "1" (Teamtailor, 29 Dec).
+      const unit = /\bin (days|weeks|months)\b|\bnumber of (days|weeks|months)\b|\bhow many (days|weeks|months)\b|\bnotice period (days|weeks|months)$/.exec(t), days = mine && unit ? daysOf(mine) : null;
+      if (days != null) return String(Math.round(days / { days: 1, weeks: 7, months: 30 }[unit[1] || unit[2] || unit[3] || unit[4]]));
+      return mine;
+    }
     if (NATIONALITY_Q.test(t) && !ADDL_CIT.test(t) && !/\b(second|other|additional|dual)\b/.test(t)) { const c = citizenships(profile); return c.length ? c[0].replace(/\b\w/g, (x) => x.toUpperCase()) : ""; }
     if (availQ(t)) return STD.start || startDate().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }); // one month from the day of applying, never the fixed profile date
     if (CUR_TITLE_Q.test(t)) {
@@ -1673,10 +1683,20 @@
     const list = yesNoList(real), rd = (profile && profile.resume_data) || {}, mine = citizenships(profile), hist = workHistory(profile);
     const only = (re, not) => { const h = real.filter((o) => re.test(norm(o)) && !(not && not.test(norm(o)))); return h.length === 1 ? h[0] : null; };
     // Military questions that offer "prefer not to answer".
-    if (/\b(military|armed forces|active guard|reservist)\b/.test(t)) { const d = real.find((o) => DECLINE.test(norm(o))); if (d) return d; }
+    if (/\b(military|armed forces|active guard|reservist)\b/.test(t)) { const d = declineOf(real); if (d) return d; }
+    // How to be reached: by e-mail, when the list offers it.
+    if (/^(what is )?(your |the )?(preferred|best) (contact method|method of contact|way to (contact|reach) you|method of communication|contact preference)|^how (would|do) you prefer to be contacted/.test(t)) { const mail = real.filter((o) => /^e ?mail\b/.test(norm(o))); if (mail.length === 1) return mail[0]; }
     // The currency of the salary, from a list of codes.
     if (/\bcurrency\b/.test(t)) {
       const codes = real.filter((o) => /^[a-z]{3}$/i.test(String(o).trim())), me = ownMoney(profile);
+      // Names, not codes ("British Pound Sterling (£)"): the currency the amount beside it is given in.
+      if (codes.length < 2 && /^(salary )?currency$/.test(t)) {
+        const want = localCurrency(jobPlace) || (me && me.code) || "";
+        const named = want ? real.filter((o) => currencyIn(o) === want) : [];
+        const own = { GBP: /british|sterling|gbp/i, USD: /^(us|usd|united states|american)\b/i, EUR: /^euro?\b/i }[want];
+        const hit = own ? real.find((o) => own.test(String(o).trim())) : named[0];
+        if (hit) return hit;
+      }
       if (codes.length >= 2 && codes.length >= real.length * 0.7) return (me && codes.find((o) => String(o).trim().toUpperCase() === me.code)) || null;
     }
     if (list && /^do you (currently )?have an? (active |current )?linked ?in (profile|account|page)$/.test(t)) return Object.values(rd.miscellaneous || {}).concat(Object.values(rd.personalInformation || {})).some((v) => /linkedin\.com\/in\//i.test(String(v))) ? YES2(real) || null : null;
@@ -1762,6 +1782,11 @@
   const PRONOUN_Q = /\bpronouns?\b/;
   const LIVES_YN = /\b(do|are) you (currently |permanently |presently )?(live|living|reside|residing|resident|based|located|a resident)\b.{0,8}\b(in|of)\b|\bconfirm (that )?you (are|re) (currently )?(based|located|living|resident) in\b/;
   function genieRules(question, t, profile, jobPlace, opts, real) {
+    // "Are you 18 or older? (Proof of citizenship will be required...)": the note is not the question.
+    if (/^are you (at least |over |currently )?(the age of )?(18|eighteen)( years?)?( of age| old)?( or (older|over|above))?( |$)/.test(t)) {
+      const rd = (profile && profile.resume_data) || {}, yes = ((rd.workExperience || []).length || (rd.education || []).length) && YES(opts);
+      if (yes) return yes;
+    }
     const list = yesNoList(real), mine = citizenships(profile), hist = workHistory(profile), home = canon(personal(profile).country || "");
     if (/^connected persons?\b/.test(t)) return yn(STD.relatives, opts) || null;
     if (AGE65_Q.test(t) && list) {
@@ -1783,7 +1808,7 @@
     // "Previously signed an employment offer with ...?": only someone who worked there.
     if (list && hist.length && /\b(accepted|signed|taken) an? (job |employment |work )?offer\b.{0,40}\b(at|for|with|from|by|join)\b/.test(t)) return hist.some((w) => (" " + t + " ").includes(" " + w.name + " ")) ? YES2(real) || null : NO2(real) || null;
     // "Please check one of the boxes below": the disability form, told by its choices.
-    if (/^please (check|select|tick) one of the (boxes|options)\b/.test(t) && real.some((o) => /\bdisabilit/.test(norm(o)))) return real.find((o) => DECLINE.test(norm(o))) || null;
+    if (/^please (check|select|tick) one of the (boxes|options)\b/.test(t) && real.some((o) => /\bdisabilit/.test(norm(o)))) return declineOf(real);
     // The office of the job itself, never another one the company has.
     if (OFFICE_Q.test(t) && !list || (OFFICE_Q.test(t) && real.filter((o) => /^yes\b/.test(norm(o))).length >= 2)) {
       const skip = /^(yes|no|not|the|this|office|location|hybrid|remote|onsite|requirement|select|none|other|please|prefer|can|meet)$/i;
@@ -1794,7 +1819,7 @@
     }
     // Nobody referred you unless your Standard answer says so.
     if (REFERRED_Q.test(t) && list && !GOV_SELF_Q.test(t)) return /\breferr/.test(norm(STD.heardAbout)) ? null : NO2(real) || null;
-    if (PRONOUN_Q.test(t)) return real.find((o) => DECLINE.test(norm(o))) || null;
+    if (PRONOUN_Q.test(t)) return declineOf(real);
     if (list && /^are you (currently |presently )?employed$/.test(t) && hist.length) return (hist.some((w) => w.current) ? YES2(real) : NO2(real)) || null;
     if (list && home && LIVES_YN.test(t) && !/\b(relocat\w*|willing|or able)\b/.test(t)) {
       const inEU = EU.includes(home) || EEA_EXTRA.includes(home), n = (" " + t + " ").replace(/ northern ireland /g, " ");

@@ -341,6 +341,12 @@
         if (l && clean(l.textContent)) return clean(l.textContent);
       } catch (e) {}
     }
+    // Breezy: the heading right over the box, not the text-message notice before it.
+    if (SITE && SITE.id === "breezy") {
+      if (el.name === "salaryCurrency") return "Salary currency";
+      const over = el.previousElementSibling;
+      if (over && over.tagName === "H3" && clean(over.textContent)) return clean(over.textContent);
+    }
     const wrap = el.closest("label");
     if (wrap && clean(wrap.textContent) && !(el.type === "radio" || el.type === "checkbox")) return clean(wrap.textContent);
     if (el.getAttribute("aria-label") && !(el.type === "radio" || el.type === "checkbox")) return clean(el.getAttribute("aria-label"));
@@ -372,7 +378,7 @@
       n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
       if (!n || n === document.body) break;
       const t = clean(textBefore(el, n));
-      if (t && /[a-z\u00c0-\u024f]{2}/i.test(t)) return t.slice(-400);
+      if (t && /[a-z\u00c0-\u024f]{2}/i.test(t)) return t.length > 900 ? t.slice(-900) : t;
     }
     if (el.type === "checkbox") {
       // "[ ] I agree to the terms": the words after a lone box.
@@ -406,6 +412,16 @@
       else if (n.matches('input:not([type=hidden]), select, textarea, [role="combobox"]') && !same(n) && !n.contains(el)) out = [];
     }
     return norm(out.join(" "));
+  }
+  const YES_NO = /^(yes|no|n\/?a|not applicable)$/i;
+  // The words over a set of choices, when no label or legend names them.
+  function groupQuestion(group) {
+    for (let n = group[0].parentElement, i = 0; n && i < 9 && !n.matches("form, body"); i++, n = n.parentElement) {
+      if (!group.every((x) => n.contains(x))) continue;
+      const t = textBefore(group[0], n);
+      if (t && /[a-z\u00c0-\u024f]{2}/i.test(t) && !group.some((x) => low(optionText(x)) === low(t))) return t;
+    }
+    return "";
   }
   function optionText(input) {
     const l = (input.id && rootOf(input).querySelector('label[for="' + CSS.escape(input.id) + '"]')) || input.closest("label");
@@ -454,10 +470,10 @@
     [/^(legal )?last name|^family name|^surname|^nachname|^nom de famille|^apellido|^nom$|^achternaam|^etternavn|^efternavn|^efternamn|^sukunimi|^nazwisko|^sobrenome|^apelido|^cognome/, "last"],
     [/^(your )?(full |legal )?name$|^(full|legal) name|^name and surname|^vor- und nachname|^nom complet|^nombre completo|^nom et prenom|^prenom et nom|^volledige naam|^naam$|^fullt navn|^fulde navn|^navn$|^fullstandigt namn|^namn$|^nome completo|^nome e cognome|^imie i nazwisko|^vollstandiger name|^^(electronic |digital |e-?)?signature$/, "full"],
     [/^e-?mail( address)?$|^your e-?mail|^e-?mail\b|^adresse (e-?mail|(de )?courriel|electronique)|^(re-?enter|confirm\w*|verify|repeat|retype|repeter|repetir|wiederhol\w*|bestatig\w*)\b.{0,25}(e-?mail|courriel)|^e-?mail.{0,12}(wiederholen|bestatigen)|^correo|^e-?post\b|^courriel|^indirizzo e-?mail|^endereco de e-?mail|^adres e-?mail|^sahkoposti/, "email"],
-    [/^(mobile |cell |tele)?phone( number)?$|^(mobile|cell)( number)?$|^telephone|^telefon|^t[eé]l[eé]phone|^tel[eé]fono|^phone\b|^mobil(e|nummer|telefon|telefoonnummer)?( number| phone)?\b|^telefoon|^handynummer|^numero de (tel|port)|^telemovel|^puhelin|^contact (phone )?number/, "phone"],
+    [/^(mobile |cell |tele)?phone( number)?$|^(mobile|cell)( number)?$|^telephone|^telefon|^t[eé]l[eé]phone|^tel[eé]fono|^phone\b|^mobil(e|nummer|telefon|telefoonnummer)?( number| phone)?\b|^telefoon|^handynummer|^numero de (tel|port)|^telemovel|^puhelin|^(numer|nr) (telefonu|komorkow)|^numero di (telefono|cellulare)|^contact (phone )?number/, "phone"],
     [/^(current )?(city|town)\b|^stadt$|^wohnort|^ville$|^ciudad$|^woonplaats|^stad$|^by$|^locality$|^suburb$|^citta|^cidade$|^miasto$|^ort$/, "city"],
     [/^(state|province|region|county)\b|^bundesland|^administrative area$/, "state"],
-    [/^(zip|postal|post) ?code|^postcode|^plz$|^postleitzahl|^code postal|^c[oó]digo postal/, "zip"],
+    [/^(zip|postal|post) ?code|^(zip|postal|eircode)$|^zip ?\/ ?post|^kod pocztowy|^postcode|^plz$|^postleitzahl|^code postal|^c[oó]digo postal/, "zip"],
     [/^(country|land|pays|pa[ií]s)( of residence)?$|^country of residence|^current country/, "country"],
     [/^(street )?address( line)?( 1)?$|^street|^stra(ss|ß)e|^adresse$|^direcci[oó]n$|^adres$|^adress$|^indirizzo$|^endereco$/, "address"],
     [/^(current )?location$|^where (are you|do you) (currently )?(based|live|located)|^(current )?place of residence/, "location"],
@@ -562,6 +578,14 @@
     const pool = own && deepAll(own, OPT).some(visible) ? [own] : [document];
     const opts = [];
     for (const root of pool) opts.push(...deepAll(root, OPT).filter(visible));
+    // A list still closing belongs to the question before this one (Dayforce).
+    const foreign = (o) => {
+      const l = o.closest('[role="listbox"][id]');
+      if (!id || !l || l === own || l.contains(el)) return false;
+      const e = CSS.escape(l.id);
+      return !!rootOf(l).querySelector('[aria-controls="' + e + '"], [aria-owns="' + e + '"]');
+    };
+    if (id && pool[0] === document) for (let i = opts.length - 1; i >= 0; i--) if (foreign(opts[i])) opts.splice(i, 1);
     return opts.filter((o) => clean(o.textContent) && !/Select-value-label/.test(o.className || "") && !opts.some((x) => x !== o && x.contains(o)) && !/^(no options|no results|loading)/i.test(clean(o.textContent)));
   }
   async function comboOpen(el) {
@@ -642,7 +666,8 @@
       // Zoho: a box you type in has a list part of its own; the box is the question.
       if (el.tagName !== "INPUT" && el.closest("lyte-autocomplete") && el.closest("lyte-autocomplete").querySelector("input")) { done.add(el); continue; }
       const isList = el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox" || type === "text" && el.getAttribute("aria-autocomplete") === "list" && !!el.closest('[class*="select" i]');
-      if (!(isList && el.tagName === "BUTTON") && ["hidden", "submit", "button", "reset", "image", "search", "password"].includes(type)) continue;
+      // Dayforce draws each of its lists on a box of type "search".
+      if (!(isList && (el.tagName === "BUTTON" || type === "search")) && ["hidden", "submit", "button", "reset", "image", "search", "password"].includes(type)) continue;
       // The open part of a list, not a question of its own.
       if (el.getAttribute("role") === "listbox" && !isList) continue;
       if (el.id === "lazyapply-ats-status" || el.closest("#lazyapply-ats-status")) continue;
@@ -672,6 +697,18 @@
           // Two different consents in one box stay two questions.
           if (mates.length > 1 && mates.length <= 15 && !mates.some((m) => CONSENT.test(optionText(m)) || NO_CONSENT.test(optionText(m)))) group = mates;
         }
+        // JazzHR names every choice of one question apart ("...-2946445-1", "-2"),
+        // and other forms draw Yes and No as two boxes: one question, not two.
+        if (group.length === 1 && type === "checkbox") {
+          const own = /^(resumator-checkbox-\d+)-\d+$/.exec(el.name || "");
+          if (own) group = deepAll(root, 'input[name^="' + CSS.escape(own[1]) + '-"]').filter((x) => x.type === "checkbox");
+          else if (YES_NO.test(optionText(el))) for (let n = el.parentElement, i = 0; n && i < 4 && n !== root; i++, n = n.parentElement) {
+            const mates = [...n.querySelectorAll('input[type="checkbox"]')];
+            if (mates.length < 2) continue;
+            if (mates.length <= 3 && mates.every((m) => YES_NO.test(optionText(m)))) group = mates;
+            break;
+          }
+        }
         group.forEach((x) => done.add(x));
         if (!group.some((x) => visible(x) || visible(x.closest("label") || x.parentElement))) continue;
         const options = group.map(optionText);
@@ -679,11 +716,19 @@
         const single = group.length === 1;
         if (single && (!question || question === el.name)) question = options[0] || question;
         if (!single && options[0]) { const at = question.indexOf(options[0]); if (at > 8) question = clean(question.slice(0, at)); }
-        qs.push({ id: id++, type: type === "checkbox" ? "checkbox" : "radio", question, options: single ? ["Yes", "No"] : options, els: group, required: group.some(required) || !!el.closest('[aria-required="true"]'), single });
+        // The words of a choice are not the question (softgarden, JazzHR).
+        let star = false;
+        if (!single && (!question || question === el.name || options.some((o) => low(o) === low(question)))) {
+          const raw = groupQuestion(group);
+          if (raw) { question = clean(raw).slice(-900); star = /\*\s*$|\(required\)\s*$/i.test(raw); }
+        }
+        const pair = !single && options.every((o) => YES_NO.test(o));
+        qs.push({ id: id++, type: type === "checkbox" && !pair ? "checkbox" : "radio", question, options: single ? ["Yes", "No"] : options, els: group, required: star || group.some(required) || !!el.closest('[aria-required="true"]'), single });
         continue;
       }
       // react-select's own input is see-through: its box is what shows.
-      const shown = visible(el) || isList && visible(el.closest('[class*="control" i], [class*="select" i]') || el.parentElement) || type === "range" && visible(el.parentElement);
+      // (Dayforce's are too, and carry "select" in their own class: the box around them.)
+      const shown = visible(el) || isList && visible(el.closest('[class*="control" i], [class*="select" i]') || el.parentElement) || isList && el.tagName === "INPUT" && !!el.parentElement && visible(el.parentElement.closest('[class*="select" i]')) || type === "range" && visible(el.parentElement);
       if (!shown && el.tagName !== "SELECT") continue;
       if (el.tagName === "SELECT" && !visible(el) && !visible(el.parentElement)) continue;
       done.add(el);
@@ -757,6 +802,8 @@
     }
     if (lastErr) log("warn", "AI answers unavailable: " + lastErr);
     try { if (g.__lazyAnswers) g.__lazyAnswers.fix(ask, { resume_data: p.resume_data }); } catch (e) {}
+    // A second address line the form insists on (Dayforce), for an address of one line.
+    for (const q of ask) if (q.type === "text" && q.required && (q.answer == null || q.answer === "") && /^address (line )?(2|two)$/i.test(q.question)) q.answer = "N/A";
     // Text messages are never agreed to for the user, when there is a "No" to choose.
     for (const q of ask) {
       if ((q.type === "radio" || q.type === "select") && /\b(sms|text messages?|text you|texts)\b/i.test(q.question) && /\b(consent|permission|agree|opt|may we|can we|receive)\b/i.test(q.question)) { const no = (q.options || []).find((o) => /^no\b/i.test(o)); if (no) q.answer = no; }
@@ -998,7 +1045,7 @@
     return deepAll(document, 'a, button, [role="button"]').filter(visible).find((x) => T.apply.test(textOf(x))) || null;
   }
   function captcha() {
-    return deepAll(document, 'iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i], iframe[src*="challenges.cloudflare.com"], img[src*="captcha" i], input[name*="captcha" i]').some((f) => visible(f) && (f.tagName !== "IFRAME" || f.getBoundingClientRect().height > 70));
+    return deepAll(document, 'iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i], iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha-delivery.com"], img[src*="captcha" i], input[name*="captcha" i]').some((f) => visible(f) && (f.tagName !== "IFRAME" || f.getBoundingClientRect().height > 70));
   }
   // A sign-in or create-account page: a password box and no question beyond email.
   function accountWall(root) {
@@ -1228,6 +1275,7 @@
         }
         const btn = opener();
         if (!btn && SITE.stop && firstOf(document, SITE.stop)) return leave("skipped", SITE.id + " asks you to sign in or confirm your e-mail or phone before the form (not done by the automation)");
+        if (!btn && captcha()) return leave("failed", SITE.id + " shows a robot check instead of the form (not solved by the automation)", "captcha");
         if (!btn) return leave("failed", "No Apply button or application form on the page", "open");
         // Comeet's button toggles the form: never press it over an open form.
         const before = location.href;
@@ -1237,7 +1285,13 @@
         { const a1 = btn.closest("a[target]"); if (a1 && a1.target && a1.target !== "_self") a1.target = "_self"; }
         opened = true;
         btn.click();
-        const f = await waitFor(() => formRoot() || (location.href !== before ? "moved" : null), 20000, 400);
+        const there = () => formRoot() || (location.href !== before ? "moved" : null);
+        let f = await waitFor(there, SITE.toggle ? 20000 : 3000, 400);
+        // Recruitee's Apply is a tab that opens on the button going down, not on a click.
+        if (!f && !SITE.toggle) {
+          if (btn.isConnected && btn.getAttribute("role") === "tab" && btn.getAttribute("aria-selected") !== "true") press(btn);
+          f = await waitFor(there, 17000, 400);
+        }
         if (!f) {
           if (SITE.stop && firstOf(document, SITE.stop)) return leave("skipped", SITE.id + " asks for an account sign-in before the form (not created by the automation)");
           return leave("failed", "The application form did not open", "open");
