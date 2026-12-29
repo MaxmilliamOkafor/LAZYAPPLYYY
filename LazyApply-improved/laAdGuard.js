@@ -44,7 +44,11 @@
   function sourceOf(html) {
     try {
       const b = document.body;
-      if (b && html.length === b.outerHTML.length) return b;
+      // The whole page is always read live. Matched by its length only, one character changed
+      // meanwhile (a loading icon, another extension's panel) sent the raw copy, panels and
+      // all: the AI answered boxes that are not in the form, the filler stopped, and an empty
+      // form was submitted (Zscaler, ACCEL Schools, INFUSE, Affirm, 29 Dec 2026).
+      if (b && /^<body[\s>]/i.test(html)) return b;
       const m = html.match(/^<([a-zA-Z][\w-]*)([^>]*)>/);
       if (!m) return null;
       const id = (m[2].match(/\sid\s*=\s*"([^"]+)"/) || [])[1];

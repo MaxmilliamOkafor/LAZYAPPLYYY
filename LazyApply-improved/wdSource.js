@@ -35,7 +35,10 @@
     // "Websites" (Coca-Cola: Advertising, Career Events, ..., Websites) too.
     /^(?!.*\b(job|jobs|board|social|news)\b).*\bweb ?sites?\b/,
     /job ?board|job (site|web ?site|portal|search)|online job|internet|\bweb ?sites?\b|online/,
-    /^other\b|^others\b/,
+    // The employer's careers address ("careers.jnj.com"), named under "Company Web Site".
+    /^(www )?(careers?|jobs?)( [a-z0-9]+){1,3} (com|net|org|co|io|eu|de|fr|uk|ie|nl|ch)$/,
+    /search engine|web search|karriere(seite|portal)|stellenborse|site (carriere|emploi|internet)|offre en ligne/,
+    /^others?\b|^(autres?|sonstiges?|andere[rs]?|otros?|otra|altro|anders|overige|inne|annat|andet|annet|muu)\b/,
     /\b(corporate|company|external) careers?\b/, // "External Career Site", cut or worded otherwise
   ];
   const NEVER = /refer|recruit|agency|head ?hunt|employee|friend|event|fair|university|campus|linkedin|facebook|twitter|instagram|social|newspaper|radio|tv|magazine|indeed|glassdoor|monster|seek|xing|stepstone/;

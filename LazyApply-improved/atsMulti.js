@@ -84,6 +84,11 @@
   const siteFor = (host) => SITES.find((s) => s.host.test(String(host || "").replace(/^www\./i, ""))) || null;
   // A form can live in another site's frame (Comeet's apply form is a comeet.co frame in the ad).
   const frameSite = (host) => SITES.find((s) => (s.frames || []).some((h) => host === h || host.endsWith("." + h))) || null;
+  // The frame that holds the form, on screen. Comeet's "share this job" frame comes from the same
+  // address: it was taken for the form, and Apply was never pressed (29 Dec 2026).
+  const formFrame = () => deepAll(document, "iframe").find((f) => {
+    try { const u = new URL(f.src, location.href); return !!frameSite(u.hostname) && !/\/social(\/|$)/i.test(u.pathname) && visible(f); } catch (e) { return false; }
+  }) || null;
 
   // ----------------------------------------------------------- helpers --
   const TAG = "[LazyApply ATS]";
@@ -471,10 +476,10 @@
     [/^(your )?(full |legal )?name$|^(full|legal) name|^name and surname|^vor- und nachname|^nom complet|^nombre completo|^nom et prenom|^prenom et nom|^volledige naam|^naam$|^fullt navn|^fulde navn|^navn$|^fullstandigt namn|^namn$|^nome completo|^nome e cognome|^imie i nazwisko|^vollstandiger name|^^(electronic |digital |e-?)?signature$/, "full"],
     [/^e-?mail( address)?$|^your e-?mail|^e-?mail\b|^adresse (e-?mail|(de )?courriel|electronique)|^(re-?enter|confirm\w*|verify|repeat|retype|repeter|repetir|wiederhol\w*|bestatig\w*)\b.{0,25}(e-?mail|courriel)|^e-?mail.{0,12}(wiederholen|bestatigen)|^correo|^e-?post\b|^courriel|^indirizzo e-?mail|^endereco de e-?mail|^adres e-?mail|^sahkoposti/, "email"],
     [/^(mobile |cell |tele)?phone( number)?$|^(mobile|cell)( number)?$|^telephone|^telefon|^t[eé]l[eé]phone|^tel[eé]fono|^phone\b|^mobil(e|nummer|telefon|telefoonnummer)?( number| phone)?\b|^telefoon|^handynummer|^numero de (tel|port)|^telemovel|^puhelin|^(numer|nr) (telefonu|komorkow)|^numero di (telefono|cellulare)|^contact (phone )?number/, "phone"],
-    [/^(current )?(city|town)\b|^stadt$|^wohnort|^ville$|^ciudad$|^woonplaats|^stad$|^by$|^locality$|^suburb$|^citta|^cidade$|^miasto$|^ort$/, "city"],
+    [/^(current )?(location|address|residence) ?\( ?(city|town) ?\)$|^(current )?(city|town)\b|^stadt$|^wohnort|^ville$|^ciudad$|^woonplaats|^stad$|^by$|^locality$|^suburb$|^citta|^cidade$|^miasto$|^ort$/, "city"],
     [/^(state|province|region|county)\b|^bundesland|^administrative area$/, "state"],
     [/^(zip|postal|post) ?code|^(zip|postal|eircode)$|^zip ?\/ ?post|^kod pocztowy|^postcode|^plz$|^postleitzahl|^code postal|^c[oó]digo postal/, "zip"],
-    [/^(country|land|pays|pa[ií]s)( of residence)?$|^country of residence|^current country/, "country"],
+    [/^(country|land|pays|pa[ií]s)( of residence)?$|^country of residence|^current country|^(current )?(location|address|residence) ?\( ?country ?\)$/, "country"],
     [/^(street )?address( line)?( 1)?$|^street|^stra(ss|ß)e|^adresse$|^direcci[oó]n$|^adres$|^adress$|^indirizzo$|^endereco$/, "address"],
     [/^(current )?location$|^where (are you|do you) (currently )?(based|live|located)|^(current )?place of residence/, "location"],
     [/linkedin/, "linkedin"],
@@ -515,7 +520,7 @@
   const OTHER_DOC = /\b(photo|picture|avatar|headshot|image|ssn|social security|passport|identification|identity|id card|licen[cs]e|certificat\w*|transcript|diploma|zeugnis\w*|portfolio|work samples?|additional|supplement\w*|suppl[eé]mentaires?|other (files?|documents?|attachments?)|weitere|anlagen?|visa|permit|references?|bild|foto)\b/i;
   const COVER = /\b(cover[ _-]?letter|covering letter|motivation|anschreiben|lettre de motivation|carta de presentaci[oó]n)\b/i;
   const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr|terms|datenschutz\w*|einwillig\w*|zustimm\w*|einverstanden|akzeptier\w*|confidentialit[eé]|donn[eé]es personnelles|j'accepte|personvern\w*|samtykk\w*|personoplysninger|privatlivspolitik|integritetspolicy|personuppgifter|godk[aä]nner|privacybeleid|persoonsgegevens|akkoord|privacidad|datos personales|acepto|dati personali|informativa|acconsento|privacidade|dados pessoais|danych osobowych|przetwarzanie|zgod[aeęy]|tietosuoja\w*)(?![a-z])/i;
-  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc)|other (roles|opportunit|positions)|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts?|nouvelles offres|offres futures|futures opportunit[eé]s|fremtidige|framtida|zuk[uü]nftige\w*|k[uü]nftige\w*|talentpool|werbung|toekomstige|futuras (ofertas|vacantes|oportunidades|vagas)|future posizioni|przysz[lł]ych|subscribe|notify me|new opportunities|futures? opportunities|text message updates|sms updates)\b/i;
+  const NO_CONSENT = /\b(marketing|news about|commercial (information|communication|offers?)|informacj\w* handlow\w*|other entities|third part(y|ies) for|newsletter|future (roles|opportunit|positions|vacanc|recruitment|application|job)\w*|other (roles|opportunit|positions|recruitment|vacanc|job (offers|openings))\w*|(inn|przysz|kolejn)\w*( l\w*)? (proces\w* )?rekrutac\w*|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts?|nouvelles offres|offres futures|futures opportunit[eé]s|fremtidige|framtida|zuk[uü]nftige\w*|k[uü]nftige\w*|talentpool|werbung|toekomstige|futuras (ofertas|vacantes|oportunidades|vagas)|future posizioni|przysz[lł]ych|subscribe|notify me|new opportunities|futures? opportunities|text message updates|sms updates)\b/i;
 
   // ---------------------------------------------------------- setting --
   function setNative(el, value, stay) {
@@ -551,6 +556,8 @@
       let i = options.findIndex((o) => low(o) === A);
       // Whole words only: "No" is not "Norway", "Not yet" or "None".
       const starts = (x, y) => y.length > 0 && x.startsWith(y) && !/[a-z0-9]/.test(x.charAt(y.length));
+      // "Dublin, Leinster" before "Dublin 2, Leinster".
+      if (i < 0 && !/\d/.test(A)) i = options.findIndex((o) => starts(low(o), A) && !/^\s*\d/.test(low(o).slice(A.length)));
       if (i < 0) i = options.findIndex((o) => starts(low(o), A));
       if (i < 0) i = options.findIndex((o) => low(o).length > 1 && starts(A, low(o)));
       if (i < 0 && A.length > 4) i = options.findIndex((o) => low(o).startsWith(A));
@@ -571,6 +578,12 @@
   // A custom dropdown (role=combobox, React-select, Angular Material, ...): open,
   // type to filter, choose the option. Its list can sit anywhere in the page.
   function listFor(el) {
+    const sz = el.closest && el.closest(".selectize-control");
+    if (sz) {
+      let l = deepAll(sz, ".selectize-dropdown .option, .selectize-dropdown [data-selectable]").filter(visible);
+      if (!l.length) l = deepAll(document, "body > .selectize-dropdown .option").filter(visible);
+      return l.filter((o) => clean(o.textContent));
+    }
     const id = el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
     const own = id && byId(el, id);
     const OPT = '[role="option"], [class*="__option"], .Select-option, lyte-drop-item, [role="listitem"][id*="select-row"], .cdk-overlay-pane [role="treeitem"], li[class*="option" i]';
@@ -619,7 +632,10 @@
       // Type to filter (lists that only load what is typed).
       setNative(el, String(Array.isArray(answer) ? answer[0] : answer).slice(0, 40), true);
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true, composed: true }));
-      for (let t = 0; t < 15 && i < 0; t++) {
+      // Selectize searches when the key goes up, and loads cities from its server.
+      const sz = el.closest(".selectize-input");
+      if (sz) el.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true, composed: true }));
+      for (let t = 0; t < (sz ? 30 : 15) && i < 0; t++) {
         await sleep(200);
         opts = listFor(el);
         i = pickIndex(opts.map((o) => clean(o.textContent)), answer);
@@ -645,7 +661,8 @@
     for (const s of els) if (s.tagName === "SELECT" && !visible(s)) {
       for (let n = s.parentElement, i = 0; n && i < 3; i++, n = n.parentElement) {
         if (n.querySelectorAll("select").length > 1) break;
-        const c = [...n.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"]')].find((x) => x !== s);
+        // Selectize.js (Traffit's country and city): a plain text box stands for the list.
+        const c = [...n.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"], .selectize-input input')].find((x) => x !== s);
         if (c) { drawn.set(s, c); drawn.set(c, s); done.add(c); break; }
       }
     }
@@ -663,6 +680,9 @@
     for (const el of els) {
       if (done.has(el) || el.disabled || el.readOnly && el.getAttribute("role") !== "combobox") continue;
       const type = (el.type || "").toLowerCase();
+      // "Mark all" ticks every consent under it, the recruiter's newsletter included (Traffit,
+      // 29 Dec 2026): each consent is judged by itself.
+      if (type === "checkbox" && (/^(mark|select|check|tick|un ?mark|agree to)_?all/i.test(el.id || "") || /^(mark|select|check|tick|zaznacz) (all|wszystk\w*)\b|^alle (ausw|markier)|^tout (cocher|s[eé]lectionner)/i.test(optionText(el)))) { done.add(el); continue; }
       // Zoho: a box you type in has a list part of its own; the box is the question.
       if (el.tagName !== "INPUT" && el.closest("lyte-autocomplete") && el.closest("lyte-autocomplete").querySelector("input")) { done.add(el); continue; }
       const isList = el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox" || type === "text" && el.getAttribute("aria-autocomplete") === "list" && !!el.closest('[class*="select" i]');
@@ -757,6 +777,8 @@
       }
       qs.push({ id: id++, type: el.tagName === "TEXTAREA" ? "textarea" : type === "number" || type === "range" ? "number" : type === "date" ? "date" : "text", question: labelText(el), options: [], placeholder: el.placeholder || "", els: [el], required: required(el) });
     }
+    // "Name" beside a "Surname" box is the first name (Traffit).
+    if (b.first && qs.some((q) => q.key === "last")) for (const q of qs) if (q.key === "full" && !qs.some((x) => x.key === "first") && /^(name|nome|nombre|imie|naam)$/.test(low(q.question))) q.key = "first";
     // One plain "Attach a file" box and no box that says CV: that is the CV's.
     // The country first: lists of states and dialling codes follow from it.
     const ci = qs.findIndex((q) => q.key === "country"), si = qs.findIndex((q) => q.key === "state");
@@ -1271,7 +1293,7 @@
         if (T.already.test(pageText())) return leave("skipped", "Already applied to this job");
         if (T.closed.test(pageText()) && !opener()) return leave("skipped", "Job closed or gone (the page says it is no longer available)");
         // The form is in a frame of this page (Comeet, GoHire): that frame applies.
-        if (!inFrame && deepAll(document, "iframe").some((f) => { try { const h = new URL(f.src, location.href).hostname; return !!frameSite(h); } catch (e) { return false; } })) {
+        if (!inFrame && formFrame()) {
           log("info", "The application form is in a frame of this page");
           return;
         }
@@ -1287,7 +1309,7 @@
         { const a1 = btn.closest("a[target]"); if (a1 && a1.target && a1.target !== "_self") a1.target = "_self"; }
         opened = true;
         btn.click();
-        const there = () => formRoot() || (location.href !== before ? "moved" : null);
+        const there = () => formRoot() || (!inFrame && formFrame() ? "frame" : null) || (location.href !== before ? "moved" : null);
         let f = await waitFor(there, SITE.toggle ? 20000 : 3000, 400);
         // Recruitee's Apply is a tab that opens on the button going down, not on a click.
         if (!f && !SITE.toggle) {
@@ -1297,6 +1319,10 @@
         if (!f) {
           if (SITE.stop && firstOf(document, SITE.stop)) return leave("skipped", SITE.id + " asks for an account sign-in before the form (not created by the automation)");
           return leave("failed", "The application form did not open", "open");
+        }
+        if (f === "frame") {
+          log("info", "The application form opened in a frame of this page");
+          return;
         }
         if (f === "moved" && !formRoot()) {
           // A new page: this script starts again there (a new page key).

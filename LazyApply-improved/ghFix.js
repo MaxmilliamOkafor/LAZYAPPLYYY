@@ -52,7 +52,9 @@
   }
   // The react-select around an input, and whether something is picked.
   function boxOf(input) { return input.closest('[class*="select__control"]') || input.closest('[class*="select-shell"]') || input.parentElement; }
+  const onAshby = () => /(^|\.)ashbyhq\.com$/i.test(location.hostname);
   function picked(input) {
+    if (onAshby() && !input.closest('[class*="select__control"]')) return (input.value || "").trim();
     const shell = input.closest('[class*="select__container"], [class*="select-shell"], .select') || boxOf(input);
     const v = shell && shell.querySelector('[class*="single-value"], [class*="multi-value__label"]');
     if (v && v.textContent.trim()) return v.textContent.trim();
@@ -229,8 +231,10 @@
     chrome.storage.local.get(["lazyAnswerProfile"], (r) => { if (r && r.lazyAnswerProfile) g.__lazyAnsProfile = r.lazyAnswerProfile; });
   } catch (e) {}
   const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr)\b/;
-  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc)|other (roles|opportunit|positions)|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts)\b/;
-  const visible = (el) => !!(el && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
+  const NO_CONSENT = /\b(marketing|newsletter|future (roles|opportunit|positions|vacanc|recruitment|application|job)\w*|other (roles|opportunit|positions|recruitment|vacanc|job (offers|openings))\w*|(inn|przysz|kolejn)\w*( l\w*)? (proces\w* )?rekrutac\w*|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts)\b/;
+  // The hidden box a list keeps so the browser can say "required" is not a question: the answer
+  // was typed there and the list stayed empty (Real Chemistry, 29 Dec 2026).
+  const visible = (el) => !!(el && !(el.tagName === "INPUT" && el.getAttribute("aria-hidden") === "true" && el.tabIndex === -1) && (el.offsetParent || (el.getClientRects && el.getClientRects().length)));
   function questionOf(el) {
     const own = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
     if (own && own.textContent.trim()) return own.textContent.trim();
@@ -282,8 +286,8 @@
     ["name", /^(your )?(full |legal )?name$|^name and surname$|^first and last name$/],
     ["email", /^(your )?e ?mail( address)?$/],
     ["phone", /^(your )?(mobile |cell |contact )?(phone|telephone)( number)?$|^mobile( number)?$|^telefon(nummer)?$/],
-    ["linkedin", /^(your )?linked ?in( profile)?( url| link)?$/],
-    ["github", /^(your )?git ?hub( profile)?( url| link)?$/],
+    ["linkedin", /^(please )?((link|share|provide|enter|add|paste|include|insert|give us) )?((a |the )?(link|url) (to|of|for) )?(your |us your )?linked ?in( profile)?( page| account)?( url| link| address)?$/],
+    ["github", /^(please )?((link|share|provide|enter|add|paste|include|insert|give us) )?((a |the )?(link|url) (to|of|for) )?(your |us your )?git ?hub( profile)?( page| account)?( url| link| address)?$/],
     ["website", /^(your )?(personal )?(website|portfolio)( url| link| website)?$/],
   ];
   function contactKind(q) {
@@ -396,6 +400,13 @@
   }
 
   const ownText = (A, el, q) => { const d = A.schoolDate ? A.schoolDate(el.id, profile()) : null; return d !== null ? d : A.textAnswer(q, profile()); };
+  // "What is your city of residence?" held "Ireland" when other extensions had filled the page first
+  // (Real Chemistry, 29 Dec 2026): your country is not your city.
+  function countryForCity(q, v) {
+    const me = (profile().resume_data || {}).personalInformation || {};
+    const land = norm(me.country), t = norm(q);
+    return !!land && norm(v) === land && norm(me.city) !== land && /\b(city|town)\b/.test(t) && !/\b(country|region|office|preferred)\b/.test(t);
+  }
   // What is left to do: [{kind, el, q}].
   function todo() {
     const A = answers();
@@ -468,8 +479,9 @@
     }
     if (A && A.textAnswer) {
       for (const el of document.querySelectorAll('input[type="text"], input[type="number"], input:not([type]), textarea')) {
-        if (!visible(el) || el.value.trim() || el.getAttribute("role") === "combobox") continue;
+        if (!visible(el) || el.getAttribute("role") === "combobox") continue;
         const q = questionOf(el);
+        if (el.value.trim() && !(q && countryForCity(q, el.value))) continue;
         const own = ownText(A, el, q);
         if (el.type === "number" && q && !numberOnly(own)) continue;
         if (q && required(el, q) && own && !out.some((x) => x.el === el)) out.push({ kind: "text", el, q });
@@ -507,6 +519,31 @@
     if (el.getAttribute("aria-expanded") === "true") el.blur();
     if (added) log("info", '"' + q.slice(0, 80) + '" set to "' + chips(el).join(", ") + '"');
     return added > 0;
+  }
+  // A school list shows its first names only: yours is searched for, then "Other".
+  async function schoolBySearch(el, q) {
+    if (!/^(school|university|college|institution|school name)$/.test(norm(q))) return false;
+    const mine = ((profile().resume_data || {}).education || []).map((e) => e && e.institution && e.institution.name).filter(Boolean);
+    const i = Math.max(0, +(/--(\d+)$/.exec(el.id || "") || [0, 0])[1]);
+    if (!mine.length) return false;
+    for (const name of [mine[i] || mine[0], "Other"]) {
+      typeInto(el, name);
+      await sleep(900);
+      let opts = await waitOptions(el, 1500);
+      // Typing into a shut list searches, and shows nothing until the list is opened.
+      if (!opts.length && el.getAttribute("aria-expanded") !== "true") {
+        for (const t of ["mousedown", "mouseup"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, button: 0, view: window }));
+        opts = await waitOptions(el, 2500);
+      }
+      const hit = opts.find((o) => norm(o.textContent) === norm(name)) || (name !== "Other" && opts.length === 1 && norm(opts[0].textContent).includes(norm(name)) ? opts[0] : null);
+      if (!hit) continue;
+      const t = hit.textContent.trim();
+      choose(hit);
+      await sleep(300);
+      if (picked(el)) { log("info", '"' + q.slice(0, 80) + '" set to "' + t.slice(0, 60) + '"'); return true; }
+    }
+    clearTyped(el);
+    return false;
   }
   async function answerOne(it) {
     const A = answers();
@@ -560,6 +597,9 @@
     }
     // react-select: open the list, read the options, pick the rule's answer.
     const el = it.el;
+    if (A.shutOthers) A.shutOthers(el);
+    // Text a failed search left behind hides every choice of a list that is not searched.
+    if (el.value && !onAshby() && !picked(el)) { clearTyped(el); await sleep(150); }
     el.focus();
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true }));
     // The arrow key opens the list, and a press on the box then closes it
@@ -567,14 +607,18 @@
     // empty). The box is pressed only when the key opened nothing.
     let opts = await waitOptions(el, 800);
     const box = boxOf(el);
+    if (!opts.length && el.getAttribute("aria-expanded") === "true") opts = await waitOptions(el, 1200); // open, still loading: a press would shut it
     if (!opts.length && box) { box.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, view: window })); opts = await waitOptions(el, 1200); }
     if (!opts.length) { el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, bubbles: true })); opts = await waitOptions(el, 1500); }
+    // Ashby's lists open on a click.
+    if (!opts.length && onAshby()) { if (el.getAttribute("aria-expanded") !== "true") el.click(); opts = await waitOptions(el, 1500); }
     const texts = opts.map((o) => o.textContent.trim());
     const month = A.schoolDate ? A.schoolDate(el.id, profile()) : null;
     const ans = !texts.length ? null : month !== null ? texts.find((x) => month && norm(x) === norm(month)) : A.answerFor({ question: q, options: texts }, profile(), jobPlace());
     const hit = ans && opts.find((o) => o.textContent.trim() === ans);
+    if (!hit && month === null && (await schoolBySearch(el, q))) return true;
     if (!hit) {
-      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      if (A.shutList) A.shutList(el); else el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
       if (texts.length) log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + texts.slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / "));
       return false;
     }
@@ -656,7 +700,10 @@
       try { if (await attachCv()) n++; } catch (e) {}
       try { if (await ownPlace()) n++; } catch (e) {}
       try { if (/(^|\.)ashbyhq\.com$/i.test(location.hostname) && await ashbyLocation(true)) n++; } catch (e) {}
-      const list = todo();
+      // Boxes that fill at once come before lists, which can take seconds each: the time ran
+      // out on lists while the name and e-mail were still empty (29 Dec 2026).
+      const slow = (it) => (it.kind === "combo" || it.kind === "citizen" || it.kind === "date" ? 1 : 0);
+      const list = todo().sort((a, b) => slow(a) - slow(b));
       if (list.length) log("info", "second pass (" + why + "): " + list.length + " required question(s) still empty");
       for (const it of list) { try { if (await answerOne(it)) n++; } catch (e) {} }
     } finally { assisting = false; }
@@ -749,7 +796,8 @@
     const held = assisting;
     assisting = true;
     try {
-      for (const q of Array.from(new Set([city, city && county && norm(city) !== norm(county) ? city + ", " + county : "", county].filter(Boolean)))) {
+      for (const q of Array.from(new Set([city, city && county && norm(city) !== norm(county) ? city + ", " + county : "", county, String(pi.country || "").trim()].filter(Boolean)))) {
+        // Last the country: some boxes list countries only (n8n, 29 Dec 2026).
         const before = new Set(document.querySelectorAll('[role="option"]'));
         inp.focus();
         nativeSet(inp, q);
@@ -761,11 +809,12 @@
         }
         const words = norm(q.split(",")[0]);
         const hits = opts.filter((o) => (" " + norm(o.textContent) + " ").includes(" " + words + " "));
-        const best = (g.__lazyPick && g.__lazyPick.pickCity(hits, q.split(",")[0], country)) || (country && hits.find((o) => norm(o.textContent).includes(country))) || (country ? null : hits[0]);
+        const best = (norm(q) === country ? hits.find((o) => norm(o.textContent) === country) : null) || (g.__lazyPick && g.__lazyPick.pickCity(hits, q.split(",")[0], country)) || (country && hits.find((o) => norm(o.textContent).includes(country))) || (country ? null : hits[0]);
         if (!best) continue;
         const text = best.textContent.trim();
         choose(best);
         await sleep(500);
+        inp.setAttribute("data-lazy-place", "1");
         log("info", 'Ashby location picked "' + text.slice(0, 80) + '" from the suggestions');
         return true;
       }
@@ -777,7 +826,9 @@
     for (const f of document.querySelectorAll('[class*="_fieldEntry"], .ashby-application-form-field-entry')) {
       const inp = f.querySelector('input[role="combobox"][aria-autocomplete]');
       const lab = f.querySelector("label");
-      if (!inp || !lab || !visible(inp) || inp.value.trim()) continue;
+      // Typed text that is no suggestion ("Ireland", 29 Dec 2026, three n8n jobs) is not an answer:
+      // a picked place reads "City, Region, Country".
+      if (!inp || !lab || !visible(inp) || /,/.test(inp.value) || inp.getAttribute("data-lazy-place")) continue;
       const must = /required/i.test(lab.className || "") || required(inp, lab.textContent || "");
       if (must && (f.getAttribute("data-field-path") === "_systemfield_location" || /\blocation\b|\bcity\b/i.test(lab.textContent || ""))) return inp;
     }
@@ -793,7 +844,12 @@
     }, true);
     setInterval(leverLocation, 3000);
   }
-  if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(ashbyLocation, 3000);
+  // A place picked after Submit was refused: Submit is pressed once more, or the job is left unsent.
+  if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) setInterval(() => { ashbyLocation().then((ok) => {
+    if (!ok || !pressedAt || again >= 2 || !running || !pressed) return;
+    const b = pressed.isConnected ? pressed : Array.from(document.querySelectorAll("button")).find((x) => visible(x) && isSubmit(x));
+    if (b) { again++; log("info", "repaired what the site asked for: Submit pressed again"); ashbyPress(b, () => { holding = false; repressAt = Date.now(); b.click(); }); }
+  }, () => {}); }, 3000);
   // Before LazyApply's Submit: fill what is still empty, once per page, then press it again.
   let waiting = false, held = "", pressedAt = 0, pressed = null, running = false, again = 0;
   // A held Submit not pressed again yet, or pressed again in the last 25 s:
@@ -830,7 +886,7 @@
       if (y && !ashbyBusy(y)) { log("info", "Ashby did not react to Submit: pressed once more"); press(); }
     }
   }
-  g.__lazyGhFix.submitPending = () => holding || waiting || (!!repressAt && Date.now() - repressAt < 25000);
+  g.__lazyGhFix.submitPending = () => holding || waiting || (assisting && !!pressedAt) || (!!repressAt && Date.now() - repressAt < 25000);
   const startedAt = Date.now();
   // Is this the tab of a running run? (asked again as the run moves on)
   function readRun() {
@@ -872,7 +928,7 @@
     holding = true;
     const press = () => { holding = false; repressAt = Date.now(); try { b.click(); } catch (x) {} };
     const go = () => { if (ASHBY) ashbyPress(b, press); else press(); };
-    const timer = setTimeout(go, 15000);
+    const timer = setTimeout(go, 40000); // 15 s pressed it half filled on a long form
     assist("before Submit").then(() => { clearTimeout(timer); setTimeout(go, 400); }, () => { clearTimeout(timer); go(); });
   }, true);
   // After the site complained: up to three more passes.

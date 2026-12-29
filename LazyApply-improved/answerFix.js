@@ -677,7 +677,7 @@
   }
   // Questions answered from the extra standard answers.
   const PERMIT_HELD_Q = /\b(what|which) (type of |kind of )?(work |residence |residency )?(permit|visa|work authori[sz]ation)s?( (or |and )?(work |residence )?(permit|visa)s?)?( type)? (do|did) you (currently )?(hold|have)\b|\b(current|present) (visa|permit|immigration|residency|residence) (status|type)\b|^(visa|permit|immigration) status$/;
-  const HEARD_Q = /\bhow (did|do) you (first |initially |originally )?(hear\b|(find|learn) (out )?(about|of) (us|this|the|our|your)\b|find (us|this|the|our)\b|come across\b|discover (us|this|the|our)\b)|^how did you (find out|learn)( about it)?$|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
+  const HEARD_Q = /\b(?:tell us|share|indicate|state|let us know|describe|select|specify) (?:where|how) you (?:first |initially |originally )?(?:heard|found out|learned|learnt|found)\b(?! .{0,30}\bto\b)|\bhow (did|do) you (first |initially |originally )?(hear\b|(find|learn) (out )?(about|of) (us|this|the|our|your)\b|find (us|this|the|our)\b|come across\b|discover (us|this|the|our)\b)|^how did you (find out|learn)( about it)?$|\bwhere did you (hear|find|see|learn)\b|\b(referral|candidate|application|recruitment) source\b|^source$|\bhow did you get to know\b/;
   const DOB_Q = /\bdate of birth\b|\bbirth ?date\b|\bbirthday\b|^dob$|\bdob\b/;
   const BIRTH_COUNTRY_Q = /\b(country|place) of birth\b|\bbirth ?(country|place)\b|\bborn in\b.{0,20}\bcountry\b/;
   // Not where the job was found: a school's or community's board, the press, a
@@ -751,7 +751,7 @@
   const NATIONALITY_Q = /^(please )?(state |enter |indicate )?(your )?(primary |current )?(nationality|citizenship|country of citizenship)( please)?$|^(what is|please state) your (primary )?(nationality|citizenship)$/;
   // "How many years of (relevant / total) experience do you have?" with no
   // skill or tool named.
-  const TOTAL_YEARS_Q = /^(how many )?(total )?years( of)? (total |overall |professional |relevant |work |working |industry )?experience( (do|have) you (have|got))?( in total| overall)?$/;
+  const TOTAL_YEARS_Q = /^(how many )?(total )?years( of)? ((total|overall|professional|relevant|work|working|industry|full time|post (college|university|graduate|graduation|degree)) ){0,3}experience( (do|have) you (have|got))?( in total| overall)?$/;
   const TOTAL_YEARS_Q2 = /^(total|overall) (years of )?(work |professional )?experience( in years)?$/;
   // The range option holding a number of years ("7-10 years", "10+ years",
   // "More than 10", "Less than 1 year"), else null.
@@ -759,6 +759,7 @@
     for (const o of real) {
       const t = String(o).toLowerCase().replace(/\s+/g, " ").trim();
       let m;
+      if ((m = /^(\d+)( years?)?$/.exec(t)) && y === +m[1]) return o;
       if ((m = /^(\d+)\s*(?:-|to)\s*(\d+)\b/.exec(t)) && y >= +m[1] && y < +m[2]) return o;
       if ((m = /^(\d+)\s*\+|^(?:more than|over|above|at least)\s*(\d+)/.exec(t)) && y >= +(m[1] || m[2]) + (m[2] && !/at least/.test(t) ? 1 : 0)) return o;
       if ((m = /^(?:less than|under|below|fewer than)\s*(\d+)/.exec(t)) && y < +m[1]) return o;
@@ -783,9 +784,25 @@
   // address (Citi's form got the Gmail one, 25 Dec 2026). The same for a staff number.
   const OLD_WORK_Q = /^what was your (previous |former |old )?(work|company|citi|corporate|employee|staff|personnel)( issued)? (e ?mail( address)?|id|number|identification( number)?|soeid|location)$/;
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
+  // The questions every form asks, in the languages European forms use, as their English
+  // ones (Traffit's Polish notice period and pay were left empty, 29 Dec 2026). Read after
+  // norm(): no accents, and the Polish l with a stroke is a space. Short questions only.
+  const ABROAD = [
+    ["notice period", /\b(kundigungsfrist|preavis|preaviso|preavviso|aviso previo|opzegtermijn|uppsagningstid|oppsigelsest?id|opsigelsesvarsel|irtisanomisaika|okres\w* wypowiedzenia)\b/],
+    ["expected salary", /\b(gehalts(vorstellung|wunsch|erwartung)\w*|wunschgehalt|gehaltsangabe|pretentions? salariales?|(salaire|remuneration) (souhaitee?|attendue?|desiree?)|(expectativas?|pretensiones|aspiraci?on(es)?) salarial(es)?|pretensao salarial|ral (desiderata|richiesta)|(retribuzione|stipendio) (desiderat\w|richiest\w|attes\w)|(oczekiwania|wymagania) (finansowe|p acowe|dotyczace wynagrodzenia)|oczekiwane wynagrodzenie|salaris(indicatie|wens|verwachting)|gewenst salaris|loneansprak|lonekrav|lonnskrav|lonforvantning\w*|lonforventning\w*|palkkatoive)\b/],
+    ["earliest start date", /\b((fruhest\w*|moglich\w*|gewunscht\w*) (eintritt\w*|start\w*|beginn)|eintritts(termin|datum)|verfugbar(keit)? ab|date de (debut|disponibilite)|date d (entree|embauche)( souhaitee)?|(fecha|data) d[ei]( )?(inicio|inizio|incorporacion|disponibilidad|disponibilita)|disponible a partir|data rozpoczecia( pracy)?|(najwczesniejsz\w* )?(mozliwa |mozliwy )?data (rozpoczecia|startu)|gewenste startdatum|beschikbaar vanaf|tidigaste startdatum)\b/],
+    ["city", /^(wohnort|stadt|ville( de residence)?|ciudad( de residencia)?|citta( di residenza)?|miasto( zamieszkania)?|miejscowosc|woonplaats|plaats|stad|cidade|kaupunki|ort)$/],
+    ["country", /^(land|wohnsitzland|pays( de residence)?|pais( de residencia)?|paese( di residenza)?|kraj( zamieszkania)?|maa)$/],
+  ];
+  function plainQ(t) {
+    if (t.split(" ").length <= 14) for (const [en, re] of ABROAD) if (re.test(t) && !/\b(aktuell\w*|derzeitig\w* gehalt|actuel\w*|actual|attuale|obecn\w*|huidig\w*)\b.{0,20}\b(gehalt\w*|salair\w*|remuneration|salari\w*|wynagrodzeni\w*|salaris)\b/.test(t)) return en;
+    { const w = /^(?:in )?(?:what|which) (city|town|country) (?:do you|are you) (?:currently |presently )?(?:live|living|reside|residing|based|located)(?: in)?$/.exec(t); if (w) return w[1]; }
+    // "What is your city of residence?", "Please enter your country": the box itself.
+    return t.replace(/^(?:(?:please )?(?:enter|provide|state|share|specify|indicate|confirm|give|list|tell us)|what is|what s|which is) (?:your |the )?(?=(?:current )?(?:city|town|country|location)(?: of residence| you (?:live|reside) in)?$)/, "").replace(/^((?:current )?(?:city|town|country|location)) (?:of residence|you (?:live|reside) in)$/, "$1");
+  }
   function textAnswer(question, profile, ctx) {
     // "Current/Most Recent Job Title" is the current one.
-    const t = norm(question).replace(/\s*\*$/, "").replace(/\b(current|present) (or )?(most recent|latest|last)\b/, "current");
+    const t = plainQ(norm(question).replace(/\s*\*$/, "")).replace(/\b(current|present) (or )?(most recent|latest|last)\b/, "current");
     if (!t) return "";
     ctx = ctx || {};
     { const a = textFacts(t, profile); if (a) return a; }
@@ -801,7 +818,7 @@
     // The unit of the salary ("hourly or monthly?"): the one the form's amounts use.
     // "What is your base salary expectation (annual or monthly)?" asks for the
     // amount: "Annual" was typed there (22 Dec 2026, 8 Johnson & Johnson jobs).
-    if (UNIT_Q.test(t) && SALARY_Q.test(t) && /^(what|how much|please (enter|state|give|share|provide|indicate) your)\b/.test(t) && !/\b(unit|basis|frequency|specify (if|whether)|(is|are) (this|it|the (amount|figure|salary|expectation))|(given|provided|stated|expressed) (as|in|per|hourly|monthly|annual\w*))\b/.test(t)) {
+    if (UNIT_Q.test(t) && SALARY_Q.test(t) && (/^(what|how much|please (enter|state|give|share|provide|indicate) your)\b/.test(t) || /^(salary|compensation|pay)( expectations?| requirements?)? .*\b(what|how much) (is|are|would|do)\b/.test(t)) && !/\b(unit|basis|frequency|specify (if|whether)|(is|are) (this|it|the (amount|figure|salary|expectation))|(given|provided|stated|expressed) (as|in|per|hourly|monthly|annual\w*))\b/.test(t)) {
       const u = unitsOffered(t);
       const me = ownMoney(profile);
       const unit = me && u[me.unit] ? me.unit : u.year ? "year" : u.month ? "month" : u.day ? "day" : "hour";
@@ -950,6 +967,10 @@
     const p = personal(profile);
     const home = canon(p.country || "");
     if (!home) return null;
+    // Greenhouse's phone country list is labelled "Country" and reads "Ireland +353" (29 Dec 2026).
+    const CODE = /\s*\(?\+ ?[\d -]+\)?$/;
+    if (opts.length > 5 && opts.filter((o) => CODE.test(String(o).trim())).length > opts.length * 0.9 && (HOME_COUNTRY_Q.test(t) || PHONE_CODE_Q.test(t)))
+      return opts.find((o) => canon(String(o).trim().replace(CODE, "")) === home) || null;
     if (HOME_COUNTRY_Q.test(t)) return opts.find((o) => canon(o) === home) || opts.find((o) => canon(String(o).replace(/\(.*?\)/g, "")) === home) || null;
     if (PHONE_CODE_Q.test(t)) {
       const dial = (/_(\d+)$/.exec(String(p.countryCode || "")) || [])[1];
@@ -1104,6 +1125,7 @@
   }
   // Questions of the Workday applications tried on 25 Dec 2026 (Fidelity,
   // Analog Devices, Citi) and others the profile settles. undefined = not one of them.
+  const AGE_RANGE_Q = /^(what is your |what s your |which is your |please (?:select|indicate|state) your |your )?(current )?age( range| group| bracket| category| band)?$|^how old are you$|^(which|what) age (range|group|bracket|category|band)\b.{0,30}$/;
   const AGE65_Q = /\b(less than|under|below|younger than) (65|sixty five)\b|\b(65|sixty five) (years? )?(of age |old )?(or|and) (younger|under|below)\b/;
   const IMMIGRATION_Q = /\bimmigration (permission|stamp|category|status)\b|\b(existing|current) (permission|permit) to\b/;
   const OFFICE_Q = /\b(which|select|choose|what|indicate)\b.{0,60}\b(offices?|office location|work(ing)? location|site)\b/;
@@ -1118,6 +1140,19 @@
     }
     const list = yesNoList(real), mine = citizenships(profile), hist = workHistory(profile), home = canon(personal(profile).country || "");
     if (/^connected persons?\b/.test(t)) return yn(STD.relatives, opts) || null;
+    // "What is your age range?": from your date of birth when it is saved, else declined. The AI
+    // guessed "30-39" (n8n, 29 Dec 2026).
+    if (!list && AGE_RANGE_Q.test(t)) {
+      const b = dobDate(), n = new Date();
+      if (b) {
+        const age = n.getFullYear() - b.getFullYear() - (n < new Date(n.getFullYear(), b.getMonth(), b.getDate()) ? 1 : 0);
+        const hit = real.find((o) => { const x = norm(o), r = /\b(\d{2}) (?:to )?(\d{2})\b/.exec(x); if (r) return age >= +r[1] && age <= +r[2]; const u = /\b(under|below|less than|younger than) (\d{2})\b/.exec(x), v = /\b(over|above|older than) (\d{2})\b|\b(\d{2}) ?(\+|and (?:over|older|above)|or (?:over|older|above))/.exec(String(o).toLowerCase()); return u ? age < +u[2] : v ? age >= +(v[2] || v[3]) : false; });
+        if (hit) return hit;
+      }
+      return declineOf(real);
+    }
+    // Willing to work in the job's own time zone, or with its time-tracking tool.
+    if (list && /^(are|would|will) you (be )?(amenable|comfortable|ok|okay|willing|happy|ready|open|able and willing)\b/.test(t) && t.split(" ").length <= 24 && /\b(time ?zones?|(us|est|pst|cst|cet|gmt|eastern|pacific) (working |business )?hours|time tracking|time tracker)\b/.test(t) && !/\b(relocat\w*|commut\w*|salary|unpaid|night)\b/.test(t)) return YES2(real) || null;
     if (AGE65_Q.test(t) && list) {
       const b = dobDate(), y = careerYears(profile);
       if (b) { const n = new Date(); const age = n.getFullYear() - b.getFullYear() - (n < new Date(n.getFullYear(), b.getMonth(), b.getDate()) ? 1 : 0); return (age < 65 ? YES2(real) : NO2(real)) || null; }
@@ -1169,6 +1204,12 @@
   function textFacts(t, profile) {
     const rd = (profile && profile.resume_data) || {}, m = rd.miscellaneous || {}, p = rd.personalInformation || {};
     if (t.length < 140 && /\blinked ?in\b/.test(t) && /\b(link|url|profile|page)\b/.test(t) && !/\b(why|how|describe|headline)\b/.test(t)) return [m.linkedinUrl, m.linkedInUrl, p.linkedinUrl, p.linkedIn, p.linkedin].map((x) => String(x || "").trim()).find((x) => /linkedin\.com/i.test(x)) || "";
+    // "Current or Most Recent University": the latest school of the profile (Personio, 29 Dec 2026).
+    if (/^(your )?(current |current or (most )?recent |most recent |last |latest )?(university|college|higher education institution|(name of (your |the )?)(university|college|school))( name| attended)?$/.test(t)) {
+      const list = (rd.education || []).filter((e) => e && e.institution), end = (e) => (/\b(19|20)\d{2}\b/.exec(String(e.endDate || "")) || ["0"])[0];
+      const e = list.slice().sort((x, y) => end(y) - end(x))[0];
+      return e ? String(typeof e.institution === "object" ? e.institution.name || "" : e.institution).trim() : "";
+    }
     if (/\b(list|state|name|enter)\b.{0,20}\b(each|all|every|any)\b.{0,12}\bcountr(y|ies)\b.{0,30}\b(hold|have)\b.{0,12}\bcitizenship\b/.test(t)) return citizenships(profile).map((c) => c.replace(/\b\w/g, (x) => x.toUpperCase())).join(", ");
     if (t.length < 100 && /\b(home|mailing|permanent|residential|residence)\b.{0,40}\baddress\b/.test(t) && !/\be ?mail\b|\bdifferent\b|\bsame\b/.test(t)) return addressAnswer("Home address", profile, null) || "";
     return "";
@@ -1196,7 +1237,7 @@
   const LIVING_Q = /\b(states?|provinces?|resid\w*|live|living|located|based)\b/;
   const LIVES_Q = /\b(where|which|what|in which)\b.{0,60}\b(based|located|live|living|reside|residing|residence|current location)\b|\b(are|do) you\b.{0,30}\b(based|located|living|live|residing|reside) in\b|^(your )?current (location|country)\b/;
   const LIVED_Q = /\b(how (many|long)|years)\b.{0,80}\b(lived|resided|been living)\b/;
-  const OUTSIDE = [/\boutside\b|\b(not|non) (in |a |based in |located in |living in |residing in )?(the )?(us|u s|usa|united states)\b/, /^(not applicable|n a|na|does not apply|none)\b/, /^(other|international)\b/, /^i (do not|don t|am not)\b.{0,20}\b(live|reside|based|located|in)\b/];
+  const OUTSIDE = [/^(my |the )?(country|state|location|place|city|region)( of residence)? (is )?(not|isn t) (listed|here|shown|on (the|this) list|in (the|this) list)\b|^not (listed|on (the|this) list|in (the|this) list)\b/, /\boutside\b|\b(not|non) (in |a |based in |located in |living in |residing in )?(the )?(us|u s|usa|united states)\b/, /^(not applicable|n a|na|does not apply|none)\b/, /^(other|international)\b/, /^i (do not|don t|am not)\b.{0,20}\b(live|reside|based|located|in)\b/];
   function outsideOption(real) { for (const re of OUTSIDE) { const h = real.find((o) => re.test(norm(o)) && !stateOf(o)); if (h) return h; } return null; }
   /** {hit} when the question is about where the user lives (hit null = left for the user), else null. */
   function residence(t, profile, real) {
@@ -1239,7 +1280,7 @@
     const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
     const t = norm(question);
     if (!t || !opts.length) return null;
-    const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$/i.test(String(o).trim()));
+    const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$|^click here\b|^(select|choose)\.{2,}$/i.test(String(o).trim()));
     { const r = residence(t, profile, real); if (r) return r.hit; }
     // 0. Voluntary diversity questions.
     if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
@@ -1686,7 +1727,7 @@
       return null;
     }
     // Field of study: only a listed field the profile's own field names.
-    if (/^(discipline|field of study|major|area of study|course of study|specialization|specialisation)$/.test(t)) {
+    if (/^((your |main )?(discipline|field of study|major|area of study|course of study|specialization|specialisation)|(degree|study) (programme|program|course|subject)|subject of (your )?(degree|study|studies))$/.test(t)) {
       const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
       for (const e of ed) {
         const d = e.degree && typeof e.degree === "object" ? e.degree : {};
@@ -1699,14 +1740,19 @@
       }
       return real.find((o) => /^other\b/.test(norm(o))) || null;
     }
-    if (/^(school|university|college|institution|school name)$/.test(t)) {
+    // "Which university are you currently attending or did you last attend?" (Palantir): the latest
+    // one, else the list's own "Other (School Not Listed)".
+    const lastSchool = real.length > 8 && /^(which|what|please (select|choose|indicate)) .{0,40}\b(university|college|school|institution)\b.{0,60}\b(attend\w*|graduat\w*|stud(y|ied))\b/.test(t);
+    if (lastSchool || /^(school|university|college|institution|school name)$/.test(t)) {
       const ed = ((profile && profile.resume_data && profile.resume_data.education) || []).filter(Boolean);
+      const end = (e) => +(/\b(19|20)\d{2}\b/.exec(String(e.endDate || "")) || [0])[0];
+      if (lastSchool) ed.sort((x, y) => end(y) - end(x)).splice(1);
       for (const e of ed) {
         const w = norm(e.institution && typeof e.institution === "object" ? e.institution.name : e.institution);
         const hit = w && real.find((o) => norm(o) === w);
         if (hit) return hit;
       }
-      return null;
+      return (lastSchool && ed.length && real.find((o) => /^other\b.*\b(not listed|school|university|college)\b|\b(school|university|college|institution) (is )?not listed\b/.test(norm(o)))) || null;
     }
     // Degree of a school entry, or the highest degree.
     if (DEGREE_Q.test(t)) return degreeAnswer(q, profile, real);
@@ -2096,7 +2142,7 @@
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
         // Only you can say whether a relative works there or an agreement binds
         // you; what your Standard answers or profile do say wins over the AI.
-        if (ours && (RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || (THERE_Q.test(nq) && !THERE_NOT.test(nq)) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (AGE_RANGE_Q.test(nq) || RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || (THERE_Q.test(nq) && !THERE_NOT.test(nq)) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
@@ -2136,6 +2182,48 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { everyCitizenship, homeCity, addressForm, cityBox, residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
+  /** The open list that belongs to this box, by the page's own link between the two. */
+  function ownList(el) {
+    try {
+      const id = el && el.getAttribute && (el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || (el.id && document.getElementById("react-select-" + el.id + "-listbox") ? "react-select-" + el.id + "-listbox" : ""));
+      const l = id && document.getElementById(id);
+      return l && l.getClientRects().length ? l : null;
+    } catch (e) { return null; }
+  }
+  /** Does this question ask for a place? A list that opened late was searched for the city, whatever
+      it asked: "Dublin, Ireland" was typed in "Degree" (Real Chemistry, 29 Dec 2026). */
+  const placeQ = (q) => { const t = norm(q); return !t || /\b(location|city|cities|town|where|based|address|resid\w*|liv(e|ing)|country|region|state|county|province|post ?(al )?code|zip|area|place|office|standort|ort|wohnort|ville|ciudad|miasto)\b/.test(t); };
+  /** A list on screen that belongs to another box: the one before, not yet gone, or the phone's flags. */
+  function otherList(node, el) {
+    try {
+      const l = node.id && /listbox/.test(node.id) ? node : node.querySelector && node.querySelector('[role="listbox"][id]');
+      const id = (l && l.id) || "";
+      if (/^iti-/.test(id)) return !/^iti-/.test((el && el.id) || "");
+      const m = /^react-select-(.+)-listbox$/.exec(id);
+      return !!(m && el && el.id && m[1] !== el.id.replace(/^react-select-(.+)-input$/, "$1"));
+    } catch (e) { return false; }
+  }
+  /** Shuts the lists other questions left open: a list with no answer stayed open, and every question
+      after it was read with that list's choices (Real Chemistry, 29 Dec 2026). */
+  // Greenhouse's lists do not close on Escape, only when the box is left.
+  function shutList(x) {
+    try {
+      x.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+      if (x.getAttribute("aria-expanded") === "true") x.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    } catch (e) {}
+  }
+  function shutOthers(el) {
+    let n = 0;
+    try {
+      for (const x of document.querySelectorAll('input[role="combobox"][aria-expanded="true"]')) {
+        if (x === el || !x.closest('[class*="select__control"], [class*="select-shell"]')) continue;
+        shutList(x);
+        n++;
+      }
+    } catch (e) {}
+    return n;
+  }
+
+  g.__lazyAnswers = { placeQ, ownList, otherList, shutOthers, shutList, plainQ, everyCitizenship, homeCity, addressForm, cityBox, residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);
