@@ -13,8 +13,8 @@ const form = (co, id, o = {}) => `<!doctype html><html><head><title>Job Applicat
 document.querySelector('form').addEventListener('submit',(e)=>{e.preventDefault();n++;fetch('https://log.test/'+${JSON.stringify(co)}+'?n='+n+'&f='+encodeURIComponent(document.getElementById('first_name').value));
 ${o.fail ? `if(n<=${o.fail}){document.getElementById('err').textContent='There was an error processing your application. Please try again.';return;}` : ''}
 ${o.code ? `if(!document.getElementById('security-input-0')){document.getElementById('code').innerHTML='<p>A verification code was sent to you. To submit your application, enter the 8-character code to confirm you\\'re a human.</p>'+Array.from({length:8},(_,i)=>'<input maxlength="1" id="security-input-'+i+'">').join('');${o.user ? "setTimeout(()=>{document.querySelectorAll('[id^=security-input]').forEach(x=>x.value='a');document.querySelector('form').requestSubmit();},9000);" : ''}return;}if(Array.from(document.querySelectorAll('[id^=security-input]')).some(x=>!x.value))return;` : ''}
-setTimeout(done,300);});</script></body></html>`;
-const ALL = [['jumpco', 101], ['goneco', 102], ['deco', 103, { de: true, apply: 'Get the job' }], ['againco', 104, { fail: 1 }], ['errco', 105, { fail: 9 }], ['codeco', 106, { code: true }], ['typedco', 108, { code: true, user: true }], ['lastco', 107]];
+setTimeout(done,${o.slow || 300});});</script></body></html>`;
+const ALL = [['jumpco', 101], ['goneco', 102], ['deco', 103, { de: true, apply: 'Get the job' }], ['againco', 104, { fail: 1, slow: 7000 }], ['errco', 105, { fail: 9 }], ['codeco', 106, { code: true }], ['typedco', 108, { code: true, user: true }], ['lastco', 107]];
 // Two short runs side by side, and one with a Workday job in the list (jobs then run in two tabs).
 async function run(names, mixed) {
   const JOBS = names.map((n) => ALL.find((x) => x[0] === n));

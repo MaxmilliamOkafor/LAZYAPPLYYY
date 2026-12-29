@@ -298,8 +298,8 @@
     const ph = phoneParts(pi.phoneNumber || pi.phone || "", pi.country);
     return {
       first, last, full: norm(first + " " + last), email: norm(pi.email), phone: ph.intl, phoneNational: ph.national, phoneCode: ph.code ? "+" + ph.code : "",
-      city: norm(pi.city), state: norm(pi.state || pi.region || pi.county), country: norm(pi.country), zip: norm(pi.zipCode || pi.zipcode || pi.postalCode),
-      address: norm(pi.address || pi.streetAddress || ""), location: [pi.city, pi.state, pi.country].map(norm).filter(Boolean).join(", "),
+      get city() { return norm(g.__lazyAnswers && g.__lazyAnswers.cityBox ? g.__lazyAnswers.cityBox(pi) : pi.city); }, state: norm(pi.state || pi.region || pi.county), country: norm(pi.country), zip: norm(pi.zipCode || pi.zipcode || pi.postalCode),
+      address: norm(pi.address || pi.streetAddress || ""), location: [g.__lazyAnswers && g.__lazyAnswers.homeCity ? g.__lazyAnswers.homeCity(pi) : pi.city, pi.country].map(norm).filter(Boolean).join(", "),
       linkedin: norm(mi.linkedinUrl || pi.linkedin || pi.linkedinUrl), github: norm(mi.githubUrl || pi.github), website: norm(mi.portfolioUrl || mi.websiteUrl || mi.otherUrl || pi.website), twitter: norm(mi.twitterUrl || ""),
       jobStart: norm(now.startDate), jobEnd: /present|current/i.test(String(now.endDate || "")) || now.currentlyWorkHere || now.currentlyWorking || now.current ? "present" : norm(now.endDate), working: !!(now.companyName || now.company) && !!(/present|current/i.test(String(now.endDate || "")) || now.currentlyWorkHere || now.currentlyWorking || now.current),
       title: norm(now.jobTitle || now.title || pi.title || pi.headline), company: norm(now.companyName || now.company || ""),

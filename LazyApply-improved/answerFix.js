@@ -62,6 +62,40 @@
   function personal(profile) {
     return (profile && profile.resume_data && profile.resume_data.personalInformation) || {};
   }
+  // The city a location question means: Dublin for a home in Lucan, Co. Dublin
+  // (28 Dec 2026). The postal town stays for a postal address only.
+  const IE_CITY = /^(dublin|cork|galway|limerick|waterford)$/;
+  function homeCity(who) {
+    const p = (who && who.resume_data && who.resume_data.personalInformation) || who || {};
+    const town = String(p.city || "").trim();
+    const county = String(p.state || p.county || "").replace(/^\s*(co\.?|county)\s+/i, "").trim();
+    return town && /^(ireland|ie|republic of ireland)$/.test(norm(p.country)) && IE_CITY.test(norm(county)) ? county : town;
+  }
+  const POST_BOX = /\b(post ?code|postal( ?code)?|zip( ?code)?|eircode)\b/, STREET_BOX = /\b(street|address ?(line ?)?1|addressline1|address)\b/;
+  /** Does this page ask for a postal address in boxes of its own? */
+  function addressForm() {
+    try {
+      let post = false, street = false;
+      for (const e of document.querySelectorAll("input, textarea")) {
+        if (/^(hidden|file|checkbox|radio|submit|button)$/i.test(e.type || "") || !e.getClientRects().length) continue;
+        const lab = e.labels && e.labels[0];
+        const t = norm([lab && lab.textContent, e.getAttribute("aria-label"), e.name, e.id, e.placeholder].filter(Boolean).join(" ").replace(/([a-z])([A-Z0-9])/g, "$1 $2"));
+        if (/e ?mail/.test(t)) continue;
+        if (POST_BOX.test(t)) post = true; else if (STREET_BOX.test(t)) street = true;
+        if (post && street) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  /** A box that asks for the city alone. */
+  const cityBox = (who) => (addressForm() ? String(((who && who.resume_data && who.resume_data.personalInformation) || who || {}).city || "").trim() : homeCity(who));
+  // "Lucan", "Lucan, Ireland", "Lucan, County Dublin, Ireland": your home and nothing else.
+  function townOnly(text, me) {
+    const home = homeCity(me), town = norm(me && me.city);
+    if (!town || town === norm(home)) return false;
+    const parts = String(text || "").split(",").map((x) => norm(x).replace(/^(county|co) /, "")).filter(Boolean);
+    return parts.length > 0 && parts.length < 4 && parts[0] === town && parts.slice(1).every((x) => x === norm(home) || x === "leinster" || x === "munster" || x === "connacht" || canon(x) === canon(me.country));
+  }
   // Where the profile says the user may work: {countries:Set, euWide:bool}
   function rights(profile) {
     const m = misc(profile);
@@ -753,7 +787,7 @@
     if (RELOCATE.test(t) && /\b(open|willing|able|prepared|happy|consider\w*|would you|are you)\b/.test(t) && !/\b(assist\w*|support|package|costs?|expenses?|when|why|describe|explain)\b/.test(t)) {
       const will = norm(STD.relocate) || norm(misc(profile).willingToRelocation);
       const me = ((profile && profile.resume_data) || {}).personalInformation || {};
-      const home = [me.city, me.country].filter(Boolean).join(", ");
+      const home = [homeCity(me), me.country].filter(Boolean).join(", ");
       if (home && /^yes\b/.test(will)) return (/\b(based|located|live|living|reside)\b/.test(t) ? "I am based in " + home + ", and I am" : "Yes, I am") + " open to relocating.";
       if (home && /^no\b/.test(will)) return "I am based in " + home + ", and I am not looking to relocate.";
     }
@@ -815,13 +849,13 @@
     // "Where in the UK are you based?": the user's own city and country.
     if (/\bwhere\b.{0,40}\b(are you|do you)\b.{0,12}\b(based|located|live|living|reside|residing)\b/.test(t)) {
       const me = personal(profile);
-      return [me.city, me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
+      return [homeCity(me), me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
     }
     // Plain city / country / location boxes: the profile's own.
     { const me = personal(profile); const cap = (x) => norm(x).replace(/\b\w/g, (c) => c.toUpperCase());
-      if (/^(current |your )?(city|town|city of residence|town city|city town)$/.test(t) && me.city) return cap(me.city);
+      if (/^(current |your )?(city|town|city of residence|town city|city town)$/.test(t) && me.city) return cap(addressForm() ? me.city : homeCity(me));
       if (/^(current |your )?country( of residence)?$|^(which )?country (do you|are you) (live|living|based) in$/.test(t) && me.country) return cap(me.country);
-      if (/^(your |current )?(location|current location|where are you located|city and country|city country|location city country)$/.test(t) && (me.city || me.country)) return [me.city, me.country].filter(Boolean).map(cap).join(", "); }
+      if (/^(your |current )?(location|current location|where are you located|city and country|city country|location city country)$/.test(t) && (me.city || me.country)) return [homeCity(me), me.country].filter(Boolean).map(cap).join(", "); }
     // Total years of experience, only when no skill or tool is named.
     if (TOTAL_YEARS_Q.test(t) || TOTAL_YEARS_Q2.test(t)) {
       const y = careerYears(profile);
@@ -1069,7 +1103,7 @@
       const skip = /^(yes|no|not|the|this|office|location|hybrid|remote|onsite|requirement|select|none|other|please|prefer|can|meet)$/i;
       const words = (o) => (String(o).match(/[A-Z][\wÀ-ſ'-]{2,}/g) || []).filter((w) => !skip.test(w));
       const at = (txt) => { const p = " " + norm(txt) + " "; if (!p.trim()) return ""; const h = real.filter((o) => words(o).some((w) => p.includes(" " + norm(w) + " ") && !countryNamed(norm(w)))); return h.length === 1 ? h[0] : ""; };
-      const a = (/\bremote\b/i.test(String(jobPlace || "")) ? "" : at(jobPlace)) || at(personal(profile).city);
+      const a = (/\bremote\b/i.test(String(jobPlace || "")) ? "" : at(jobPlace)) || at(personal(profile).city) || at(homeCity(personal(profile)));
       if (a && (STD.onsite === "yes" || !/^yes\b/.test(norm(a)))) return a;
     }
     // Nobody referred you unless your Standard answer says so.
@@ -1266,6 +1300,14 @@
     // 1c. "Status that allows you to work in that country": a list offering
     // "citizen / permanent resident", "visa" or "sponsorship". Citizen only
     // where the profile's citizenship gives that right.
+    // "Choose the option that best describes your right to work": "Passport holder with
+    // right to work in country or region / Valid work permit / Permanent resident" (ABB),
+    // "I am authorized to work permanently in the country / I have an active temporary
+    // work permit" (Ankura). 28 Dec 2026: ten times left empty.
+    if (real.length >= 2 && real.some((o) => /\b(permit|visa)\b/.test(norm(o)))) {
+      const own = real.filter((o) => /^passport holder\b.{0,40}\bright to work\b|^(i am |i m )?(authori[sz]ed|entitled|eligible|permitted) to work permanently\b|^(i have (an? )?|an? )?(permanent|indefinite|unrestricted|unlimited) (right|authori[sz]ation|permission) to work\b/.test(norm(o)) && !/\b(not|no|without)\b/.test(norm(o)));
+      if (own.length === 1 && freeToWork(profile, placeAsked(question, jobPlace).country || placeAsked("", placeWithCountry(jobPlace)).country)) return own[0];
+    }
     if (STATUS_LIST(t, real)) {
       const where = placeAsked(question, jobPlace).country || placeAsked("", jobPlace).country;
       const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
@@ -1639,8 +1681,8 @@
       const where = placeAsked(question, "").country;
       const home = canon(personal(profile).country || "");
       if (where && home) return where === home ? YES2(real) || null : NO2(real) || null;
-      const city = norm(personal(profile).city || "");
-      if (city && t.includes(" " + city)) return YES2(real) || null;
+      const city = norm(personal(profile).city || ""), hub = norm(homeCity(personal(profile)));
+      if ((city && t.includes(" " + city)) || (hub && t.includes(" " + hub))) return YES2(real) || null;
       return null;
     }
     // Applying from another country than the one the user lives in.
@@ -1952,6 +1994,7 @@
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
           else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? (/ USD$/.test(own) && money.why ? " (" + money.why + ")" : " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")") : "")); } catch (e) {} }
+          else if (typeof q.answer === "string" && q.answer.length < 60 && townOnly(q.answer, personal(profile)) && !addressForm()) { const me = personal(profile); q.answer = /,/.test(q.answer) ? homeCity(me) + ", " + me.country : homeCity(me); }
           else if (typeof q.answer === "string" && q.answer.length > 40) {
             const cut = dropClaims(q.question || q.label, q.answer);
             if (cut !== q.answer) { q.answer = cut; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": a sentence about work authorisation was not asked for and is left out'); } catch (e) {} }
@@ -2013,6 +2056,6 @@
   SENSITIVE = /\b(passport|work permit|right to work|authori[sz]|eligible to work|legally|visa|sponsor|citizen|clearance|veteran|disab|criminal|convict|felony|security vetting)/;
   const sensitive = (q) => SENSITIVE.test(norm(q && typeof q === "object" ? q.question : q));
 
-  g.__lazyAnswers = { residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
+  g.__lazyAnswers = { homeCity, addressForm, cityBox, residence, schoolDate, addressAnswer, addressKind, homeCountryAnswer, degreePick, localCurrency, moneyAnswer, payRanges, postedRange, jobPayOnPage, jobPlaceOnPage, usPay, rangeOkAnswer, US_SALARY, moneyContext, currencyIn, labelOf, dropClaims, fix, fixOne, answerFor, rights, pick, sensitive, textAnswer, STD, startDate, isStartQuestion, isDobQuestion, dobDate, socialAnswer, closest, regionOf, careerYears, yearsOption };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyAnswers;
 })(typeof self !== "undefined" ? self : globalThis);

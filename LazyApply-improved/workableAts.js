@@ -171,7 +171,7 @@
       last: norm(pi.lastName || pi.last_name),
       email: norm(pi.email),
       phone,
-      city: norm(pi.city),
+      get city() { const A = globalThis.__lazyAnswers; return norm(A && A.cityBox ? A.cityBox(pi) : pi.city); },
       country: norm(pi.country),
       address: [pi.address, pi.city, pi.state, pi.country].map(norm).filter(Boolean).join(", "),
       zip: norm(pi.zipCode || pi.zipcode || pi.postalCode),

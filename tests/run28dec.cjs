@@ -48,9 +48,19 @@ ${search('skills', 'Type to Add Skills', ['Python', 'SQL', 'SQL Server', 'Data A
     const a = await q.evaluate((prof) => { const A = window.__lazyAnswers; const S = ['No Formal Education', 'University or College Diploma; Undergraduate or Bachelor’s Degree', 'Advanced University or College Diploma; Graduate or Master’s Degree', 'Highest University or College Diploma; Doctorate, PhD or MD'];
       return { m: A.degreePick('Master of Science in AI', S), b: A.degreePick('Bachelor of Science in Computer Science', S), t: A.textAnswer('Are you currently based in the Munich / Berlin metropolitan area, or would you be open to relocating there?', prof), no: A.textAnswer('Do you need a relocation package?', prof), why: A.textAnswer('Why would you be open to relocating?', prof) }; }, PROF);
     ok(/Master/.test(a.m || '') && /Bachelor/.test(a.b || ''), 'Stryker degree list: ' + a.m + ' | ' + a.b);
-    ok(/based in Lucan, Ireland/.test(a.t) && /open to relocating/.test(a.t), 'Celonis text box: ' + a.t);
+    ok(/based in Dublin, Ireland/.test(a.t) && /open to relocating/.test(a.t), 'Celonis text box: ' + a.t);
     ok(!/open to relocating/.test(a.no + a.why), 'other relocation questions left alone: ' + a.no + '|' + a.why);
     await q.close();
+    // ABB / Ankura: lists of rights to work, by the job's own country.
+    const abb = ['Select One', 'Passport holder with right to work in country or region;', 'Valid work permit/work visa;', 'Permanent resident;', 'Other'], ank = ['Select One', 'I am authorized to work permanently in the country', 'I have an active temporary work permit'];
+    const Q1 = 'If yes, please choose the option that best describes your right to work', Q2 = "You answered 'Yes' to the previous question. Please choose the answer below which most accurately fits your situation.";
+    const cit = JSON.parse(JSON.stringify(PROF)); cit.resume_data.personalInformation.citizenship = 'Ireland';
+    for (const [at, qn, opts, want] of [['abb.wd3/Ostrava%2C-Moravskoslezsk%C3%BD-kraj%2C-Czech-Republic', Q1, abb, abb[1]], ['ankura.wd5/UK-London', Q2, ank, ank[1]], ['abb.wd3/Bangalore%2C-Karnataka%2C-India', Q1, abb, null]]) {
+      const [host, place] = at.split('/');
+      const w = await open(b, 'https://' + host + '.myworkdayjobs.com/en-US/x/job/' + place + '/Job_R1/apply/applyManually', '<body></body>', ['answerFix.js']);
+      const got = await w.evaluate(([question, options, prof]) => { const l = [{ question, options, type: 'button-select', answer: null }]; window.__lazyAnswers.fix(l, prof); return l[0].answer || null; }, [qn, opts, cit]);
+      ok(got === want, 'right to work list, ' + decodeURIComponent(place) + ': ' + got); await w.close();
+    }
     // Ashby: required location box, Lucan not listed, Dublin is.
     const ash = `<html><body><div class="_fieldEntry_1 ashby-application-form-field-entry" data-field-path="_systemfield_location"><label class="_heading _required_1 _label_1" for="_systemfield_location">What would be your preferred main location for your contract?</label><input id="i" role="combobox" aria-autocomplete="list" placeholder="Start typing..."></div>
 <script>const i=document.getElementById('i');let l;i.addEventListener('input',()=>{if(l)l.remove();l=null;if(!/^dublin/i.test(i.value))return;setTimeout(()=>{l=document.createElement('div');l.setAttribute('role','listbox');for(const t of ['Dublin, California, United States','Dublin, County Dublin, Ireland']){const o=document.createElement('div');o.setAttribute('role','option');o.textContent=t;o.onclick=()=>{i.value=t;l.remove();window.__got=t};l.appendChild(o)}document.body.appendChild(l)},300)})</script></body></html>`;

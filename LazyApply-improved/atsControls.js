@@ -908,12 +908,22 @@
     await new Promise((r) => setTimeout(r, self.__lazyAgainMs || 8000));
     if (confirmedPage(document) || b.disabled || !b.isConnected) return;
     try { if (self.__lazyDbg) self.__lazyDbg.log("job", "info", "Greenhouse could not process the application and asked to try again: Submit pressed once more"); } catch (e) {}
+    // The first press's error can stay on screen while the site takes the second one: a slow
+    // site was read as "not sent" though the application went through (29 Dec 2026). Only an
+    // error written after this press counts; otherwise its answer is waited for.
+    let fresh = false, mo = null;
+    try {
+      const says = (n) => TRY_AGAIN.test(String((n && (n.nodeType === 3 ? (n.parentElement || n).textContent : n.textContent)) || "").slice(0, 3000));
+      mo = new MutationObserver((list) => { for (const m of list) { if (m.type === "characterData" ? says(m.target) : Array.from(m.addedNodes).some(says)) { fresh = true; return; } } });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (e) {}
     b.click();
     await new Promise((r) => setTimeout(r, Math.min(3000, self.__lazyAgainMs || 3000)));
     for (let t = 0; t < 25000; t += 500) {
-      if (confirmedPage(document) || codeBoxes().length || TRY_AGAIN.test(noConfirmReason(document))) return;
+      if (confirmedPage(document) || codeBoxes().length || (fresh && TRY_AGAIN.test(noConfirmReason(document)))) break;
       await new Promise((r) => setTimeout(r, 500));
     }
+    try { if (mo) mo.disconnect(); } catch (e) {}
   }
   // The page's own second pass (ghFix.js) held Submit to finish the form and
   // has not sent it yet, or sent it only seconds ago: wait for it (at most

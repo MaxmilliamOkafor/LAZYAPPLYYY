@@ -72,6 +72,35 @@
     return !!c && (first === c || (" " + first + " ").includes(" " + c + " ") || (!!norm(state) && county(first) === county(state)));
   }
 
+  // WHERE YOU LIVE, AS A FORM ASKS IT (28 Dec 2026): a "Location" question gets
+  // the city ("Dublin, Ireland"), not the postal town inside it ("Lucan"). Only a
+  // real postal address, with its street and postcode, keeps the town.
+  const IE_CITY = /^(dublin|cork|galway|limerick|waterford)$/;
+  function homeCity(who) {
+    const p = (who && who.resume_data && who.resume_data.personalInformation) || who || {};
+    const town = String(p.city || "").trim();
+    const county = String(p.state || p.county || "").replace(/^\s*(co\.?|county)\s+/i, "").trim();
+    return town && /^(ireland|ie|republic of ireland)$/.test(norm(p.country)) && IE_CITY.test(norm(county)) ? county : town;
+  }
+  const POST_BOX = /\b(post ?code|postal( ?code)?|zip( ?code)?|eircode)\b/, STREET_BOX = /\b(street|address ?(line ?)?1|addressline1|address)\b/;
+  /** Does this page ask for a postal address in boxes of its own? */
+  function addressForm() {
+    try {
+      let post = false, street = false;
+      for (const e of document.querySelectorAll("input, textarea")) {
+        if (/^(hidden|file|checkbox|radio|submit|button)$/i.test(e.type || "") || !e.getClientRects().length) continue;
+        const lab = e.labels && e.labels[0];
+        const t = norm([lab && lab.textContent, e.getAttribute("aria-label"), e.name, e.id, e.placeholder].filter(Boolean).join(" ").replace(/([a-z])([A-Z0-9])/g, "$1 $2"));
+        if (/e ?mail/.test(t)) continue;
+        if (POST_BOX.test(t)) post = true; else if (STREET_BOX.test(t)) street = true;
+        if (post && street) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+  /** A box that asks for the city alone. */
+  const cityBox = (who) => (addressForm() ? String(((who && who.resume_data && who.resume_data.personalInformation) || who || {}).city || "").trim() : homeCity(who));
+
   // Clicks made by LazyApply go through its own copy of these functions (each
   // extension and the page have their own), so anything else is not ours.
   let own = 0;
@@ -153,5 +182,5 @@
     }
     return false;
   }
-  g.__lazyPick = { pick, pickBox, pickEl, pickCity, cityOk, own: () => own > 0, captcha, waitCaptcha, busy, waitSubmitting, norm };
+  g.__lazyPick = { homeCity, addressForm, cityBox, pick, pickBox, pickEl, pickCity, cityOk, own: () => own > 0, captcha, waitCaptcha, busy, waitSubmitting, norm };
 })();

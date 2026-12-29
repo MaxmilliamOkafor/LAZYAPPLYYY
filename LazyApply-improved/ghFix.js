@@ -95,6 +95,8 @@
   }
 
   const countyOf = (me) => String((me && me.state) || "").replace(/^\s*(co\.?|county)\s+/i, "").trim();
+  // The city a location question means (Dublin), and the postal town (Lucan).
+  const homeOf = (me) => (g.__lazyPick && g.__lazyPick.homeCity ? g.__lazyPick.homeCity(me) : (me && me.city) || "");
   async function fixLocation(input, country) {
     if (picked(input)) return true;
     let typed = (input.value || input.getAttribute("data-lazy-typed") || "").trim();
@@ -102,7 +104,8 @@
     // LazyApply tries the country alone when the town gave no suggestions in
     // time; "Ireland" then found "Ireland, West Virginia". The town is yours.
     const me = (profile().resume_data || {}).personalInformation || {};
-    if (me.city && (!norm(typed).includes(norm(me.city)) || norm(typed) === norm(country))) typed = [me.city, me.country].filter(Boolean).join(", ");
+    const home = homeOf(me), town = norm(me.city);
+    if (home && (!norm(typed).includes(norm(home)) || norm(typed) === norm(country) || (town !== norm(home) && (" " + norm(typed) + " ").includes(" " + town + " ")))) typed = [home, me.country].filter(Boolean).join(", ");
     input.setAttribute("data-lazy-typed", typed);
     const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
     const city = parts[0];
@@ -112,6 +115,7 @@
     const county = countyOf(me);
     const queries = Array.from(new Set([typed, city].filter(Boolean))).map((q) => [q, city]);
     if (county && norm(county) !== norm(city) && (!me.city || norm(city) === norm(me.city))) queries.push([[county, me.country].filter(Boolean).join(", "), county], [county, county]);
+    if (town && town !== norm(city) && norm(city) === norm(home)) queries.push([me.city, me.city]);
     for (const [q, city] of queries) {
       typeInto(input, q);
       let opts = await waitOptions(input, 5000);
@@ -608,7 +612,7 @@
     const el = document.getElementById("candidate-location");
     const me = (profile().resume_data || {}).personalInformation || {};
     if (!el || !visible(el) || picked(el) || busy || !me.city || !required(el, questionOf(el))) return false;
-    if (!el.value.trim() && !el.getAttribute("data-lazy-typed")) el.setAttribute("data-lazy-typed", [me.city, me.country].filter(Boolean).join(", "));
+    if (!el.value.trim() && !el.getAttribute("data-lazy-typed")) el.setAttribute("data-lazy-typed", [homeOf(me), me.country].filter(Boolean).join(", "));
     busy = true;
     try { return await fixLocation(el, g.__lazyProfileCountry || me.country || ""); } finally { busy = false; }
   }
@@ -646,12 +650,14 @@
     leverTries++;
     assisting = true;
     try {
-      const parts = typed.split(",").map((x) => x.trim()).filter(Boolean);
+      const me = (profile().resume_data || {}).personalInformation || {};
+      const home = homeOf(me), town = norm(me.city);
+      const place = town && town !== norm(home) && (" " + norm(typed) + " ").includes(" " + town + " ") ? [home, me.country].filter(Boolean).join(", ") : typed;
+      const parts = place.split(",").map((x) => x.trim()).filter(Boolean);
       const city = parts[0];
       const want = norm(g.__lazyProfileCountry || (parts.length > 1 ? parts[parts.length - 1] : ""));
-      const me = (profile().resume_data || {}).personalInformation || {};
       const county = countyOf(me);
-      const queries = Array.from(new Set([typed, city])).map((q) => [q, city]);
+      const queries = Array.from(new Set([place, city])).map((q) => [q, city]);
       if (county && norm(county) !== norm(city) && (!me.city || norm(city) === norm(me.city))) queries.push([[county, me.country].filter(Boolean).join(", "), county], [county, county]);
       for (const [q, city] of queries) {
         const before = new Set(document.querySelectorAll(".dropdown-location"));
@@ -702,13 +708,13 @@
     });
     if (!inp) return;
     const pi = (profile().resume_data || {}).personalInformation || {};
-    const city = String(pi.city || "").trim(), county = String(pi.state || "").trim(), country = norm(pi.country || "");
+    const city = homeOf(pi), town = String(pi.city || "").trim(), county = String(pi.state || "").trim(), country = norm(pi.country || "");
     if (!city && !county) return false;
     ashTries++;
     const held = assisting;
     assisting = true;
     try {
-      for (const q of Array.from(new Set([city, city && county ? city + ", " + county : "", county].filter(Boolean)))) {
+      for (const q of Array.from(new Set([city, city && county && norm(city) !== norm(county) ? city + ", " + county : "", county, town].filter(Boolean)))) {
         const before = new Set(document.querySelectorAll('[role="option"]'));
         inp.focus();
         nativeSet(inp, q);
