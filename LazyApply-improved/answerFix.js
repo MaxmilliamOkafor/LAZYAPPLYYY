@@ -800,7 +800,31 @@
     // "What is your city of residence?", "Please enter your country": the box itself.
     return t.replace(/^(?:(?:please )?(?:enter|provide|state|share|specify|indicate|confirm|give|list|tell us)|what is|what s|which is) (?:your |the )?(?=(?:current )?(?:city|town|country|location)(?: of residence| you (?:live|reside) in)?$)/, "").replace(/^((?:current )?(?:city|town|country|location)) (?:of residence|you (?:live|reside) in)$/, "$1");
   }
+  // Your own answer, 29 Dec 2026: you are not bound by any confidentiality, patent, non-compete or
+  // similar agreement. 'held' = the question asks whether you are bound by one, 'free' = whether you
+  // are free of them, '' = anything else (being asked to SIGN one is another question).
+  function agreementAsks(question) {
+    const q = String(question || '').toLowerCase().replace(/[\u2019']/g, '').replace(/[^a-z0-9?]+/g, ' ').trim();
+    if (!q || /^if\b/.test(q)) return '';
+    const strong = /\bnon ?(compet\w*|solicit\w*)\b|\brestrictive covenants?\b|\bgarden leave\b|\bpost ?employment (restriction|obligation|covenant)s?\b/.test(q);
+    const paper = /\b(agreements?|clauses?|covenants?|undertakings?|obligations?|contracts?|restrictions?|ndas?)\b/.test(q);
+    const topic = /\b(ndas?|non ?disclosure|confidentiality|secrecy|trade secrets?|patents?|inventions?|intellectual property)\b/.test(q);
+    const limits = paper && /\b((current|former|previous|past|prior|another|other|any|third) (or (current|former|previous|past|prior) )?(employers?|compan(y|ies)|organi[sz]ations?|part(y|ies)))\b/.test(q) &&
+      /\b(restrict|prevent|limit|prohibit|impair|interfere|affect|conflict)(s|ed|ing)?\b/.test(q);
+    if (!strong && !(topic && paper) && !limits) return '';
+    if (/\b(sponsor\w*|visas?|work permit|right to work|authori[sz]\w*|experience|experienced|familiar\w*|knowledge|relatives?|holidays?|vacations?|exclude|prior inventions?)\b/.test(q)) return '';
+    if (/\b(free (from|of)|not (currently |presently )?(bound|subject|(a )?party|restricted|under)|do not have any)\b/.test(q)) return /\bor (are |am )?not\b/.test(q) ? '' : 'free';
+    if (/\b(willing|willingness|prepared|happy|comfortable|agree|consent|acknowledge|understand|have (you )?read|accept|able to sign|required to sign|sign (a|an|our|the|this))\b|^(would|will|can|could) you\b/.test(q)) return '';
+    return /\b(bound|subject to|part(y|ies) to|signed|agreed to|entered into|under|restricted|restrict you|have|hold|covered by|obligated|obliged)\b/.test(q) ? 'held' : '';
+  }
+  // The Credentials page wins when you set it there.
+  function agreementAnswer(question) {
+    const k = agreementAsks(question), own = norm(STD.nonCompete) || "no";
+    if (!k || !/^(yes|no)$/.test(own)) return "";
+    return (k === "held") === (own === "yes") ? "yes" : "no";
+  }
   function textAnswer(question, profile, ctx) {
+    { const a = agreementAnswer(question); if (a) return a === "yes" ? "Yes" : "No"; }
     // "Current/Most Recent Job Title" is the current one.
     const t = plainQ(norm(question).replace(/\s*\*$/, "")).replace(/\b(current|present) (or )?(most recent|latest|last)\b/, "current");
     if (!t) return "";
@@ -1282,6 +1306,7 @@
     if (!t || !opts.length) return null;
     const real = opts.filter((o) => !/^(select|select one|select an option|choose|please select|\-+)$|^click here\b|^(select|choose)\.{2,}$/i.test(String(o).trim()));
     { const r = residence(t, profile, real); if (r) return r.hit; }
+    { const g = agreementAnswer(question), a = g && yn(g, opts); if (a) return a; }
     // 0. Voluntary diversity questions.
     if (EEO.test(t)) { const e = eeoAnswer(t, profile, real); if (e) return e; }
     // 0. Total years of experience as ranges (Medtronic 9 Dec "0-1 / 1-4 /
@@ -2142,7 +2167,7 @@
         if (!ours && STATUS_LIST(nq, opts.filter(Boolean))) { q.answer = null; why = "work status: your profile does not settle it, left for you"; continue; }
         // Only you can say whether a relative works there or an agreement binds
         // you; what your Standard answers or profile do say wins over the AI.
-        if (ours && (AGE_RANGE_Q.test(nq) || RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || (THERE_Q.test(nq) && !THERE_NOT.test(nq)) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
+        if (ours && (agreementAsks(q.question) || AGE_RANGE_Q.test(nq) || RELATIVES_Q.test(nq) || GOV_FAMILY_Q.test(nq) || AGE65_Q.test(nq) || IMMIGRATION_Q.test(nq) || OFFICE_Q.test(nq) || REFERRED_Q.test(nq) || PRONOUN_Q.test(nq) || LIVES_YN.test(nq) || /\b(citizenship|citizen|residency) status\b/.test(nq) || WORK_RIGHT.test(nq) || SPONSOR.test(nq) || ADDL_CIT.test(nq) || REGION.test(nq) || HOME_COUNTRY_Q.test(nq) || PHONE_CODE_Q.test(nq) || PREFIX.test(nq) || PREV_EMP.test(nq) || (THERE_Q.test(nq) && !THERE_NOT.test(nq)) || CUR_EMP.test(nq) || NATIONAL.test(nq) || ENGLISH.test(nq) || EEO.test(nq) || (NONCOMPETE_Q.test(nq) && !WORK_RIGHT.test(nq)) || GOV_SELF_Q.test(nq) || DRIVING_Q.test(nq) || NOTICE_PERIOD_Q.test(nq) || availQ(nq) || SALARY_Q.test(nq) || rangeOkAnswer(q.question || "", opts, place) || embargoAnswer(nq, profile, opts))) {
           q.answer = ours; // the profile decides these, not the AI
           why = "from your profile";
           continue;
