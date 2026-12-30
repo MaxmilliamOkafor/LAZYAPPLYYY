@@ -388,8 +388,13 @@
     w.creditsAtClaim = run.master.emailApplyDetails && typeof run.master.emailApplyDetails.creditsRemaining === "number" ? run.master.emailApplyDetails.creditsRemaining : null;
     links[pick].status = "pending";
     const doneNow = links.filter((l, i) => !PENDING.has(l.status) && i !== pick).length;
-    run.seq = Math.max(Number(run.seq) || 0, doneNow) + 1;
-    w.seq = run.seq;
+    // "Job 12 of 451": a job tried a second time keeps the number it had. It used
+    // to take a new one, so a run with second tries reached "Job 453 of 451".
+    if (!links[pick].lazyNo) {
+      run.seq = Math.min(Math.max(Number(run.seq) || 0, doneNow) + 1, links.length);
+      links[pick].lazyNo = run.seq;
+    }
+    w.seq = links[pick].lazyNo;
     const state = {
       ...run.master,
       links: links.map((l) => ({ ...l })),
