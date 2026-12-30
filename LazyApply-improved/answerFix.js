@@ -565,7 +565,9 @@
   // "When are you available to start employment?" (UPS, 14 Dec 2026): the
   // job applied for, not a past one; "employment" there is no history word.
   const NEW_EMPLOYMENT = /\b(start|starting|begin|beginning|commence|commencing|take up|join(ing)?)( your| the| this| new| our)? (employment|work(ing)?|position|role|job)\b|\bemployment start\b/g;
-  const availQ = (t) => START_Q.test(t) && !NOT_AVAIL.test(String(t).replace(NEW_EMPLOYMENT, " "));
+  // The same question in other languages (Zeiss, Erste, inovex, 30 Dec 2026).
+  const START_Q2 = /\b(dates? de disponibilite|date (de|d) (debut|entree|prise de poste|embauche)( souhaitee| possible)?|quand (pouvez|pourriez) vous (commencer|debuter|nous rejoindre)|disponible a partir du|(fruhest\w*|moglich\w*) (start|eintritt|beginn)\w*|(start|eintritts)(termin|datum)|wann (kannst|konntest|konnen|konnten) (du|sie)\b.{0,90}\b(starten|anfangen|beginnen|eintreten)|fecha de (inicio|incorporacion|disponibilidad)|cuando (puedes|podrias|puede|podria) (empezar|incorporarte|incorporarse)|data di (inizio|disponibilita)|startdatum|vanaf wanneer|data de (inicio|disponibilidade))\b/;
+  const availQ = (t) => (START_Q.test(t) || START_Q2.test(t)) && !NOT_AVAIL.test(String(t).replace(NEW_EMPLOYMENT, " "));
   const CUR_TITLE_Q = /^(what is )?(your )?(current|present|most recent|latest) (job title|title|position|role|designation|job)( title)?$/;
   // ---- Questions answered from the user's own Standard answers (Yes / No).
   const NONCOMPETE_Q = /\b(non ?compete|non ?competition|non ?solicitation|restrictive covenant|garden leave)\b|\b(restrict\w*|prevent\w*|limit\w*)\b.{0,80}\b(agreement|covenant|contract)\b.{0,80}\b(employer|perform|work|job|role)\b|\bsubject to\b.{0,60}\bagreement\b.{0,80}\b(employer|restrict)|\b(agreements?|covenants?|contracts?)\b.{0,80}\b(employers?|party|company)\b.{0,120}\b(restrict\w*|limit\w*|prevent\w*|prohibit\w*)\b|\b(commitments?|obligations?)\b.{0,30}\b(another|other|any other|a different) (organi[sz]ation|company|employer)\b.{0,80}\b(affect|impact|interfere|conflict|limit)/;
@@ -724,6 +726,14 @@
     return null;
   }
   const isStartQuestion = (q) => availQ(norm(q));
+  function dateFor(q, text) {
+    const el = (q && q.element) || {}, ph = String(el.placeholder || (q && q.placeholder) || "").toLowerCase().replace(/\s+/g, "").replace(/t/g, "d").replace(/[ja]/g, "y");
+    const shape = el.type === "date" ? "yyyy-mm-dd" : /^(mm|dd|yyyy)([\/.-](mm|dd|yyyy)){1,2}$/.test(ph) ? ph : q && q.type === "date" ? "mm/dd/yyyy" : "";
+    const d = shape && new Date(/^\d{4}-\d\d-\d\d$/.test(text) ? text + "T12:00:00" : text);
+    if (!shape || isNaN(d)) return text;
+    const p = (n) => String(n).padStart(2, "0");
+    return shape.replace("yyyy", d.getFullYear()).replace("mm", p(d.getMonth() + 1)).replace("dd", p(d.getDate()));
+  }
   // Date of birth: only from the user's own Standard answers ("stdDob",
   // kept in this browser), written day first (31/01/1990) or as 1990-01-31.
   // Never guessed: with nothing saved the question is left for the user.
@@ -936,6 +946,16 @@
         return "Citizen of " + nat + (eu ? ": free to work in the EU" + (c.includes("ireland") ? " and the UK" : "") : "") + ". No visa sponsorship needed" + (eu ? " there." : ".");
       }
     }
+    // "Êtes-vous déjà autorisé(e) à travailler en France, ou aurez-vous besoin d'une
+    // autorisation ?": the AI wrote "Autorisation de travail à obtenir" for an EU
+    // citizen (Zeiss, 30 Dec 2026).
+    { const fr = /\bautorisee?s?( e)? a (travailler|exercer)\b|\b(autorisation|permis) de travail\b/.test(t), de = /\b(arbeitserlaubnis|arbeitsberechtigung|arbeitsgenehmigung)\b/.test(t);
+      if ((fr || de) && !/\b(numero|nummer|copie|kopie|expir\w*|ablauf\w*|gultig bis|date)\b/.test(t)) {
+        const L = { allemagne: "germany", belgique: "belgium", suisse: "switzerland", irlande: "ireland", espagne: "spain", italie: "italy", "pays bas": "netherlands", autriche: "austria", "royaume uni": "united kingdom", "etats unis": "united states", deutschland: "germany", osterreich: "austria", schweiz: "switzerland", frankreich: "france", irland: "ireland", "union europeenne": "ireland", eu: "ireland", europaischen: "ireland" };
+        const k = Object.keys(L).find((x) => (" " + t + " ").includes(" " + x + " "));
+        const where = k ? L[k] : placeAsked(t, "").country;
+        if (where && freeToWork(profile, where)) return fr ? "Oui, je suis déjà autorisé à y travailler, sans autorisation de travail ni parrainage." : "Ja, ich darf dort ohne Arbeitserlaubnis und ohne Sponsoring arbeiten.";
+      } }
     if (BIRTH_COUNTRY_Q.test(t) && STD.birthCountry) return STD.birthCountry;
     if (DOB_Q.test(t) && STD.dob) return STD.dob;
     if (NOTICE_PERIOD_Q.test(t)) {
@@ -1026,7 +1046,9 @@
     const mine = citizenships(profile), eu = EU.concat(EEA_EXTRA);
     return !!where && (mine.includes(where) || (eu.includes(where) && mine.some((c) => eu.includes(c))) || (where === "united kingdom" && mine.includes("ireland")) || (where === "ireland" && mine.includes("united kingdom")));
   };
-  const STATUS_LIST = (t, real) => /\b(status|basis|eligib\w*|right to work|authori[sz]\w*)\b/.test(t) && real.some((o) => /\bcitizen\b/.test(norm(o))) && real.some((o) => /\b(visa|permit|sponsor\w*)\b/.test(norm(o)));
+  // "Are you a US citizen, permanent resident, on OPT, or do you require
+  // sponsorship?" was answered "Require Sponsorship" for a US citizen (Egen, 30 Dec 2026).
+  const STATUS_LIST = (t, real) => (/\b(status|basis|eligib\w*|right to work|authori[sz]\w*)\b/.test(t) || /\bcitizens?\b/.test(t) && /\b(resident|opt|visa|sponsor\w*)\b/.test(t)) && real.some((o) => /\bcitizen\b/.test(norm(o))) && real.some((o) => /\b(visa|permit|sponsor\w*)\b/.test(norm(o)));
   // "...authorised to work in the country you currently reside in?": that
   // country is the one in the profile, so the question is read with its name.
   const HOME_Q = /\b(the )?country (that |where |in which )?you (currently )?(reside|live|are (currently )?(based|located|living|residing|resident))( in)?\b|\byour (current )?country of residence\b|\bthe country of your (current )?residence\b|\byour (current )?(home )?country\b/;
@@ -2220,6 +2242,9 @@
             const nl = norm(lab);
             if (!own && (SALARY_Q.test(nl) || UNIT_Q.test(nl) || CURRENCY_Q.test(nl))) { own = textAnswer(lab, profile, money); if (own) q.question = lab; }
           }
+          // A start date goes in the way the box takes it: "30 January 2027" was
+          // refused or emptied by date boxes (Workable, Recruitee, 30 Dec 2026).
+          if (own && availQ(norm(q.question || q.label))) own = dateFor(q, own);
           const isNumber = q.type === "number" || (q.element && q.element.type === "number");
           if (own && isNumber && /\d/.test(own) && SALARY_Q.test(norm(q.question || q.label))) { const d = /\d[\d,. ]*/.exec(own)[0].replace(/[, ](?=\d{3}\b)/g, "").replace(/[^\d.]/g, "").replace(/\.$/, ""); if (d !== String(q.answer || "")) { q.answer = d; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", "Answer for \"" + String(q.question || "").slice(0, 120) + "\": your salary, digits only (number box)"); } catch (e) {} } }
           else if (own && own !== q.answer) { q.answer = own; try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": your standard answer' + (CUR_EMPLOYER_Q.test(norm(q.question)) || CUR_TITLE_Q.test(norm(q.question)) ? " (current job in your profile)" : COND_EMP_Q.test(norm(q.question)) ? " (you do not work at this company)" : SALARY_Q.test(norm(q.question)) && ownMoney(profile) && own !== ownMoney(profile).text ? (/ USD$/.test(own) && money.why ? " (" + money.why + ")" : " (worked out from your " + ownMoney(profile).text + ": 220 working days of 8 hours, ECB rates of 7 Dec 2026" + (money.local && !currencyIn(q.question || "") ? "; " + money.local + " because the job is there" : "") + ")") : "")); } catch (e) {} }

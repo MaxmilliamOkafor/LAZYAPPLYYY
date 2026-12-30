@@ -430,7 +430,7 @@
     function restartOnce() {
       try {
         const p = probe(document);
-        const where = (document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent || "";
+        const where = (self.__lazyWdSections && self.__lazyWdSections.stepName ? self.__lazyWdSections.stepName(document) : (document.querySelector('[data-automation-id="progressBarActiveStep"]') || {}).textContent) || "";
         if (p.auth || p.errors || p.dead || p.submitted || /review|submit/i.test(where)) return false;
         if (Array.from(document.querySelectorAll("button")).some((b) => /^submit\b/i.test((b.textContent || "").trim()))) return false;
         const key = "lazyRestarted:" + location.pathname.replace(/\/apply.*$/, "");

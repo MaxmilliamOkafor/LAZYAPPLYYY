@@ -156,7 +156,7 @@
     const rd = body.resumeData || {};
     if (!(rd.workExperience || []).length || !(rd.education || []).length) return false;
     const step = g.document.querySelector('[data-automation-id="progressBarActiveStep"]');
-    return /my experience/i.test((step && step.textContent) || "");
+    return /my experience/i.test((g.__lazyWdSections.stepName ? g.__lazyWdSections.stepName(g.document) : step && step.textContent) || "");
   }
   // Answers of this page's questions, kept while the tab is on this job: the
   // same page is often read twice (sent back by an error, opened again).

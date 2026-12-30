@@ -18,7 +18,7 @@ const f=document.getElementById('f'),n=document.getElementById('n'),st=document.
 const entry={work:(i)=>'<div role="group" aria-labelledby="Work-Experience-'+i+'-panel"><h4 id="Work-Experience-'+i+'-panel">Work Experience '+i+'</h4>'+F('workExperience-'+i+'--jobTitle','Job Title*')+F('workExperience-'+i+'--companyName','Company*')+F('workExperience-'+i+'--location','Location')+F('workExperience-'+i+'--roleDescription','Role Description','area')+'</div>',
 edu:(i)=>'<div role="group" aria-labelledby="Education-'+i+'-panel"><h4 id="Education-'+i+'-panel">Education '+i+'</h4>'+F('education-'+i+'--schoolName','School or University*')+F('education-'+i+'--gradeAverage','Overall Result (GPA)')+'</div>'};
 function sect(kind,name){return '<div role="group" aria-labelledby="'+name+'-section"><h3 id="'+name+'-section">'+name.replace('-',' ')+'</h3><div class="es"></div><button data-automation-id="add-button" data-k="'+kind+'">Add</button></div>';}
-function draw(){st.textContent=steps[k];document.getElementById('h').textContent=steps[k];t0=Date.now();first=0;n.textContent=k===3?'Submit':'Save and Continue';
+function draw(){st.textContent=${process.env.NARROW ? "'current step '+(k+1)+' of 4'" : 'steps[k]'};document.getElementById('h').textContent=steps[k];t0=Date.now();first=0;n.textContent=k===3?'Submit':'Save and Continue';
  f.innerHTML=k===0?F('name--legalName--firstName','First Name*')+F('name--legalName--lastName','Last Name*')+F('address--addressLine1','Address Line 1*')+F('address--city','City*')
  :k===1?sect('work','Work-Experience')+sect('edu','Education')
  :k===2?F('q1','Why do you want to work here?*'):'<p>Check your application.</p>';

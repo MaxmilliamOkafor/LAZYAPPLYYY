@@ -474,6 +474,32 @@
     return true;
   }
 
-  g.__lazyWdSections = { addEntries, fix, isCurrentGroup, parseDate, links, languages, fieldOfStudy, entryOf, fieldOf, mmYYYY };
+  // The name of Workday's current step. In a narrow window it writes only
+  // "current step 2 of 6", without "My Experience" (three windows side by side,
+  // 30 Dec 2026: 20 jobs, and on every one the jobs and schools were never
+  // filled): the page itself then says which step it is.
+  const PAGE_IDS = [
+    ["create account/sign in", "signInPage,createAccountPage"],
+    ["autofill with resume", "applyFlowAutoFillPage,quickApplyPage"],
+    ["my information", "applyFlowMyInfoPage,contactInformationPage"],
+    ["my experience", "applyFlowMyExpPage,myExperiencePage"],
+    ["application questions", "applyFlowPrimaryQuestionsPage,applyFlowSecondaryQuestionsPage,applyFlowSupplementaryQuestionsPage,primaryQuestionnairePage,secondaryQuestionnairePage"],
+    ["voluntary disclosures", "applyFlowVoluntaryDisclosuresPage,voluntaryDisclosuresPage"],
+    ["self identify", "applyFlowSelfIdentifyPage,selfIdentificationPage"],
+    ["review", "applyFlowReviewPage,reviewJobApplicationPage"],
+  ];
+  const STEP_NAME = /^(create account(\/sign in)?|autofill with resume|my information|my experience|application questions( \d+ of \d+)?|voluntary disclosures|self identify|review)$/i;
+  function stepName(doc) {
+    const d = doc || document;
+    const li = d.querySelector('[data-automation-id="progressBarActiveStep"]');
+    const t = str(li && li.textContent);
+    if (!t || t.replace(/^\D*\d+\s*(of|von|sur|de|di|van|z|av|\/)\s*\d+/i, "").trim()) return t;
+    for (const [name, ids] of PAGE_IDS) if (d.querySelector(ids.split(",").map((x) => '[data-automation-id="' + x + '"]').join(","))) return t + " " + name;
+    const h = Array.from(d.querySelectorAll('h1,h2,h3,[role="heading"]')).map((x) => str(x.textContent)).find((x) => STEP_NAME.test(x));
+    if (h) return t + " " + h;
+    return d.querySelector('[id^="workExperience-"], [aria-labelledby="Work-Experience-section"], [aria-labelledby="Education-section"]') ? t + " my experience" : t;
+  }
+
+  g.__lazyWdSections = { stepName, addEntries, fix, isCurrentGroup, parseDate, links, languages, fieldOfStudy, entryOf, fieldOf, mmYYYY };
   if (typeof module !== "undefined" && module.exports) module.exports = g.__lazyWdSections;
 })(typeof self !== "undefined" ? self : globalThis);

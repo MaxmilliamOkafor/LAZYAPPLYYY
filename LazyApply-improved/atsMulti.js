@@ -692,10 +692,41 @@
   // ----------------------------------------------------------- collect --
   // The visible questions of the form (one step of it), in the shape
   // LazyApply's AI expects, with what to fill kept alongside.
+  // SmartRecruiters draws its Yes / No choices as <spl-radio> inside
+  // <spl-radio-group>, with nothing a page normally has for them: they were not
+  // seen at all, Submit was refused without a word, and 21 forms were lost
+  // (30 Dec 2026).
+  const splWords = (x) => clean(x.getAttribute("label") || (x.shadowRoot && (x.shadowRoot.querySelector('[class*="label-wrapper"]') || x.shadowRoot.querySelector("label") || {}).textContent) || x.textContent || x.getAttribute("aria-label") || "");
+  function splQuestion(grp, first) {
+    const slot = grp.querySelector(':scope > [slot*="label"]');
+    const own = [slot && slot.textContent, grp.getAttribute("label"), grp.shadowRoot && (grp.shadowRoot.querySelector('legend, [class*="label"]') || {}).textContent, grp.getAttribute("aria-label")].map((x) => norm(x)).find((x) => /[a-z\u00c0-\u024f]{2}/i.test(x));
+    if (own) return own;
+    for (let n = grp, i = 0; n && i < 5; i++) {
+      n = above(n);
+      const t = n && n.contains && n.contains(first) ? norm(textBefore(first, n)) : "";
+      if (t && /[a-z\u00c0-\u024f]{2}/i.test(t)) return t;
+    }
+    return "";
+  }
+  function splRadios(root) {
+    const out = [];
+    for (const grp of deepAll(root, "spl-radio-group")) {
+      const els = deepAll(grp, "spl-radio").filter((x) => !x.hasAttribute("disabled"));
+      if (els.length < 2 || !els.some(visible)) continue;
+      const raw = splQuestion(grp, els[0]);
+      const must = grp.hasAttribute("required") && grp.getAttribute("required") !== "false" || grp.getAttribute("aria-required") === "true" || /\*\s*$/.test(raw) || !!(grp.shadowRoot && [...grp.shadowRoot.querySelectorAll('[aria-hidden="true"]')].some((x) => norm(x.textContent) === "*"));
+      out.push({ grp, els, question: clean(raw), options: els.map(splWords), required: must });
+    }
+    return out;
+  }
   function collect(root, b) {
     const qs = [];
     const done = new Set();
     let id = 0;
+    for (const r of splRadios(root)) {
+      for (const x of [r.grp, ...r.els]) { done.add(x); deepAll(x.shadowRoot || x, "input, [role=radio], [role=radiogroup]").forEach((y) => done.add(y)); }
+      qs.push({ id: id++, type: "radio", question: r.question, options: r.options, els: r.els, required: r.required, single: false });
+    }
     const els = deepAll(root, 'input, textarea, select, [role="combobox"], [role="radiogroup"], [role="listbox"]:not([id*="option" i]), button[aria-haspopup="listbox"]');
     // A real list hidden behind a drawn one (Pinpoint, softgarden): one question, not two.
     drawn = new Map();
@@ -929,6 +960,11 @@
   }
 
   // -------------------------------------------------------------- fill --
+  // Cut at a sentence, else at a word.
+  function shorten(v, max) {
+    const cut = v.slice(0, max), at = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("; "));
+    return at > max * 0.5 ? cut.slice(0, at + 1).replace(/;$/, ".") : cut.replace(/\s+\S*$/, "").replace(/[,;:\s]+$/, "");
+  }
   async function uploadFile(input, p) {
     if (!p.fileUrl) return false;
     const res = await send({ method: "getFile", fileURL: p.fileUrl, name: p.fileName || "resume.pdf" });
@@ -942,9 +978,19 @@
     log("info", "Resume attached: " + file.name);
     return true;
   }
-  const isChecked = (x) => x.checked === true || x.getAttribute("aria-checked") === "true";
+  const isChecked = (x) => x.checked === true || x.getAttribute("aria-checked") === "true" || x.tagName === "SPL-RADIO" && !!(x.shadowRoot && x.shadowRoot.querySelector("input:checked, [aria-checked='true']"));
   async function tick(x, on) {
     if (isChecked(x) === on) return true;
+    if (x.tagName === "SPL-RADIO") {
+      const r = x.shadowRoot;
+      for (const t of [r && r.querySelector('[class*="label-wrapper"]'), r && r.querySelector("input"), r && r.querySelector("label"), x].filter(Boolean)) {
+        try { if (t.focus) t.focus(); } catch (e) {}
+        t.click();
+        await sleep(150);
+        if (isChecked(x) === on) return true;
+      }
+      return false;
+    }
     const lab = x.closest("label") || (x.id && rootOf(x).querySelector('label[for="' + CSS.escape(x.id) + '"]'));
     x.click();
     await sleep(60);
@@ -956,7 +1002,8 @@
   function isoDate(s) {
     if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
     const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(norm(s));
-    if (!m) return "";
+    // "30 January 2027" (Recruitee, 30 Dec 2026: left empty twice).
+    if (!m) { const w = asDate(s, "yyyy-mm-dd"); return /^\d{4}-\d\d-\d\d$/.test(w) ? w : ""; }
     const dayFirst = Number(m[1]) > 12 || /\./.test(s), mo = dayFirst ? m[2] : m[1], d = dayFirst ? m[1] : m[2];
     return Number(mo) > 12 ? "" : m[3] + "-" + mo.padStart(2, "0") + "-" + d.padStart(2, "0");
   }
@@ -1139,6 +1186,13 @@
     if (el.type === "range") v = String(Math.min(Number(el.max || 100), Math.max(Number(el.min || 0), Number(v) || 0)));
     if (el.maxLength > 0 && v.length > el.maxLength) v = v.slice(0, el.maxLength);
     setNative(el, v);
+    // "Enter a maximum of 150 characters." comes only once the text is in (Oracle, 30 Dec 2026).
+    if (v.length > 60) {
+      await sleep(150);
+      let max = 0;
+      for (let n = el, i = 0; n && i < 5 && !max; i++, n = above(n)) { const m = /(?:maximum of|no more than|at most|up to|höchstens|maximal|maximum de) (\d{2,4}) (?:characters|zeichen|caract[eè]res)/i.exec(n.textContent || ""); if (m) max = Number(m[1]); }
+      if (max >= 20 && v.length > max) { setNative(el, shorten(v, max)); log("info", "Shortened to the site's " + max + " characters: " + q.question); }
+    }
     return true;
   }
 
@@ -1146,7 +1200,7 @@
   const T = {
     success: /thank(s| you) for (applying|your (job )?application|your interest|submitting)|application (has been |was )?(successfully )?(submitted|received|sent|complete)|we('|’)ve received your application|successfully (applied|submitted)|you (have )?applied|vielen dank f(ü|ue)r (ihre|deine) bewerbung|bewerbung (wurde )?(erfolgreich )?(versendet|(ü|ue)bermittelt|eingegangen|abgeschickt|gesendet)|merci (pour|de) votre candidature|candidature (a (bien )?(é|e)t(é|e) )?(envoy(é|e)e|re(ç|c)ue|transmise)|gracias por (tu|su) (solicitud|candidatura|postulaci(ó|o)n)|grazie per (la tua|la sua) candidatura|bedankt voor (je|uw) sollicitatie|takk for (din )?s(ø|o)knad|tack f(ö|o)r (din )?ans(ö|o)kan|tak for din ans(ø|o)gning|kiitos hakemuksesta|obrigad[oa] (por|pela)|dzi(ę|e)kujemy za (aplikacj(ę|e)|zg(ł|l)oszenie)/i,
     closed: /(job|position|role|vacancy|posting) (is )?no longer (available|accepting|open|active)|this (job|position|posting) (has )?(expired|closed|been filled)|not accepting (new )?applications|stelle (ist )?(nicht mehr|bereits) (verf(ü|ue)gbar|besetzt)|offre (n'est plus|expir)|page (you are looking for )?(was |could not be )?not found|\b404\b.{0,40}not found/i,
-    already: /you('ve| have) already applied|already (submitted|applied)|bereits beworben|d(é|e)j(à|a) postul/i,
+    already: /you(['’]ve| have) already applied|already (submitted|applied)|bereits beworben|d(é|e)j(à|a) postul/i,
     verify: /verify your e-?mail|check your (e-?mail|inbox)|confirmation (link|code) (has been )?sent|enter the (verification|confirmation) code|we('ve| have) sent (you )?(a|an) (code|e-?mail|link)|best(ä|ae)tigungs(link|code|e-?mail)/i,
     submit: /^(submit|submit (my |your )?application|send( my)?( application)?|apply|apply now|complete( my)? application|finish|bewerbung (absenden|abschicken|senden)|absenden|abschicken|jetzt bewerben|senden|envoyer( ma candidature)?|envoyer|send (din |inn )?(s(ø|o)knad(en)?|ans(ø|o)gning)|skicka( in)?( din)?( ans(ö|o)kan)?|l(ä|a)het(ä|a)( hakemus)?|solicitar|enviar minha candidatura|sollicitatie versturen|verstuur( sollicitatie)?|postuler|soumettre|enviar( candidatura| solicitud)?|invia( candidatura)?|verzenden|solliciteren|versturen|wy(ś|s)lij|aplikuj)$/i,
     next: /^(next|continue|next step|save (and|&) continue|save (and|&) next|proceed|weiter|n(ä|ae)chster schritt|fortfahren|suivant|continuer|siguiente|continuar|avanti|prosegui|volgende|doorgaan|dalej|neste|n(ä|a)sta|n(æ|ae)ste|forts(æ|ae|ä|a)tt?|seuraava|pr(ó|o)ximo|seguinte|avan(ç|c)ar)(?![a-z])/i,
@@ -1248,8 +1302,14 @@
     if (SITE && SITE.next) { const s = firstOf(document, SITE.next); if (s) return realButton(s); }
     // Oracle's short form writes "Next" on the button that sends elsewhere.
     if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s && T.next.test(textOf(s))) return realButton(s); }
-    return buttons(root).find((x) => T.next.test(textOf(x))) || buttons(document).find((x) => T.next.test(textOf(x)) && x.closest("form, main, [role=main], [class*='apply' i]")) || null;
+    return buttons(root).find((x) => T.next.test(textOf(x))) || buttons(document).find((x) => T.next.test(textOf(x)) && x.closest("form, main, [role=main], [class*='apply' i]")) ||
+      // Oracle's "What's your email?" page keeps Next outside its form (4 jobs, 30 Dec 2026).
+      (SITE && SITE.id === "oracle" && buttons(document).find((x) => /^(next|continue)$/i.test(textOf(x)))) || null;
   }
+  // Oracle's "Continue" can lead back to the ad, on another of the company's job
+  // sites: "Apply now" there opens the form, it is not Submit (Fortinet,
+  // Heathrow, 30 Dec 2026).
+  const backOnAd = () => !!(SITE && SITE.id === "oracle" && /\/job\/[^/]+\/?$/.test(location.pathname) && firstOf(document, SITE.open) && !deepAll(document, 'input[type="email"], input[type="file"], .apply-flow').some(visible));
 
   // ------------------------------------------------------------ Breezy --
   // Work history and education are rows added with "add position" / "add
@@ -1526,6 +1586,16 @@
       for (let step = 1; step <= 10; step++) {
         if (step > 1 || SITE.id === "oracle") await drawn2(25000);
         if (codeWall()) return codeSent();
+        if (step > 1 && backOnAd()) {
+          const k = "lazyOracleBack:" + a.currentIndex;
+          if (sessionStorage.getItem(k)) return leave("failed", "The site went back to the job ad twice", "open");
+          sessionStorage.setItem(k, "1");
+          log("info", "The site went back to the job ad: opening the form again");
+          sessionStorage.removeItem("lazyAtsMulti:" + a.currentIndex + ":" + link.url + ":" + location.pathname + (inFrame ? ":frame" : ""));
+          opened = false; ranHere = false;
+          setTimeout(run, 1200);
+          return;
+        }
         { const hand = byHand(); if (hand) { log("info", "Filling the form in by hand: " + clean(hand.textContent).slice(0, 80)); hand.click(); await sleep(800); await drawn2(25000); } }
         const root = formRoot() || document.body;
         if (accountWall(root)) return leave("skipped", SITE.id + " asks for an account (sign-in / password) partway through; not created by the automation");
@@ -1604,6 +1674,7 @@
         const now = pageText();
         if (SITE.done && firstOf(document, SITE.done)) return "ok";
         if (T.success.test(now) && (!T.success.test(beforeText) || !formRoot()) && !stillAsking()) return "ok";
+        if (T.already.test(now) && !T.already.test(beforeText)) return "already";
         if (codeWall()) return "verify";
         if (urlSaysSent() && !formRoot()) return "ok";
         if (T.verify.test(now) && !T.verify.test(beforeText)) return "verify";
@@ -1630,6 +1701,8 @@
         await sleep(1500);
         return nextJob();
       }
+      // Breezy: "It looks like maybe you've already applied to this job?" (30 Dec 2026).
+      if (outcome === "already") return leave("skipped", "Already applied to this job");
       if (outcome === "verify") return leave("skipped", SITE.id + " holds the application until you click the link or code it emailed you", "verify");
       if (outcome === "captcha") return leave("failed", SITE.id + " showed a captcha after Submit (not solved by the automation)", "captcha");
       const f = formRoot();
