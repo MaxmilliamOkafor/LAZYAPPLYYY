@@ -32,9 +32,38 @@
   }
   const req2p = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   async function store(mode) { return (await openDb()).transaction(STORE, mode || "readonly").objectStore(STORE); }
-  async function byRun(run) { return req2p((await store()).index("run").getAll(run)); }
-  async function byTime(a, b) { return (await req2p((await store()).index("ts").getAll(IDBKeyRange.bound(a, b)))).filter((e) => !e.run); }
-  async function since(id) { return req2p((await store()).getAll(IDBKeyRange.lowerBound(id, true))); }
+  async function since(id) { return req2p((await store()).getAll(IDBKeyRange.lowerBound(id, true), 5000)); }
+  // A long run holds 250,000 events. They are read a part at a time, so the
+  // page can say how far it is, and never handed to one call as arguments
+  // (Chrome refuses that above ~120,000: "Loading..." stayed for ever, 30 Dec 2026).
+  async function readParts(index, range, keep, tell) {
+    const ids = await req2p((await store()).index(index).getAllKeys(range));
+    ids.sort((a, b) => a - b);
+    const out = [], PART = 10000;
+    for (let i = 0; i < ids.length; i += PART) {
+      const part = ids.slice(i, i + PART);
+      const want = new Set(part);
+      const l = await req2p((await store()).getAll(IDBKeyRange.bound(part[0], part[part.length - 1])));
+      for (const e of l) if (want.has(e.id) && (!keep || keep(e))) out.push(e);
+      if (tell) tell(Math.min(ids.length, i + PART), ids.length);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    return out;
+  }
+  const lastId = (l, from) => { let m = from || 0; for (const e of l) if (e.id > m) m = e.id; return m; };
+  // A run in several job windows recorded before 0.10.32 carries no run name and
+  // no job numbers on its page events: they are put back from "Job 12 (tab 7) started".
+  function nameJobs(ev) {
+    const at = {}, info = {};
+    let found = 0;
+    for (const e of ev) {
+      if (e.cat === "job" && e.job != null && e.jurl) info[e.job] = { jurl: e.jurl, jt: e.jt, ats: e.ats };
+      const m = e.cat === "job" && /^Job (\d+) \(tab (\d+)\): .* → inProgress \(initial\)/.exec(e.msg);
+      if (m) { at[m[2]] = m[1] - 1; found++; }
+      else if (e.job == null && e.tab != null && at[e.tab] != null && !/^(storage|state|run|bg|search)$/.test(e.cat)) Object.assign(e, { job: at[e.tab] }, info[at[e.tab]]);
+    }
+    return found;
+  }
   async function everything() { return req2p((await store()).getAll()); }
   async function total() { return req2p((await store()).count()); }
   // Each list is read in one transaction, with plain callbacks (a transaction
@@ -178,13 +207,14 @@
       const lm = / → (failed|skipped|timedOut)(?::\s*(.*?))?(?: \[stage .*\])?$/.exec(e.msg);
       if (lm) { j.listKind = lm[1]; j.reason = (e.data && (e.data.reason || e.data.error)) || lm[2] || ""; j.end = j.end || e.ts; }
     }
+    if (!totalJobs) { const r = events.find((e) => e.cat === "run" && /^Run report/.test(e.msg) && e.data && e.data.total); if (r) totalJobs = r.data.total; }
     if (!totalJobs) totalJobs = jobs.size ? Math.max(...jobs.keys()) + 1 : 0;
     const list = [...jobs.values()].sort((a, b) => a.idx - b.idx);
     const counts = {};
     const causes = new Map();
     const byAts = new Map();
     for (const j of list) {
-      j.ats = j.ats || C.atsOf(j.board, j.url);
+      j.ats = !j.ats || /\.[a-z]{2,}$/i.test(j.ats) ? C.atsOf(j.board, j.url) : j.ats;
       j.d = diagnoseJob(j);
       counts[j.d.outcome] = (counts[j.d.outcome] || 0) + 1;
       const a = byAts.get(j.ats) || { ats: j.ats, jobs: 0, applied: 0, counts: {}, causes: new Map(), errors: 0, seconds: 0 };
@@ -527,7 +557,18 @@
     return runs;
   }
 
+  let loading = 0; // the session being read now (0: none)
   async function select(sess) {
+    const turn = (loading = Date.now() + Math.random());
+    try { await read(sess, () => turn === loading); }
+    catch (e) {
+      if (turn !== loading) return;
+      state.events = []; state.analysis = null; state.sess = null;
+      $("content").innerHTML = '<div class="empty bad">This recording could not be shown: ' + esc((e && e.message) || e) + '<br><br><button id="again">Try again</button></div>';
+      $("again").onclick = () => select(sess);
+    } finally { if (turn === loading) loading = 0; }
+  }
+  async function read(sess, mine) {
     state.sess = sess;
     state.job = null;
     state.sel = null;
@@ -537,12 +578,17 @@
     state.allFaults = false;
     reviewed = null;
     await getKnown();
-    $("content").innerHTML = '<div class="empty">Loading…</div>';
-    const ev = sess.run ? await byRun(sess.run) : await byTime(sess.day, sess.day + 86399999);
+    const tell = (n, all) => { if (mine()) $("content").innerHTML = '<div class="empty">Loading… ' + (all ? n.toLocaleString() + " of " + all.toLocaleString() + " events" : "") + "</div>"; };
+    tell(0, 0);
+    const ev = sess.run ? await readParts("run", IDBKeyRange.only(sess.run), null, tell) : await readParts("ts", IDBKeyRange.bound(sess.day, sess.day + 86399999), (e) => !e.run, tell);
+    if (!mine()) return;
+    $("content").innerHTML = '<div class="empty">Working out what happened in ' + ev.length.toLocaleString() + " events…</div>";
+    await new Promise((r) => setTimeout(r, 30));
     ev.sort((a, b) => a.id - b.id);
     state.events = ev;
-    state.maxId = Math.max(state.maxId, ...ev.map((e) => e.id), 0);
-    state.analysis = sess.run ? analyzeRun(ev) : { jobs: [], total: 0, counts: {}, causes: [], errors: groupErrors(ev), start: ev.length ? ev[0].ts : 0, end: ev.length ? ev[ev.length - 1].ts : 0, search: searchSummary(ev) };
+    state.maxId = lastId(ev, state.maxId);
+    state.named = !sess.run && nameJobs(ev) > 0;
+    state.analysis = sess.run || state.named ? analyzeRun(ev) : { jobs: [], total: 0, counts: {}, causes: [], errors: groupErrors(ev), start: ev.length ? ev[0].ts : 0, end: ev.length ? ev[ev.length - 1].ts : 0, search: searchSummary(ev) };
     try { history.replaceState(null, "", sess.run ? "#run=" + encodeURIComponent(sess.run) : "#day=" + sess.day); } catch (e) {}
     render();
     refreshSide();
@@ -821,17 +867,27 @@
     loadSettings();
   }
 
+  // One look at a time, and the bigger the recording the longer between two:
+  // working out 250,000 events every 2 seconds left the page no time to answer.
+  let polling = false, nextPoll = 0;
   async function poll() {
-    if (!$("live").checked || !state.sess) return;
+    if (polling || loading || Date.now() < nextPoll) return;
+    polling = true;
+    const from = Date.now();
+    try { await look(); } catch (e) {} finally { polling = false; nextPoll = Date.now() + Math.min(60000, (Date.now() - from) * 10); }
+  }
+  async function look() {
+    if (!$("live").checked || !state.sess || !state.analysis) return;
     const fresh = await since(state.maxId).catch(() => []);
-    if (!fresh.length) return;
-    state.maxId = Math.max(state.maxId, ...fresh.map((e) => e.id));
+    if (!fresh.length || loading) return;
+    state.maxId = lastId(fresh, state.maxId);
     const mine = fresh.filter((e) => (state.sess.run ? e.run === state.sess.run : !e.run && e.ts >= state.sess.day && e.ts < state.sess.day + 86400000));
     const newRun = fresh.some((e) => e.run && e.cat === "run" && /^Run started/.test(e.msg));
     if (newRun) refreshSide();
     if (!mine.length) return;
-    state.events.push(...mine);
-    state.analysis = state.sess.run ? analyzeRun(state.events) : Object.assign(state.analysis, { errors: groupErrors(state.events), end: state.events[state.events.length - 1].ts, search: searchSummary(state.events) });
+    for (const e of mine) state.events.push(e);
+    if (state.named) nameJobs(state.events);
+    state.analysis = state.sess.run || state.named ? analyzeRun(state.events) : Object.assign(state.analysis, { errors: groupErrors(state.events), end: state.events[state.events.length - 1].ts, search: searchSummary(state.events) });
     const typing = document.activeElement && document.activeElement.tagName === "INPUT" && document.activeElement.type === "search";
     if (!typing) render();
   }

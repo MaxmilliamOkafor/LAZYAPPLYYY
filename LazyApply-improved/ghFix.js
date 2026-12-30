@@ -245,7 +245,15 @@
     return (l && l.textContent.trim()) || el.getAttribute("aria-label") || "";
   }
   const STAR = /[*✱]\s*$/; // Lever marks a required question with a heavy asterisk
-  const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || STAR.test(q);
+  const required = (el, q) => el.required || el.getAttribute("aria-required") === "true" || el.getAttribute("aria-invalid") === "true" || STAR.test(q) || ashbyRequired(el);
+  // Ashby says "required" only in the class of the question's label: a list left
+  // empty there ("How did you find this opportunity?") was never seen (30 Dec 2026).
+  function ashbyRequired(el) {
+    if (!onAshby()) return false;
+    const box = el.closest('fieldset, [class*="_fieldEntry"], .ashby-application-form-field-entry');
+    const l = box && box.querySelector("label, legend");
+    return !!l && /(^|\s|_)required(_|\s|$)/i.test(l.getAttribute("class") || "");
+  }
   function answers() { return g.__lazyAnswers || null; }
   function profile() { return g.__lazyAnsProfile || { resume_data: {} }; }
   // The job's place from the page's own job data (schema.org JobPosting):
@@ -886,7 +894,33 @@
       if (y && !ashbyBusy(y)) { log("info", "Ashby did not react to Submit: pressed once more"); press(); }
     }
   }
-  g.__lazyGhFix.submitPending = () => holding || waiting || (assisting && !!pressedAt) || (!!repressAt && Date.now() - repressAt < 25000);
+  // LazyApply's press on Submit can be stopped on its way by another extension,
+  // which may never let it through: 6 jobs of 30 Dec 2026 were left 29 s later as
+  // "no confirmation" with the finished form still there. Pressed again, twice at
+  // most, and only when the button never got the first press.
+  let stopped = 0, again2 = 0;
+  try {
+    const c = HTMLElement.prototype.click;
+    HTMLElement.prototype.click = function () { try { if (running && /^(BUTTON|INPUT)$/.test(this.tagName) && isSubmit(this)) g.__lazyGhFix.watchPress(this); } catch (e) {} return c.apply(this, arguments); };
+  } catch (e) {}
+  g.__lazyGhFix.watchPress = (b) => {
+    if (!b || !b.isConnected || stopped || again2 >= 2 || holding || waiting) return;
+    let got = false;
+    b.addEventListener("click", () => { got = true; }, { capture: true, once: true });
+    setTimeout(() => {
+      if (got || !running || holding || waiting || assisting) return;
+      stopped = Date.now();
+      log("warn", "another extension stopped the press on Submit: pressing it again shortly");
+      setTimeout(() => {
+        stopped = 0;
+        const x = b.isConnected ? b : Array.from(document.querySelectorAll('button, input[type="submit"]')).find((y) => visible(y) && isSubmit(y));
+        if (got || !x || x.disabled || errorsShown() || (g.__lazyPick && g.__lazyPick.captcha() === "pending")) return;
+        again2++; pressedAt = pressedAt || Date.now(); repressAt = Date.now();
+        try { x.click(); } catch (e) {}
+      }, 9000);
+    }, 1500);
+  };
+  g.__lazyGhFix.submitPending = () => !!stopped || holding || waiting || (assisting && !!pressedAt) || (!!repressAt && Date.now() - repressAt < 25000);
   const startedAt = Date.now();
   // Is this the tab of a running run? (asked again as the run moves on)
   function readRun() {

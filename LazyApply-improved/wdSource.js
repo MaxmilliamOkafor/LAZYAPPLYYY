@@ -372,7 +372,7 @@
     for (const t of typed) { const n = names.find((x) => norm(t).includes(norm(x))); if (n) return n; }
     return names[idx] || "";
   }
-  let selfTyping = 0, otherTyping = 0;
+  let selfTyping = 0, otherTyping = 0, otherPress = 0; // otherPress: another script's click on a box, list or button
   const gaveUp = new WeakMap(); // search box -> school not in its list (searched once is enough)
   const label = (o) => (o.getAttribute("data-automation-label") || o.textContent || "").trim();
   function noItems() {
@@ -1761,6 +1761,7 @@
     }
     return null;
   }
+  let skillCuts = 0;
   async function skills() {
     if (!left("skills", 2)) return claim("skills", false);
     const mine = profileSkills();
@@ -1771,7 +1772,11 @@
     for (const l of document.querySelectorAll('label, legend, [data-automation-id="formLabel"]')) if (/\*\s*$/.test(l.textContent || "") && SKILL_LABEL.test(labKey(l.textContent)) && visible(l)) names.add(String(l.textContent).replace(/\*\s*$/, "").trim());
     const open = [...names].filter((n) => { const l = labelsFor(n)[0], f = l && formFieldFor(l); return f && !chosen(f); });
     claim("skills", open.length > 0);
-    if (busy || mustWait("skills") || Date.now() - otherTyping < 2500) return;
+    // Workday shuts this search as soon as another box is filled. Each skill was
+    // typed while the jobs and schools were being filled in, every search came
+    // back empty and 12 jobs were left (IQVIA, Mimecast, Thomson Reuters, 30 Dec
+    // 2026): it waits until the page has been still, and starts over when it is not.
+    if (busy || mustWait("skills") || Date.now() - Math.max(otherTyping, otherPress) < 4000) return;
     for (const name of open) {
       const lab = labelsFor(name)[0];
       const f = lab && formFieldFor(lab);
@@ -1780,6 +1785,7 @@
       if (!box) continue;
       busy = true; count("skills");
       const got = [];
+      let cutOff = false;
       const cap = Math.min(5, skillLimit(f.textContent) || skillLimit((f.parentElement || f).textContent) || 5);
       try {
         const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
@@ -1790,35 +1796,34 @@
         const saw = new Set();
         let kept = 0;
         for (const [sk, wants] of plan) {
-          if (got.length >= cap || (got.length && Date.now() - from > 15000) || Date.now() - from > 75000) break;
-          const before = new Set(options());
-          box.focus();
-          press(box);
-          d.set.call(box, sk);
-          box.dispatchEvent(new Event("input", { bubbles: true }));
-          box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-          await freshOptions(before, 2500);
-          let hit = null;
-          for (let t = 0; t < 3000 && !hit; t += 300) {
-            const rows = options();
+          if (got.length >= cap || (got.length && Date.now() - from > 20000) || Date.now() - from > 75000) break;
+          if (got.length && (wants.length > 1 || !sk)) continue; // other names, and the whole list, only while nothing was found
+          if (Math.max(otherTyping, otherPress) > from) { cutOff = true; break; }
+          // Searched the way the school is (that search is known to work live).
+          const hit = await searchFor(box, sk, (l) => {
+            const rows = rowsOfSearch(l);
             for (const o of rows) if (saw.size < 60) saw.add(String(o.getAttribute("data-automation-label") || o.textContent || "").trim().slice(0, 50));
-            hit = skillRow(rows, wants, wide);
-            if (!hit && noItems()) break;
-            if (!hit) await sleep(300);
-          }
+            return skillRow(rows, wants, wide);
+          });
           if (hit) {
             const text = (hit.textContent || sk).trim();
-            press(hit);
+            selfTyping++;
+            try { press(hit); } finally { selfTyping--; }
             await sleep(700);
             // A row holds its tick box: some lists answer only to that.
             let now = f.querySelectorAll('[data-automation-id="selectedItem"]').length;
             if (now <= kept && hit.isConnected) { const tick = hit.querySelector("input, [role=checkbox]") || (hit.closest('[role="option"]') || hit).querySelector("input, [role=checkbox]"); if (tick) { press(tick); await sleep(700); now = f.querySelectorAll('[data-automation-id="selectedItem"]').length; } }
             if (now > kept) { kept = now; got.push(text); }
           }
-          try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}
+          escKey(box);
           await sleep(200);
         }
+        selfTyping++;
+        try { if (box.value) { d.set.call(box, ""); box.dispatchEvent(new Event("input", { bubbles: true })); } escKey(box); box.blur(); } finally { selfTyping--; }
+        // Another script was filling the page meanwhile: this was no real try.
+        if (cutOff && !got.length && skillCuts++ < 6) tried.set(stepKey() + "|skills|", Math.max(0, (tried.get(stepKey() + "|skills|") || 1) - 1));
         if (got.length) log("info", '"' + name.slice(0, 60) + '": added ' + got.length + " skills from your profile (" + got.join(", ").slice(0, 120) + ")");
+        else if (cutOff) log("info", '"' + name.slice(0, 60) + '": the page was still being filled in; searched again once it is still');
         else log("warn", '"' + name.slice(0, 60) + '": none of your profile skills is in this list: left for you. ' + (saw.size ? "The list offered: " + [...saw].slice(0, 25).join(" / ") : "The list stayed empty for every search"));
       } catch (e) {} finally { busy = false; claim("skills", false); }
     }
@@ -1937,6 +1942,7 @@
       else if (l && FIELD_LABEL.test(l.textContent || "")) { typedField.set(t, t.value.trim()); typedAt.set(t, Date.now()); }
     }
   }, true);
+  document.addEventListener("click", (e) => { if (!e.isTrusted && !selfTyping && !busy) otherPress = Date.now(); else if (!e.isTrusted && !selfTyping && e.target && e.target.closest && e.target.closest('[data-automation-id="add-button"], button[aria-haspopup="listbox"], [data-automation-id="dateIcon"]')) otherPress = Date.now(); }, true);
   document.addEventListener("input", (e) => { if (!e.isTrusted) { lastTyping = Date.now(); if (!selfTyping) otherTyping = lastTyping; } }, true);
   // A box a person typed in or clicked: their choice there is kept.
   for (const ev of ["keydown", "mousedown"]) document.addEventListener(ev, (e) => {

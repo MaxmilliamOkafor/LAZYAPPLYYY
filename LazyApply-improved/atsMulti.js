@@ -37,7 +37,7 @@
   // form: the application form once open. stop: a wall the run cannot pass.
   const SITES = [
     { id: "teamtailor", host: /(^|\.)teamtailor\.com$|^careers\.aqemia\.com$/i, open: ['[data-action*="form-overlay#showFormOverlay"]', 'a[href*="/applications/new"]', 'a[href$="/apply"]'], form: ['form[action*="/applications"]', "form#new_candidate", 'form:has(input[name^="candidate["])'] },
-    { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "form", "spl-form"] },
+    { id: "smartrecruiters", host: /^jobs\.smartrecruiters\.com$/i, open: ["a.js-oneclick", "a#st-apply", 'a[href*="/oneclick-ui/"]'], form: ["oc-oneclick-form", "sr-screening-questions-form", "form", "spl-form"], next: ['[data-test="footer-next"]'], submit: ['[data-test="footer-submit"]'], done: ["oc-success-page-content"] },
     { id: "jobvite", host: /^jobs\.jobvite\.com$/i, open: ['a.jv-button-apply[href$="/apply"]'], form: ['form[name="scopeData.applyForm"]', 'form[name="consentForm"]'], next: ['form[name="consentForm"] button[type="submit"]'] },
     { id: "talemetry", host: /^apply\.(app\.jobvite|talemetry)\.com$/i, open: [], form: ["form"] },
     { id: "join", host: /(^|\.)join\.com$/i, open: ['[data-testid="ApplyButton"]'], form: ["form"] },
@@ -145,6 +145,14 @@
     return out;
   }
   const deepOne = (root, sel) => deepAll(root, sel)[0] || null;
+  // The parent of an element, out through the web component it is drawn in.
+  const above = (n) => n.assignedSlot || n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+  // LazyApply's own panel. Its "Pause" was the only button of type "submit" on
+  // an Oracle page still loading: pressed as Submit 13 times on 30 Dec 2026,
+  // each time pausing the whole run.
+  const ours = (el) => { for (let n = el; n; n = above(n)) if (n.id === "autoFillTemplate" || n.id === "lazyapply-ats-status") return true; return false; };
+  // The component a drawn control belongs to (SmartRecruiters' spl-*).
+  const splHost = (el, re) => { for (let n = el, i = 0; n && i < 14; i++, n = above(n)) if (re.test(n.tagName || "")) return n; return null; };
   const firstOf = (root, list) => {
     for (const s of list || []) {
       try {
@@ -394,6 +402,16 @@
     }
     return clean(el.placeholder || el.getAttribute("title") || el.getAttribute("aria-label") || el.name || "");
   }
+  // The words of a component's own label, for a choice drawn inside it.
+  function hostLabel(el) {
+    for (let n = el, i = 0; n && i < 4; i++) {
+      n = n.getRootNode && n.getRootNode().host;
+      if (!n) break;
+      const t = clean(n.getAttribute("label") || n.getAttribute("aria-label") || "") || (/RADIO|CHECKBOX/.test(n.tagName) ? clean(n.textContent) : "");
+      if (t) return t;
+    }
+    return "";
+  }
   // The words shown in box just before a field, after any other field in it:
   // the question of a field that no label names. Choices are not questions.
   let drawn = new Map(); // a hidden real list <-> the drawn one over it
@@ -434,6 +452,8 @@
     if (input.getAttribute("aria-label") || input.getAttribute("label")) return clean(input.getAttribute("aria-label") || input.getAttribute("label"));
     const next = input.nextElementSibling;
     if (next && clean(next.textContent)) return clean(next.textContent);
+    const host = hostLabel(input);
+    if (host) return host;
     return clean(input.value || input.textContent || "");
   }
   function required(el) {
@@ -511,13 +531,15 @@
   function codePicker(el) {
     if (!(el.tagName === "SELECT" || el.tagName === "BUTTON" || el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox")) return false;
     const about = [el.name, el.id, el.className, el.getAttribute("aria-label"), el.getAttribute("autocomplete")].filter((x) => typeof x === "string").join(" ");
+    if (el.tagName === "BUTTON" && splHost(el, /^SPL-PHONE-FIELD$/)) return true;
+    if (/l[äa]nder(vor)?(code|wahl)|code (du )?pays|indicatif|c[óo]digo (de|del|do) pa[íi]s|prefisso|landcode|landskod|kod kraju/i.test(about)) return true;
     if (/calling code|dial(ling)?[ _-]?code|(phone|tel|mobile).{0,14}(country|code)|country[ _-]?code/i.test(about) && !/postal|zip/i.test(about)) return true;
     if (el.tagName === "SELECT") { const o = [...el.options].slice(1, 12).map((x) => x.textContent); return o.length > 3 && o.filter((x) => /\+\s?\d{1,4}\b/.test(x)).length > o.length / 2; }
     return /^\(?\+\s?\d{1,4}\)?/.test(norm(el.textContent).replace(/^\W*(?=[+(])/, ""));
   }
   const CV = /\b(resume|r[eé]sum[eé]|cv|curriculum|lebenslauf|curr[ií]culo|levensloop|zyciorys|życiorys)\b|\bcv(file|upload|_|-)|resume(file|upload|_|-)/i;
   // A box for some other paper: the CV is never put there.
-  const OTHER_DOC = /\b(photo|picture|avatar|headshot|image|ssn|social security|passport|identification|identity|id card|licen[cs]e|certificat\w*|transcript|diploma|zeugnis\w*|portfolio|work samples?|additional|supplement\w*|suppl[eé]mentaires?|other (files?|documents?|attachments?)|weitere|anlagen?|visa|permit|references?|bild|foto)\b/i;
+  const OTHER_DOC = /profilbild|\b(photo|picture|avatar|headshot|image|ssn|social security|passport|identification|identity|id card|licen[cs]e|certificat\w*|transcript|diploma|zeugnis\w*|portfolio|work samples?|additional|supplement\w*|suppl[eé]mentaires?|other (files?|documents?|attachments?)|weitere|anlagen?|visa|permit|references?|bild|foto)\b/i;
   const COVER = /\b(cover[ _-]?letter|covering letter|motivation|anschreiben|lettre de motivation|carta de presentaci[oó]n)\b/i;
   const CONSENT = /\b(consent|agree|acknowledge|confirm|accept|i have read|understood|privacy|personal data|data protection|processing|gdpr|terms|datenschutz\w*|einwillig\w*|zustimm\w*|einverstanden|akzeptier\w*|confidentialit[eé]|donn[eé]es personnelles|j'accepte|personvern\w*|samtykk\w*|personoplysninger|privatlivspolitik|integritetspolicy|personuppgifter|godk[aä]nner|privacybeleid|persoonsgegevens|akkoord|privacidad|datos personales|acepto|dati personali|informativa|acconsento|privacidade|dados pessoais|danych osobowych|przetwarzanie|zgod[aeęy]|tietosuoja\w*)(?![a-z])/i;
   const NO_CONSENT = /\b(marketing|news about|commercial (information|communication|offers?)|informacj\w* handlow\w*|other entities|third part(y|ies) for|newsletter|future (roles|opportunit|positions|vacanc|recruitment|application|job)\w*|other (roles|opportunit|positions|recruitment|vacanc|job (offers|openings))\w*|(inn|przysz|kolejn)\w*( l\w*)? (proces\w* )?rekrutac\w*|talent (pool|community|network)|sms|text message|whatsapp|promotional|keep me (informed|updated)|job alerts?|nouvelles offres|offres futures|futures opportunit[eé]s|fremtidige|framtida|zuk[uü]nftige\w*|k[uü]nftige\w*|talentpool|werbung|toekomstige|futuras (ofertas|vacantes|oportunidades|vagas)|future posizioni|przysz[lł]ych|subscribe|notify me|new opportunities|futures? opportunities|text message updates|sms updates)\b/i;
@@ -584,6 +606,12 @@
       if (!l.length) l = deepAll(document, "body > .selectize-dropdown .option").filter(visible);
       return l.filter((o) => clean(o.textContent));
     }
+    const spl = splHost(el, /^SPL-(AUTOCOMPLETE|SELECT|DROPDOWN|MULTI-?SELECT|PHONE-FIELD|COMBOBOX)$/);
+    if (spl) {
+      const l = [...new Set([...(spl.shadowRoot ? deepAll(spl.shadowRoot, "spl-select-option") : []), ...deepAll(spl, "spl-select-option")])];
+      const shown = (o) => visible(o) || [...o.children].some(visible) || !!o.shadowRoot && [...o.shadowRoot.children].some(visible);
+      return l.filter((o) => shown(o) && o.getAttribute("value") !== "goToManualLocationMode" && !o.hasAttribute("disabled") && optText(o));
+    }
     const id = el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
     const own = id && byId(el, id);
     const OPT = '[role="option"], [class*="__option"], .Select-option, lyte-drop-item, [role="listitem"][id*="select-row"], .cdk-overlay-pane [role="treeitem"], li[class*="option" i]';
@@ -601,6 +629,9 @@
     if (id && pool[0] === document) for (let i = opts.length - 1; i >= 0; i--) if (foreign(opts[i])) opts.splice(i, 1);
     return opts.filter((o) => clean(o.textContent) && !/Select-value-label/.test(o.className || "") && !opts.some((x) => x !== o && x.contains(o)) && !/^(no options|no results|loading)/i.test(clean(o.textContent)));
   }
+  const optText = (o) => clean(o.textContent) || clean(o.getAttribute("label") || o.getAttribute("aria-label") || "");
+  // A component's option answers to a press on what is drawn in it.
+  const optTarget = (o) => (/^SPL-/.test(o.tagName) && (o.querySelector('[class*="autocomplete"], [class*="container-code"], spl-typography-body') || o.querySelector("div") || o.firstElementChild)) || o;
   async function comboOpen(el) {
     const key = (k, n) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, code: k, keyCode: n, which: n, bubbles: true, cancelable: true, composed: true }));
     const isOpen = () => el.getAttribute("aria-expanded") === "true";
@@ -627,7 +658,8 @@
   };
   async function comboChoose(el, answer) {
     let opts = await comboOpen(el);
-    let i = pickIndex(opts.map((o) => clean(o.textContent)), answer);
+    let i = pickIndex(opts.map(optText), answer);
+    const spl = !!splHost(el, /^SPL-(AUTOCOMPLETE|SELECT|DROPDOWN|PHONE-FIELD)$/);
     if (i < 0 && el.tagName === "INPUT" && answer) {
       // Type to filter (lists that only load what is typed).
       setNative(el, String(Array.isArray(answer) ? answer[0] : answer).slice(0, 40), true);
@@ -635,14 +667,23 @@
       // Selectize searches when the key goes up, and loads cities from its server.
       const sz = el.closest(".selectize-input");
       if (sz) el.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true, composed: true }));
-      for (let t = 0; t < (sz ? 30 : 15) && i < 0; t++) {
+      for (let t = 0; t < (sz || spl ? 30 : 15) && i < 0; t++) {
         await sleep(200);
         opts = listFor(el);
-        i = pickIndex(opts.map((o) => clean(o.textContent)), answer);
+        i = pickIndex(opts.map(optText), answer);
       }
     }
     if (i < 0) { comboClose(el); return false; }
     opts[i].scrollIntoView({ block: "nearest" });
+    if (spl) {
+      const at = optTarget(opts[i]), typed = norm(el.value), sel = () => opts[i].hasAttribute("selected") || opts[i].getAttribute("aria-selected") === "true";
+      log("info", "List: chose \"" + optText(opts[i]).slice(0, 80) + "\"");
+      try { at.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, composed: true })); } catch (e) {}
+      press(at);
+      await sleep(500);
+      if (opts[i].isConnected && visible(opts[i]) && !sel() && norm(el.value) === typed && at !== opts[i]) { press(opts[i]); await sleep(400); }
+      return true;
+    }
     press(opts[i]);
     await sleep(150);
     return true;
@@ -690,7 +731,16 @@
       if (!(isList && (el.tagName === "BUTTON" || type === "search")) && ["hidden", "submit", "button", "reset", "image", "search", "password"].includes(type)) continue;
       // The open part of a list, not a question of its own.
       if (el.getAttribute("role") === "listbox" && !isList) continue;
-      if (el.id === "lazyapply-ats-status" || el.closest("#lazyapply-ats-status")) continue;
+      if (ours(el)) continue;
+      // The search box inside an open list ("Search by country/region or code") is not a question.
+      if (/dropdown-search/i.test(el.className || "") || splHost(el, /^SPL-PHONE-FIELD$/) && el.tagName === "INPUT" && type !== "tel" && /search|suche|cherch|buscar|cerca|zoek|szukaj/i.test(labelText(el))) { done.add(el); continue; }
+      // Oracle draws every long answer twice; the copy without a name rewrites the
+      // real one ("60000 EUR" became a paragraph about you, 30 Dec 2026).
+      if (el.tagName === "TEXTAREA" && !el.id && !el.name && !el.getAttribute("aria-label") && !el.getAttribute("aria-labelledby")) {
+        let twin = false;
+        for (let n = el.parentElement, i = 0; n && i < 4 && !twin; i++, n = n.parentElement) { const l = n.querySelectorAll("textarea"); if (l.length > 2) break; twin = l.length === 2 && [...l].some((x) => x !== el && (x.id || x.name)); }
+        if (twin) { done.add(el); continue; }
+      }
       // Honeypots ("leave this empty", off-screen, name website with "for robots").
       if (/robot|honeypot|leave (this )?(field )?(blank|empty)/i.test(labelText(el) + " " + (el.className || "")) || el.getAttribute("tabindex") === "-1" && !visible(el) && type !== "file" && el.tagName !== "SELECT") continue;
       // Breezy's hidden spam traps: an answer there marks the application as spam.
@@ -702,6 +752,10 @@
         if (/forceResume/.test(el.id)) continue; // Paylocity's second copy of its resume box
         const what = labelText(el) + " " + (el.name || "") + " " + (el.id || "") + " " + (el.accept || "");
         if (/image\/|\.(png|jpe?g)/i.test(el.accept || "") && !/pdf|doc/i.test(el.accept || "")) { if (!required(el)) continue; }
+        // "Import your profile from resume" reads the file and draws the whole form anew,
+        // losing what was filled: the CV goes to the upload box only.
+        const reads = SITE && SITE.id === "oracle" && /\b(import\w*|importier\w*)\b/i.test(labelText(el));
+        if (reads) continue;
         const isCv = CV.test(what), cover = COVER.test(what) && !isCv;
         qs.push({ id: id++, type: "file", cover, cv: isCv && !(OTHER_DOC.test(labelText(el)) && !CV.test(labelText(el))), other: !cover && !isCv && OTHER_DOC.test(what), question: labelText(el), els: [el], required: required(el) });
         continue;
@@ -784,8 +838,28 @@
     const ci = qs.findIndex((q) => q.key === "country"), si = qs.findIndex((q) => q.key === "state");
     if (si >= 0 && ci > si) qs.splice(si, 0, qs.splice(ci, 1)[0]);
     const files = qs.filter((q) => q.type === "file");
+    // SmartRecruiters: the first box reads the CV into the form, the second sends it.
+    if (SITE && SITE.id === "smartrecruiters") for (const q of files) if (!q.cover && !q.other && !/image\//i.test(q.els[0].accept || "")) q.cv = true;
     if (files.length && !files.some((q) => q.cv)) { const f = files.find((q) => !q.cover && !q.other); if (f) f.cv = true; }
     return qs;
+  }
+
+  // The words just over a part of a date ("Date of Birth" over Month, Day, Year).
+  function aroundText(el) {
+    let out = "";
+    for (let n = above(el), i = 0; n && i < 7; i++, n = above(n)) { const t = norm(n.textContent); if (t.length > 160) break; out = t; }
+    return out;
+  }
+  // Your country in the language of the page ("Irland", "Irlande"), beside its English name.
+  let landNames = null;
+  function countryNames(c) {
+    if (!c) return [c];
+    try {
+      if (!landNames) { landNames = new Map(); const en = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" }); for (let a = 65; a < 91; a++) for (let b = 65; b < 91; b++) { const k = String.fromCharCode(a, b); let n; try { n = en.of(k); } catch (e) {} if (n && !landNames.has(n.toLowerCase())) landNames.set(n.toLowerCase(), k); } }
+      const code = landNames.get(c.toLowerCase()), lang = document.documentElement.lang || navigator.language || "en";
+      const own = code && new Intl.DisplayNames([lang], { type: "region" }).of(code);
+      return own && own.toLowerCase() !== c.toLowerCase() ? [c, own] : [c];
+    } catch (e) { return [c]; }
   }
 
   // -------------------------------------------------------------- AI --
@@ -800,7 +874,7 @@
       if (q.combo && !q.options.length || q.few) {
         const at = q.few ? q.face : q.els[0];
         const opts = await comboOpen(at);
-        q.options = opts.map((o) => clean(o.textContent)).slice(0, 200);
+        q.options = opts.map(optText).slice(0, 200);
         comboClose(at);
         await sleep(80);
       }
@@ -824,6 +898,26 @@
     }
     if (lastErr) log("warn", "AI answers unavailable: " + lastErr);
     try { if (g.__lazyAnswers) g.__lazyAnswers.fix(ask, { resume_data: p.resume_data }); } catch (e) {}
+    for (const q of ask) {
+      const near = q.question + " " + (/^(month|day|year|monat|tag|jahr|mois|jour|ann[ée]e|mm|dd|yyyy)?$/i.test(norm(q.question)) ? aroundText(q.els[0]) : "");
+      // A date of birth is never made up ("1 January 2026", 30 Dec 2026): from your Standard answers or left empty.
+      if (/\b(date of birth|birth ?date|birthday|geburtsdatum|date de naissance|fecha de nacimiento)/i.test(near)) {
+        const d = g.__lazyAnswers && g.__lazyAnswers.dobDate && g.__lazyAnswers.dobDate();
+        const at = d && !isNaN(d) ? { y: d.getFullYear(), m: d.getMonth(), d: d.getDate() } : null;
+        const last = low(q.question).split(" ").pop();
+        if (!at) q.answer = null;
+        else if (/^(year|jahr|annee)$/.test(last)) q.answer = String(at.y);
+        else if (/^(day|tag|jour)$/.test(last)) q.answer = String(at.d);
+        else if (/^(month|monat|mois)$/.test(last)) q.answer = ["January February March April May June July August September October November December".split(" ")[at.m], String(at.m + 1), String(at.m + 1).padStart(2, "0")];
+      }
+      // Race and ethnicity: declined, or left empty when the form has no such choice.
+      if (/\b(race|races|racial|ethnicit(y|ies)|ethnic (origin|group|background)|hispanic|latin[oax])\b/i.test(q.question) && (q.options || []).length > 1) {
+        const no = q.options.find((o) => /\b(prefer not|rather not|decline|do(n't| not) wish|not to (say|answer|disclose|specify)|choose not|undisclosed)\b/i.test(o) && !/\bveteran\b/i.test(o));
+        q.answer = no || null;
+      }
+    }
+    // SmartRecruiters refuses a text that holds a semicolon.
+    if (SITE && SITE.id === "smartrecruiters") for (const q of ask) if (/^text/.test(q.type) && typeof q.answer === "string") q.answer = q.answer.replace(/\s*;\s*/g, ", ");
     // A second address line the form insists on (Dayforce), for an address of one line.
     for (const q of ask) if (q.type === "text" && q.required && (q.answer == null || q.answer === "") && /^address (line )?(2|two)$/i.test(q.question)) q.answer = "N/A";
     // Dayforce wants a line of detail beside "How did you hear about this job?".
@@ -960,12 +1054,12 @@
         return putDate(el, v, "mm/yyyy");
       }
       const bare = q.key === "state" ? v.replace(/^(county|co\.?|state of|province of)\s+/i, "") : v;
-      const names = q.key === "state" ? [v, bare, "Co. " + bare, "Co " + bare] : [v];
+      const names = q.key === "state" ? [v, bare, "Co. " + bare, "Co " + bare] : q.key === "country" ? countryNames(v) : [v];
       const NONE = ["Not applicable", "N/A", "Other", "Outside", "International", "None"];
       if (q.key === "phoneCode" && !q.select) {
         // Already on the user's country, or its box takes the full +353 number.
-        if (norm(el.textContent).includes(v) || norm(el.getAttribute("aria-label")).includes(b.country)) return true;
-        await comboChoose(el, [b.country, v]);
+        if (norm(el.textContent).includes(v) || norm(el.value) === v || norm(el.getAttribute("aria-label")).includes(b.country)) return true;
+        await comboChoose(el, [...countryNames(b.country), v]);
         return true;
       }
       if (q.face && visible(q.face) && el.options.length < 3) return (await comboChoose(q.face, names)) || (q.key === "state" && comboChoose(q.face, NONE));
@@ -981,7 +1075,17 @@
         return faceShows(q, texts[i]);
       }
       if (q.combo) {
-        if (await comboChoose(el, q.key === "phone" ? b.phoneCode : names)) return true;
+        // The list already holds your answer (read from your CV by the site).
+        const now = norm(el.value);
+        const city = q.key === "city" && !!splHost(el, /^SPL-AUTOCOMPLETE$/);
+        if (now && !city && names.some((n) => same(n, now))) return true;
+        if (city) {
+          // SmartRecruiters' place search: only a row in your own country will do.
+          const lands = countryNames(b.country);
+          if (lands.some((l) => low(now).includes(low(l)))) return true;
+          for (const l of lands) if (await comboChoose(el, v + ", " + l)) return true;
+        }
+        else if (await comboChoose(el, q.key === "phone" ? b.phoneCode : names)) return true;
         if (q.key === "state" && await comboChoose(el, NONE)) return true;
         // An address box with suggestions takes what is typed when none fits.
         if (el.tagName !== "INPUT" || !/^(address|city|location|zip|state|company|title)$/.test(q.key) || el.closest('[class*="select__control"]')) return false;
@@ -1048,9 +1152,25 @@
     next: /^(next|continue|next step|save (and|&) continue|save (and|&) next|proceed|weiter|n(ä|ae)chster schritt|fortfahren|suivant|continuer|siguiente|continuar|avanti|prosegui|volgende|doorgaan|dalej|neste|n(ä|a)sta|n(æ|ae)ste|forts(æ|ae|ä|a)tt?|seuraava|pr(ó|o)ximo|seguinte|avan(ç|c)ar)(?![a-z])/i,
     apply: /^(apply (for|to) (this |the )?(job|position|role|vacancy)( now)?|auf (diese|die) stelle bewerben|(zur )?online-?bewerbung|postuler (à|a) (cette|l').{0,20}|s(ø|o)k (på |pa )?(denne )?(jobb(en)?|stilling(en)?)|ans(ö|o)k( nu| h(ä|a)r)?|s(ö|o)k (tj(ä|a)nsten|jobbet)|hae (paikkaa|nyt)|inscribirme|inscribirse|inviar candidatura|solliciteer (nu|direct)|apply|apply now|apply for this (job|position|role)|apply online|start (your |my )?application|i'?m interested|bewerben|jetzt bewerben|online bewerben|postuler|candidater|solliciteer|aplicar|candidatar(se)?|candidati|aplikuj)$/i,
   };
-  const pageText = () => (document.body && document.body.innerText) || "";
-  const buttons = (root) => deepAll(root || document, 'button, input[type="submit"], input[type="button"], a[role="button"], [role="button"]').filter(visible);
-  const textOf = (x) => clean(x.value && x.tagName === "INPUT" ? x.value : x.textContent || x.getAttribute("aria-label") || "");
+  // What the site says; what LazyApply's own panel says is left out.
+  const pageText = () => {
+    let t = (document.body && document.body.innerText) || "";
+    const p = document.getElementById("autoFillTemplate"), own = p && p.innerText;
+    if (own && own.trim().length > 3) t = t.split(own).join("\n").split(own.trim()).join("\n");
+    return t;
+  };
+  const buttons = (root) => deepAll(root || document, 'button, input[type="submit"], input[type="button"], a[role="button"], [role="button"]').filter((x) => visible(x) && !ours(x));
+  // SmartRecruiters writes "Next" outside the button, into its component: read
+  // from there (100 of 100 jobs failed on 30 Dec 2026, Next was never seen).
+  const textOf = (x) => {
+    const own = clean(x.value && x.tagName === "INPUT" ? x.value : x.textContent || x.getAttribute("aria-label") || "");
+    if (own) return own;
+    const h = x.querySelector && x.querySelector("slot") && x.getRootNode().host;
+    return h ? clean(h.textContent || h.getAttribute("label") || h.getAttribute("aria-label") || "") : "";
+  };
+  // A site's own Next / Submit as a component: the real button inside it.
+  const realButton = (x) => (x && !/^(BUTTON|INPUT|A)$/.test(x.tagName) && deepAll(x.shadowRoot || x, 'button, input[type="submit"]').find(visible)) || x;
+  const usable = (x) => !x.disabled && !x.hasAttribute("disabled") && x.getAttribute("aria-disabled") !== "true";
 
   let opened = false; // the site's Apply button was pressed on this page
   function formRoot() {
@@ -1068,7 +1188,7 @@
     const fromSite = SITE && firstOf(document, SITE.open);
     if (fromSite) return fromSite;
     if (SITE && SITE.stop && firstOf(document, SITE.stop)) return null;
-    return deepAll(document, 'a, button, [role="button"]').filter(visible).find((x) => T.apply.test(textOf(x))) || null;
+    return deepAll(document, 'a, button, [role="button"]').filter((x) => visible(x) && !ours(x)).find((x) => T.apply.test(textOf(x))) || null;
   }
   function captcha() {
     return deepAll(document, 'iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[title*="challenge" i], iframe[src*="challenges.cloudflare.com"], iframe[src*="captcha-delivery.com"], img[src*="captcha" i], input[name*="captcha" i]').some((f) => visible(f) && (f.tagName !== "IFRAME" || f.getBoundingClientRect().height > 70));
@@ -1080,9 +1200,9 @@
     const other = deepAll(root || document, "input, textarea, select").filter((e) => visible(e) && !["password", "email", "hidden", "submit", "checkbox", "button"].includes((e.type || "").toLowerCase()) && !/user ?name|login|e-?mail/i.test(labelText(e)));
     return other.length < 2;
   }
-  const WORKING = /^(uploading|loading|processing|saving|submitting|sending|please wait|attaching)\b[^!?]{0,40}(\.{2,3}|\u2026|%)?$/i;
+  const WORKING = /^(uploading|loading|processing|saving|submitting|sending|please wait|attaching|chargement|envoi|wird (geladen|hochgeladen)|cargando|caricamento|laden)\b[^!?]{0,40}(\.{2,3}|\u2026|%)?$/i;
   // A file still going up: "Uploading..." or a progress bar inside the form.
-  const uploading = (root) => deepAll(root || document, '[role="alert"], [role="status"], [role="progressbar"], [aria-live], [class*="upload" i], [class*="progress" i]').some((e) => { const t = clean(e.textContent); return t.length < 90 && /^uploading\b/i.test(t) && visible(e); });
+  const uploading = (root) => deepAll(root || document, '[role="alert"], [role="status"], [role="progressbar"], [aria-live], [class*="upload" i], [class*="progress" i]').some((e) => { const t = clean(e.textContent); return t.length < 90 && /^(uploading|chargement|wird hochgeladen|cargando|caricamento|subiendo)\b/i.test(t) && visible(e) && !ours(e); });
   async function uploadsDone(root) {
     if (!uploading(root)) return;
     log("info", "A file is still uploading; waiting for it");
@@ -1092,11 +1212,12 @@
   }
   function flagged(root) {
     const out = [];
-    for (const el of deepAll(root, '[aria-invalid="true"]')) if (visible(el)) out.push(labelText(el));
+    for (const el of deepAll(root, '[aria-invalid="true"]')) if (visible(el) && !ours(el)) out.push(labelText(el));
     for (const e of deepAll(root, '[role="alert"], .error, .invalid-feedback, [class*="error-message" i], [class*="field-error" i], [class*="errorMessage" i]')) {
       const t = clean(e.textContent);
       // "Uploading..." is the site at work, never a refusal (Oracle, 30 Dec 2026).
-      if (t && t.length < 160 && !WORKING.test(t) && visible(e)) out.push(t);
+      // "The form Address form loaded" is Oracle talking to screen readers.
+      if (t && t.length < 160 && !WORKING.test(t) && !/^the form\b.{0,80}\bloaded$|^apply-flow\.|successfully (imported|uploaded)/i.test(t) && visible(e) && !ours(e)) out.push(t);
     }
     return [...new Set(out.filter(Boolean))].slice(0, 8);
   }
@@ -1113,14 +1234,20 @@
   // A Submit button that still says "Submitting..." / "Sending...": the send is not finished.
   const submitBusy = () => deepAll(document, "button, input[type='submit']").some((e) => visible(e) && /^(submitting|sending|processing|please wait|uploading)/i.test(norm(e.innerText || e.value || "")));
   function submitButton(root) {
-    if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s) return s; }
-    const inForm = buttons(root).filter((x) => T.submit.test(textOf(x)) || (x.type === "submit" && !T.next.test(textOf(x)) && !/search|filter|subscribe|sign ?in|log ?in|cookie|preferences/i.test(textOf(x))));
+    if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s && !T.next.test(textOf(s))) return realButton(s); }
+    // A button that says nothing of its type counts as "submit" to the browser:
+    // only one that says so, or that belongs to a form, can be the form's Submit
+    // (never a list's own button: "Country code").
+    const sends = (x) => x.type === "submit" && (x.getAttribute("type") === "submit" || !!x.form) && !x.getAttribute("aria-haspopup") && !x.hasAttribute("aria-expanded");
+    const inForm = buttons(root).filter((x) => T.submit.test(textOf(x)) || (sends(x) && textOf(x) && !T.next.test(textOf(x)) && !/search|filter|subscribe|sign ?in|log ?in|cookie|preferences/i.test(textOf(x))));
     // A button of type "submit" with other words ("Update", "Save section") is not
     // the end of the form while the page still offers Next.
     return inForm.find((x) => T.submit.test(textOf(x))) || (nextButton(root) ? null : inForm.find((x) => !/^(update|save|cancel|upload|add|edit|delete|remove|mettre (à|a) jour|enregistrer|aktualisieren|speichern|abbrechen|hinzuf(ü|u)gen|actualizar|guardar|opslaan)\b/i.test(textOf(x)))) || buttons(document).find((x) => /^(submit|submit application|send application|bewerbung absenden|absenden|envoyer|enviar)$/i.test(textOf(x))) || null;
   }
   function nextButton(root) {
-    if (SITE && SITE.next) { const s = firstOf(document, SITE.next); if (s) return s; }
+    if (SITE && SITE.next) { const s = firstOf(document, SITE.next); if (s) return realButton(s); }
+    // Oracle's short form writes "Next" on the button that sends elsewhere.
+    if (SITE && SITE.submit) { const s = firstOf(document, SITE.submit); if (s && T.next.test(textOf(s))) return realButton(s); }
     return buttons(root).find((x) => T.next.test(textOf(x))) || buttons(document).find((x) => T.next.test(textOf(x)) && x.closest("form, main, [role=main], [class*='apply' i]")) || null;
   }
 
@@ -1182,11 +1309,28 @@
     await say("Filling the form...", "Step " + stepNo + ": " + qs.length + " fields", true);
     // Resume first: many forms read it and fill the rest themselves.
     for (const q of qs.filter((x) => x.type === "file" && !x.cover)) {
-      try { if (await fillOne(q, b, p)) await sleep(2000); } catch (e) { log("warn", "Resume upload: " + e.message); }
+      try {
+        if (!q.els[0].isConnected) continue; // drawn anew by the box before it; read again below
+        if (await fillOne(q, b, p)) await sleep(2000);
+        // The site fills the form in from the CV: what it writes comes first.
+        if (q.cv && SITE && SITE.id === "smartrecruiters" && stepNo === 1) await waitFor(() => { const m = deepAll(document, "#email-input").map((x) => (x.shadowRoot && x.shadowRoot.querySelector("input")) || x).find((x) => "value" in x); return m && norm(m.value); }, 7000, 300);
+      } catch (e) { log("warn", "Resume upload: " + e.message); }
     }
     if (ask.length) {
       await say("Answering questions...", ask.length + " questions");
       await aiAnswers(p, qs);
+    }
+    // Read again where the site drew the form anew: nothing is typed into boxes that are gone.
+    if (qs.some((q) => !q.els[0].isConnected)) {
+      const now = formRoot(), fresh = now ? collect(now, b).filter((q) => !q.els.every((e) => e.dataset && e.dataset.lazyFilled === "1")) : [];
+      const said = new Map(qs.filter((q) => q.answer !== undefined).map((q) => [q.type + "|" + q.question, q.answer]));
+      for (const q of fresh) if (said.has(q.type + "|" + q.question)) q.answer = said.get(q.type + "|" + q.question);
+      if (fresh.length) {
+        log("info", "The site drew the form anew after reading the CV: " + fresh.length + " fields");
+        for (const q of fresh.filter((x) => x.type === "file" && x.cv && !(x.els[0].files && x.els[0].files.length))) { try { await fillOne(q, b, p); await sleep(1500); } catch (e) {} }
+        if (fresh.some((q) => q.type !== "basic" && q.type !== "file" && q.answer === undefined)) await aiAnswers(p, fresh);
+        qs.splice(0, qs.length, ...fresh);
+      }
     }
     let missing = [];
     let n = 0;
@@ -1232,6 +1376,25 @@
   function urlSaysSent(at) {
     return /thank[-_]?(you|s)|(^|[\/?&=_-])(confirmation|danke|merci)(?=$|[\/?&=_.-])|[\/?&=](application[-_])?(success|successful|submitted|applied|complete)(?=$|[\/?&=.])/i.test(at || location.pathname + location.search);
   }
+  const boxes = () => { const f = formRoot(); return f ? deepAll(f, 'input:not([type="hidden"]), textarea, select, [role="combobox"]').filter((e) => !ours(e) && (visible(e) || e.type === "file" || e.type === "radio" || e.type === "checkbox")).length : 0; };
+  // The step is on the page and has stopped changing. Oracle draws a step up to
+  // 8 s after Next: read before that, it had "0 fields".
+  async function drawn2(ms) {
+    let last = -1, since = Date.now();
+    await waitFor(() => {
+      const n = boxes() + (submitButton(formRoot() || document.body) ? 1000 : 0);
+      if (n !== last) { last = n; since = Date.now(); }
+      return codeWall() || captcha() || T.success.test(pageText()) || n > 0 && Date.now() - since > 1200;
+    }, ms, 200);
+  }
+  // Boxes for a code the site has e-mailed: nothing here can know it.
+  const CODE_Q = /\b(verification|security|confirmation|access|one[- ]time) (code|pin)\b|code de (v[ée]rification|confirmation|s[ée]curit[ée])|(best[äa]tigungs|verifizierungs|sicherheits)code|c[óo]digo de (verificaci[óo]n|seguridad|verifica[çc][ãa]o)|codice di verifica|verificatiecode|kod weryfikacyjny/i;
+  const codeWall = () => { const f = formRoot() || document.body; const l = deepAll(f, 'input:not([type="hidden"])').filter((e) => visible(e) && !ours(e)); const c = l.filter((e) => CODE_Q.test(labelText(e))); return c.length > 0 && c.length >= l.length - 2; };
+  const codeSent = () => leave("skipped", SITE.id + " e-mailed you a code to type in before the form (it knows your address already). Nothing was sent; apply to this one by hand", "verify");
+  // "Choose how you'd like to fill out your application form ... manually".
+  const byHand = () => { if (boxes()) return null; const l = deepAll(document, 'a, button, [role="button"], [role="link"], [tabindex="0"]').filter((x) => visible(x) && !ours(x) && /\b(manually|manuell|manuellement|manualmente|handmatig|r[ęe]cznie)\b/i.test(x.textContent) && clean(x.textContent).length < 90); return l.sort((a, b) => a.textContent.length - b.textContent.length)[0] || null; };
+  // A form that still holds empty required boxes has not been sent, whatever the page says.
+  const stillAsking = () => { const f = formRoot(); return !!f && deepAll(f, "input, textarea").filter((e) => /^(text|email|tel|textarea|)$/.test(e.type || "") && visible(e) && !ours(e) && !norm(e.value) && required(e)).length > 1; };
   let running = false;
   let ranHere = false; // this page load already ran on its job page
   async function run() {
@@ -1361,6 +1524,9 @@
       await breezyExtras(p);
       let missing = [];
       for (let step = 1; step <= 10; step++) {
+        if (step > 1 || SITE.id === "oracle") await drawn2(25000);
+        if (codeWall()) return codeSent();
+        { const hand = byHand(); if (hand) { log("info", "Filling the form in by hand: " + clean(hand.textContent).slice(0, 80)); hand.click(); await sleep(800); await drawn2(25000); } }
         const root = formRoot() || document.body;
         if (accountWall(root)) return leave("skipped", SITE.id + " asks for an account (sign-in / password) partway through; not created by the automation");
         missing = await fillStep(root, p, b, step);
@@ -1373,6 +1539,7 @@
         // Next step: required fields first, or the form will not move.
         if (missing.length) log("warn", "Step " + step + ": required without an answer: " + missing.join(" | "));
         await say("Next step...", textOf(nxt));
+        await waitFor(() => usable(nxt) || !nxt.isConnected, 8000, 300);
         const sig = pageText().length + ":" + deepAll(document, "input, select, textarea").length;
         // Dayforce: each part has its own "Update", which keeps what was typed.
         if (SITE.update) for (const u of deepAll(document, SITE.update.join(", ")).filter((x) => visible(x) && !x.disabled)) { u.click(); await sleep(1500); }
@@ -1381,11 +1548,13 @@
         const moved = await waitFor(() => (pageText().length + ":" + deepAll(document, "input, select, textarea").length) !== sig || T.success.test(pageText()), 12000, 400);
         await sleep(900);
         const errs = flagged(formRoot() || document.body);
+        if (codeWall()) return codeSent();
+        if (!moved && captcha()) return leave("failed", SITE.id + " shows a robot check (not solved by the automation)", "captcha");
         if (!moved && errs.length) return leave("failed", "The form did not accept step " + step + ": " + errs.join(" | ").slice(0, 300), "validation");
         if (T.success.test(pageText()) && !T.success.test(beforeText)) break;
       }
 
-      if (T.success.test(pageText()) && !T.success.test(beforeText)) {
+      if (T.success.test(pageText()) && !T.success.test(beforeText) && !stillAsking()) {
         await markCompleted(p);
         await say("Application submitted", "Moving to the next job...", false);
         await sleep(1500);
@@ -1394,7 +1563,9 @@
       if (missing.length) log("warn", "No answer for required: " + missing.join(" | "));
       if (captcha()) return leave("failed", SITE.id + " shows a captcha before Submit (not solved by the automation)", "captcha");
       const root = formRoot() || document.body;
+      if (codeWall()) return codeSent();
       const submit = submitButton(root);
+      if (submit) await waitFor(() => usable(submit) || !submit.isConnected, 8000, 300);
       if (!submit) return leave("failed", "No Submit button on the " + SITE.id + " form", "submit");
       await say("Submitting...", "");
       await spotlight(submit);
@@ -1407,7 +1578,7 @@
       submit.click();
       // Refused with named errors and the form still there: those fields once more.
       {
-        const bad = await waitFor(() => { const now = pageText(); if (T.success.test(now) || !formRoot() || captcha()) return "no"; return flagged(formRoot()).length ? "yes" : null; }, 5000, 400);
+        const bad = await waitFor(() => { const now = pageText(); if ((T.success.test(now) && !stillAsking()) || !formRoot() || captcha()) return "no"; return flagged(formRoot()).length ? "yes" : null; }, 5000, 400);
         if (bad === "yes") {
           const fr = formRoot();
           log("info", "The form named errors: " + flagged(fr).join(" | ") + "; filling those fields once more");
@@ -1431,7 +1602,9 @@
       }
       const outcome = await waitFor(() => {
         const now = pageText();
-        if (T.success.test(now) && (!T.success.test(beforeText) || !formRoot())) return "ok";
+        if (SITE.done && firstOf(document, SITE.done)) return "ok";
+        if (T.success.test(now) && (!T.success.test(beforeText) || !formRoot()) && !stillAsking()) return "ok";
+        if (codeWall()) return "verify";
         if (urlSaysSent() && !formRoot()) return "ok";
         if (T.verify.test(now) && !T.verify.test(beforeText)) return "verify";
         if (captcha()) return "captcha";
@@ -1487,7 +1660,7 @@
     setInterval(() => { if (location.href !== last) { last = location.href; setTimeout(run, 900); } }, 1000);
   }
   g.__lazyMultiAtsRun = run;
-  const api = { flagged, uploading, SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
+  const api = { ours, textOf, countryNames, codeWall, byHand, stillAsking, pageText, listFor, uploading, SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
   g.__lazyMultiAtsApi = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

@@ -986,8 +986,8 @@
   }
 
   // Voluntary diversity (EEO) questions.
-  const EEO = /\b(gender|race|racial|ethnic|ethnicity|hispanic|latin[oax]|latine|veteran|disabilit|disabled|sexual orientation|transgender|lgbt)/;
-  const DECLINE = /\b(decline|prefer not|don t wish|do not wish|not wish|choose not|rather not|not to (say|answer|disclose|self identify)|wish not|not disclose|undisclosed|do not want|don t want)\b/;
+  const EEO = /\b(gender|race|racial|ethnic|ethnicity|hispanic|latin[oax]|latine|veteran|disabilit|disabled|sexual orientation|transgender|lgbt|under ?represented (group|minorit)|colou?r race)/;
+  const DECLINE = /\b(declin(e|es|ed|ing)|not declar\w*|undeclared|not (specified|stated|provided)|no answer|prefer (not|to not)|don t wish|do not wish|not wish|choose not|rather not|not to (say|answer|disclose|self identify)|wish not|not disclose|undisclosed|do not want|don t want)\b/;
   // "I am a protected veteran, but I choose not to say which kind" says the user
   // IS one: only a choice that claims nothing is a way of not answering.
   const CLAIMS = /^(yes|i am an? |i m an? |i have |i identify as|i belong)/;
@@ -1990,7 +1990,21 @@
     if (iso) return MONTH_NAMES[+iso[1] - 1] || "";
     return MONTH_NAMES.find((x) => new RegExp("\\b" + x.slice(0, 3), "i").test(v)) || "";
   }
+  // "Do you currently hold a Visa or Work Permit for the country ...?" with "No, I
+  // do not need one, I am a citizen" among the choices: that one, never "Yes", which
+  // asked for the day a visa you do not have runs out (Stryker, 30 Dec 2026).
+  const HOLD_PERMIT = /\b(hold|have|possess)\b.{0,40}\b(visa|work permit|residence permit)\b/;
+  const CITIZEN_NO_NEED = /\b(do not|don t|not|no) (need|require|applicable)\b.{0,80}\b(citizen|citizenship|national|nationality)\b|\b(citizen|national)\b.{0,60}\b(do not|don t|not) (need|require)/;
   function answerFor(q, profile, jobPlace) {
+    const a = answerFor0(q, profile, jobPlace);
+    const q0 = q;
+    if (a && /^yes\b/i.test(String(a)) && HOLD_PERMIT.test(norm(q0 && q0.question))) {
+      const c = (q0.options || []).map((o) => String(typeof o === "object" && o ? o.label || o.text || o.value : o)).find((o) => CITIZEN_NO_NEED.test(norm(o)));
+      if (c) return c;
+    }
+    return a;
+  }
+  function answerFor0(q, profile, jobPlace) {
     const question = withHome(String((q && (q.question || q.label)) || ""), profile);
     const opts = Array.isArray(q && q.options) ? q.options.map((o) => (typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o != null && String(o).trim()) : [];
     const t = norm(question);
@@ -2684,7 +2698,46 @@
       if (self.__lazyDbg) self.__lazyDbg.log("ai", "warn", 'Options of "' + String(q.question || "").slice(0, 120) + '" read again from the page: ' + own.join(" / ").slice(0, 200), { was: String(was || "").slice(0, 200) });
     }
   }
+  // Yours to say, never said for you: race and ethnicity are declined, or left
+  // empty when the form gives no such choice, and the place you were born is not
+  // guessed from where you live. The AI read "Black" and "Ireland" from the
+  // profile and 8 applications of 30 Dec 2026 went out with them.
+  const RACE_ASK = /\b(race|races|racial|ethnic|ethnicity|ethnicities|hispanic|latin[oax]|latine)\b/;
+  const BIRTH_ASK = /\b(country|place|city|town|state|region|county|province) (of|in which you were|where you were) (your )?(birth|born)\b|\bbirth ?(country|place|city|town)\b|\bwhere were you born\b/;
+  function keepPrivate(questions) {
+    for (const q of questions || []) {
+      if (!q || q.answer == null || q.answer === "") continue;
+      const t = norm(q.question);
+      const opts = (Array.isArray(q.options) ? q.options : []).map((o) => String(typeof o === "object" && o ? o.label || o.text || o.value : o)).filter((o) => o.trim());
+      const said = norm([].concat(q.answer).join(" "));
+      if (RACE_ASK.test(t) && t.length < 400 && !/\b(other than|apart from|adjustments?|accommodations?|acknowledge|equal (opportunity )?employer.{0,200}(agree|understand|confirm))\b/.test(t) && !(DECLINE.test(said) && !CLAIMS.test(said + " "))) {
+        // "Are you Hispanic or Latino?" with only Yes and No is about race too.
+        const no = declineOf(opts);
+        q.answer = no ? (Array.isArray(q.answer) ? [no] : no) : opts.length || /^(checkbox|radio|select|combobox|button-select|multi)/.test(String(q.type || "")) ? null : "Prefer not to say";
+        try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": ' + (q.answer ? "declined" : "left empty (no choice that declines)")); } catch (e) {}
+      } else if (BIRTH_ASK.test(t) && !(STD.birthCountry && BIRTH_COUNTRY_Q.test(t))) {
+        q.answer = null;
+        try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "info", 'Answer for "' + String(q.question || "").slice(0, 120) + '": left empty (where you were born is not in your profile)'); } catch (e) {}
+      }
+    }
+    return questions;
+  }
   function fix(questions, profile) {
+    // One question that cannot be read must not leave all the others unchecked
+    // (Lever, 30 Dec 2026: "Decline to self-identify" was in the list, and the
+    // AI's own answer went in).
+    let out;
+    const tell = (e, q) => { try { if (self.__lazyDbg) self.__lazyDbg.log("ai", "error", "Checking the answers failed" + (q ? ' at "' + String(q.question || "").slice(0, 120) + '"' : "") + ": " + ((e && e.message) || e), { stack: String((e && e.stack) || "").slice(0, 1500) }); } catch (x) {} };
+    try { out = fixAll(questions, profile); }
+    catch (e) {
+      tell(e);
+      for (const q of questions || []) { try { fixAll([q], profile); } catch (x) { tell(x, q); } }
+      out = questions;
+    }
+    try { keepPrivate(questions); } catch (e) { tell(e); }
+    return out;
+  }
+  function fixAll(questions, profile) {
     if (!Array.isArray(questions)) return questions;
     const place = jobPlaceOnPage();
     const money = moneyContext(questions.map((q) => ({ question: (q && (q.question || q.label)) || "", label: labelOf(q && q.element) })), place);
@@ -2758,6 +2811,13 @@
       let tmpOpts = false;
       try {
         if (q && !Array.isArray(q.options) && Array.isArray(q.optionsText)) q.options = q.optionsText;
+        // A plain drop-down menu keeps its choices in the menu itself. They never
+        // got here, so the AI's pick went in as it was: "Black or African
+        // American" on Lever beside "Decline to self-identify" (30 Dec 2026).
+        if (q && q.type === "select" && (!Array.isArray(q.options) || !q.options.length) && Array.isArray(q.mainElement) && q.mainElement[2] && q.mainElement[2].options) {
+          const l = Array.from(q.mainElement[2].options).map((o) => String(o.textContent || "").replace(/\s+/g, " ").trim()).filter(Boolean);
+          if (l.length > 1) { q.options = l; tmpOpts = true; }
+        }
         // Radio and checkbox groups keep their choices in mainElement[1] (the
         // list the AI is sent), not in options: read them there, so "how soon
         // can you start?" gets "Within 1 month" and not a sentence no choice matches.

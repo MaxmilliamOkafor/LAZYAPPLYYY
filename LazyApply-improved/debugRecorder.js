@@ -130,9 +130,10 @@
   function saveCtx() { try { chrome.storage.local.set({ [CTX]: ctx }); } catch (e) {} }
   const ready = (async () => {
     try {
-      const r = await chrome.storage.local.get([SETTINGS, CTX, "applicationState", "automationTabId", "globalTabId"]);
+      const r = await chrome.storage.local.get([SETTINGS, CTX, "applicationState", "automationTabId", "globalTabId", "lazyParallelRun"]);
       settings = Object.assign({}, DEFAULTS, r[SETTINGS] || {});
       if (r[CTX]) ctx = Object.assign(ctx, r[CTX]);
+      if (ctx.parallel && !(r.lazyParallelRun && r.lazyParallelRun.active)) { ctx.run = null; ctx.idx = null; ctx.parallel = 0; } // it ended while the background slept
       if (r.automationTabId != null) ctx.autoTab = r.automationTabId;
       if (r.globalTabId != null) ctx.dashTab = Number(r.globalTabId);
       if (r.applicationState) prev.applicationState = shape(r.applicationState);
@@ -148,7 +149,7 @@
       n: (st.links || []).length,
     };
   }
-  function newRun(st) {
+  function newRun(st, parallel) {
     const d = new Date();
     const p = (x) => String(x).padStart(2, "0");
     ctx.run = "run-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
@@ -157,13 +158,13 @@
     ctx.total = (st.links || []).length;
     const boards = {};
     for (const l of st.links || []) { const b = C.atsOf(l && (l.jobBoard || l.platform), l && l.url); boards[b] = (boards[b] || 0) + 1; }
-    log("run", "info", "Run started: " + ctx.total + " jobs" + (st.emailApplyOption ? ", with referral emails" : "") + " (" + Object.entries(boards).sort((a, b) => b[1] - a[1]).map((x) => x[0] + " " + x[1]).join(", ") + ")", { boards, sessionId: st.sessionId || undefined, parallel: !!(g.LazyParallel && g.LazyParallel._internal && g.LazyParallel._internal.run) }, { job: null });
+    log("run", "info", "Run started: " + ctx.total + " jobs" + (st.emailApplyOption ? ", with referral emails" : "") + " (" + Object.entries(boards).sort((a, b) => b[1] - a[1]).map((x) => x[0] + " " + x[1]).join(", ") + ")", { boards, sessionId: st.sessionId || undefined, parallel: !!parallel || !!(g.LazyParallel && g.LazyParallel._internal && g.LazyParallel._internal.run) }, { job: null });
   }
   const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return "?"; } };
   function onState(key, st) {
     const was = prev[key];
     if (!st) {
-      if (was && key === "applicationState" && ctx.run) {
+      if (was && key === "applicationState" && ctx.run && !ctx.parallel) {
         log("run", "info", "Run state cleared (run over)", undefined, { job: null });
         ctx.run = null; ctx.idx = null; saveCtx();
       }
@@ -175,7 +176,7 @@
     const worker = key !== "applicationState";
     const tag = worker ? " (tab " + key.split(/[^0-9]+/).filter(Boolean).pop() + ")" : "";
     if (!worker) {
-      if (now.active && (!ctx.run || (was && !was.active) || (was && was.n !== now.n && now.idx === 0))) newRun(st);
+      if (now.active && !ctx.parallel && (!ctx.run || (was && !was.active) || (was && was.n !== now.n && now.idx === 0))) newRun(st);
       if (now.idx !== ctx.idx || !was) {
         ctx.idx = now.idx;
         const l = (st.links || [])[now.idx] || {};
@@ -206,6 +207,23 @@
     }
   }
 
+  // Several job windows: the run is kept under "lazyParallelRun", not under
+  // applicationState. It was never named, so the Debugger showed "No runs
+  // recorded yet" beside 250,000 events (Max, 30 Dec 2026).
+  let endTimer = null;
+  function onParallel(r) {
+    if (r && r.active && r.master) {
+      clearTimeout(endTimer); endTimer = null;
+      if (ctx.run && ctx.parallel === r.startedAt) return;
+      newRun(r.master, true);
+      ctx.parallel = r.startedAt;
+      saveCtx();
+    } else if (ctx.run && ctx.parallel && !endTimer) {
+      // Its report is written just after it ends: still part of it.
+      endTimer = setTimeout(() => { endTimer = null; log("run", "info", "Run state cleared (run over)", undefined, { job: null }); ctx.run = null; ctx.idx = null; ctx.parallel = 0; saveCtx(); }, 20000);
+    }
+  }
+
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
     for (const k of Object.keys(changes)) {
@@ -213,6 +231,7 @@
       if (k === SETTINGS) { settings = Object.assign({}, DEFAULTS, changes[k].newValue || {}); continue; }
       const nv = changes[k].newValue;
       if (/^applicationState/.test(k)) { onState(k, nv); continue; }
+      if (k === "lazyParallelRun") { onParallel(nv); continue; }
       if (k === "automationTabId") { ctx.autoTab = nv == null ? null : nv; saveCtx(); }
       if (k === "globalTabId" && nv != null) { ctx.dashTab = Number(nv); saveCtx(); }
       if (k === "lazyEmailLog") {
@@ -229,7 +248,7 @@
   });
 
   // ---- messages -------------------------------------------------------------
-  const QUIET = /^LAZY_DBG/;
+  const QUIET = /^(LAZY_DBG|LAZY_ALIVE|AUTOMATION_CONTROL_TAB|automationControlMessage|PARALLEL_PROGRESS)/; // the last four only redraw the panel: 9,000 lines a run
   function msgName(r) {
     if (!r || typeof r !== "object") return String(r);
     return String(r.type || r.message || r.action || r.cmd || r.kind || Object.keys(r).slice(0, 4).join(","));
@@ -348,7 +367,7 @@
   });
   wrap(chrome.tabs, "remove", "Close tab", (a) => ({ lvl: "info", msg: "Close " + [].concat(a[0]).map(tabLabel).join(", "), extra: { tab: typeof a[0] === "number" ? a[0] : null } }));
   wrap(chrome.tabs, "sendMessage", "Message to tab", (a) => {
-    if (a[1] && a[1].type === "LAZY_DBG_SNAPSHOT") return null;
+    if (a[1] && (a[1].type === "LAZY_DBG_SNAPSHOT" || QUIET.test(msgName(a[1])))) return null;
     return { cat: "msg", msg: "Message to " + tabLabel(a[0]) + ": " + msgName(a[1]), data: a[1], extra: Object.assign({ tab: a[0] }, jobFor(a[0])) };
   });
   if (chrome.windows) wrap(chrome.windows, "create", "Open window", (a) => ({ lvl: "info", msg: "Open window" + (a[0] && a[0].url ? ": " + C.clip(String(a[0].url), 200) : ""), data: a[0] }));
