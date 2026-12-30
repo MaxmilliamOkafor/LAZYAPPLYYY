@@ -162,6 +162,10 @@
     if (!nw || typeof nw !== "object" || typeof nw.currentIndex !== "number") return false;
     const key = toWorker(w, "applicationState");
     const cur = ((await orig.get(key)) || {})[key];
+    // Paused or not is never decided by a page's saved copy: a copy read while
+    // the run was paused paused it again after Resume. Only the Pause and
+    // Resume buttons change it, through the background.
+    if (cur && cur.isAutomationActive && nw.isAutomationActive && !!cur.isPaused !== !!nw.isPaused) items.applicationState = Object.assign({}, nw, { isPaused: !!cur.isPaused });
     if (!cur || !cur.isAutomationActive || typeof cur.currentIndex !== "number") return false;
     const a = Array.isArray(cur.links) ? cur.links : null, b = Array.isArray(nw.links) ? nw.links : null;
     const sameRun = a && b && a.length === b.length && ((a[0] || {}).url || "") === ((b[0] || {}).url || "");

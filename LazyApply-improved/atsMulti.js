@@ -1078,12 +1078,23 @@
     const other = deepAll(root || document, "input, textarea, select").filter((e) => visible(e) && !["password", "email", "hidden", "submit", "checkbox", "button"].includes((e.type || "").toLowerCase()) && !/user ?name|login|e-?mail/i.test(labelText(e)));
     return other.length < 2;
   }
+  const WORKING = /^(uploading|loading|processing|saving|submitting|sending|please wait|attaching)\b[^!?]{0,40}(\.{2,3}|\u2026|%)?$/i;
+  // A file still going up: "Uploading..." or a progress bar inside the form.
+  const uploading = (root) => deepAll(root || document, '[role="alert"], [role="status"], [role="progressbar"], [aria-live], [class*="upload" i], [class*="progress" i]').some((e) => { const t = clean(e.textContent); return t.length < 90 && /^uploading\b/i.test(t) && visible(e); });
+  async function uploadsDone(root) {
+    if (!uploading(root)) return;
+    log("info", "A file is still uploading; waiting for it");
+    await say("Waiting for your CV to finish uploading...", "");
+    await waitFor(() => !uploading(formRoot() || document.body), 60000, 500);
+    await sleep(600);
+  }
   function flagged(root) {
     const out = [];
     for (const el of deepAll(root, '[aria-invalid="true"]')) if (visible(el)) out.push(labelText(el));
     for (const e of deepAll(root, '[role="alert"], .error, .invalid-feedback, [class*="error-message" i], [class*="field-error" i], [class*="errorMessage" i]')) {
       const t = clean(e.textContent);
-      if (t && t.length < 160 && visible(e)) out.push(t);
+      // "Uploading..." is the site at work, never a refusal (Oracle, 30 Dec 2026).
+      if (t && t.length < 160 && !WORKING.test(t) && visible(e)) out.push(t);
     }
     return [...new Set(out.filter(Boolean))].slice(0, 8);
   }
@@ -1354,6 +1365,7 @@
         if (SITE.multiForm) for (const other of deepAll(document, SITE.form[0]).filter((f) => f !== root && visible(f))) missing = missing.concat(await fillStep(other, p, b, step));
         const sub = submitButton(root);
         const nxt = nextButton(root);
+        await uploadsDone(root);
         if (sub && (!nxt || T.submit.test(textOf(sub)))) break;
         if (!nxt) break;
         // Next step: required fields first, or the form will not move.
@@ -1473,7 +1485,7 @@
     setInterval(() => { if (location.href !== last) { last = location.href; setTimeout(run, 900); } }, 1000);
   }
   g.__lazyMultiAtsRun = run;
-  const api = { SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
+  const api = { flagged, uploading, SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
   g.__lazyMultiAtsApi = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

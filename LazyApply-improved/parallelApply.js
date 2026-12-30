@@ -602,22 +602,17 @@
     await g.handleAutomationInterrupted(master);
   }
 
+  // Not queued behind the other steps (opening a job, asking the server): a
+  // press used to take effect up to 8 s later, so the other windows still
+  // showed the old button and a second press undid the first (21 Dec log).
   async function setPaused(paused) {
     if (!run) return;
-    // Time spent paused does not count towards any tab's job timeout.
+    const since = run.master.pausedAt || 0;
     if (paused && !run.master.isPaused) run.master.pausedAt = Date.now();
-    if (!paused && run.master.pausedAt) {
-      const gap = Math.max(0, Date.now() - run.master.pausedAt);
-      delete run.master.pausedAt;
-      for (const id of workerIds()) {
-        const w = run.workers[id];
-        if (w && w.claimedAt) w.claimedAt += gap;
-        const key = wkey("jobTimeoutSet", id);
-        const jt = ((await store.get(key)) || {})[key];
-        if (jt && jt.time) await store.set({ [key]: { ...jt, time: jt.time + gap } });
-      }
-    }
+    if (!paused) delete run.master.pausedAt;
     run.master.isPaused = paused;
+    // Read by the Pause button of every window (inject-autofill-template.js).
+    if (!paused) await store.set({ lazyResumedAt: Date.now() });
     for (const id of workerIds()) {
       const key = wkey("applicationState", id);
       const ws = ((await store.get(key)) || {})[key];
@@ -627,11 +622,45 @@
       }
       chrome.tabs.sendMessage(id, { type: "AUTOMATION_STATE_CHANGED", isPaused: paused }).catch(() => {});
     }
+    // Time spent paused does not count towards any tab's job timeout.
+    if (!paused && since) {
+      const gap = Math.max(0, Date.now() - since);
+      for (const id of workerIds()) {
+        const w = run && run.workers[id];
+        if (w && w.claimedAt) w.claimedAt += gap;
+        const key = wkey("jobTimeoutSet", id);
+        const jt = ((await store.get(key)) || {})[key];
+        if (jt && jt.time) await store.set({ [key]: { ...jt, time: jt.time + gap } });
+      }
+    }
     await save();
     if (!paused) for (const id of workerIds()) touch(id); // time spent paused is not "nothing happened"
-    if (!paused) for (const id of workerIds()) if (run && run.workers[id] && run.workers[id].waiting) await claimNext(id);
     broadcast();
+    if (!paused) await serial(async () => {
+      for (const id of workerIds()) if (run && !run.master.isPaused && run.workers[id] && run.workers[id].waiting) await claimNext(id);
+      broadcast();
+    });
   }
+
+  // A job tab whose own copy says something else than the run (an old copy was
+  // saved over it) is put right: it sat on "Automation Paused..." by itself.
+  try {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== "local" || !run) return;
+      for (const k of Object.keys(ch)) {
+        const m = /^applicationState@w(\d+)$/.exec(k), nv = m && ch[k].newValue;
+        if (!nv || !nv.isAutomationActive || !isWorker(+m[1]) || !!nv.isPaused === !!run.master.isPaused) continue;
+        setTimeout(() => serial(async () => {
+          if (!run || !isWorker(+m[1])) return;
+          const cur = ((await store.get(k)) || {})[k], want = !!run.master.isPaused;
+          if (!cur || !cur.isAutomationActive || !!cur.isPaused === want) return;
+          await store.set({ [k]: { ...cur, isPaused: want } });
+          chrome.tabs.sendMessage(+m[1], { type: "AUTOMATION_STATE_CHANGED", isPaused: want }).catch(() => {});
+          try { if (self.LazyDebug) self.LazyDebug.log("run", "warn", "Tab " + run.workers[m[1]].slot + " had an old copy saying " + (want ? "running" : "paused") + "; put right"); } catch (e) {}
+        }), 1500);
+      }
+    });
+  } catch (e) {}
 
   // ------------------------------------------------------------ events --
   // Every message from the extension's own pages goes through here first.
@@ -662,7 +691,7 @@
         await serial(() => finishJob(id));
         sendResponse({ success: true, tabId: id });
       } else if (type === "AUTOMATION_CONTROL") {
-        if (request.action === "PAUSE" || request.action === "RESUME") await serial(() => setPaused(request.action === "PAUSE"));
+        if (request.action === "PAUSE" || request.action === "RESUME") setPaused(request.action === "PAUSE").catch(() => {});
         sendResponse({ success: true });
       } else if (type === "QUIT_AUTOMATION_BUTTON") {
         await serial(() => interruptAll());
@@ -896,7 +925,7 @@
   }
 
   g.LazyParallel = {
-    pauseAll: (p) => serial(() => setPaused(p)),
+    pauseAll: (p) => setPaused(p),
     // What the dashboard's dialog shows (panelKeeper.js).
     current: () => {
       if (!run) return null;

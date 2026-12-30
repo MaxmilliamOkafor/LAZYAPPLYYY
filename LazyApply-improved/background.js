@@ -1768,6 +1768,9 @@ chrome.runtime.onMessage.addListener(function (request, sender, sendResponse) {
           return sendResponse({ ok: true });
         }
         const pause = request.what === "PAUSE";
+        // Pause just after Resume: the button changed under the second click.
+        if (pause && Date.now() - (Number(((await chrome.storage.local.get("lazyResumedAt")) || {}).lazyResumedAt) || 0) < 8000) return sendResponse({ ok: true });
+        if (!pause) await chrome.storage.local.set({ lazyResumedAt: Date.now() });
         self.__lazyPauseAsk = { what: request.what, at: Date.now() };
         if (run.many) await self.LazyParallel.pauseAll(pause);
         else if (main && main.isAutomationActive) {
@@ -4709,6 +4712,7 @@ const legacyOnMessage = (request, sender, sendResponse) => {
     if (request.action === "PAUSE" || request.action === "RESUME") {
       self.__lazyPauseAsk = { what: request.action, at: Date.now() };
       const isPaused = request.action === "PAUSE";
+      if (!isPaused) chrome.storage.local.set({ lazyResumedAt: Date.now() });
       console.log(`Automation ${isPaused ? "paused" : "resumed"}`);
 
       // Update application state using Promises

@@ -11,6 +11,36 @@
  */
 (function () {
   "use strict";
+  // THE RUN PAUSES ONLY WHEN YOU PRESS PAUSE (Max, 30 Dec 2026: "randomly
+  // pauses requiring me to keep clicking Resume"). Every job window has this
+  // button, and one press counts for all of them. So a press is dropped when:
+  //  - a script made it (the site or another extension);
+  //  - it is "Pause" from the keyboard: the button kept the focus after
+  //    Resume, and the next Space or Enter paused the run again;
+  //  - it is "Pause" within 8 s of a Resume in any window: pressing Resume in
+  //    the first window turned the button under the next one into Pause, so
+  //    going round the windows paused the run again.
+  if (!window.__lazyPauseGate) {
+    window.__lazyPauseGate = true;
+    var resumedAt = 0, KEEP_MS = 8000;
+    try {
+      chrome.storage.local.get("lazyResumedAt", function (r) { resumedAt = Math.max(resumedAt, Number(r && r.lazyResumedAt) || 0); });
+      chrome.storage.onChanged.addListener(function (c, a) { if (a === "local" && c.lazyResumedAt) resumedAt = Number(c.lazyResumedAt.newValue) || 0; });
+    } catch (e) {}
+    window.addEventListener("click", function (e) {
+      var t = (e.composedPath && e.composedPath()[0]) || e.target;
+      var b = t && t.closest && t.closest("#main-automation-control-div button");
+      if (!b) return;
+      var pausing = b.id === "control-pause-button-automation" && !/resume/i.test(b.textContent || "");
+      var why = !e.isTrusted ? "a script pressed it, not you" : pausing && e.detail === 0 ? "a key pressed it, not a click" : pausing && Date.now() - resumedAt < KEEP_MS ? "the run was resumed a moment ago" : "";
+      if (b.id === "control-pause-button-automation") { try { b.blur(); } catch (x) {} }
+      if (why) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      } else if (!pausing && b.id === "control-pause-button-automation") resumedAt = Date.now();
+      try { if (self.__lazyDbg) self.__lazyDbg.log("run", why ? "warn" : "info", '"' + (b.textContent || "").trim() + '" ' + (why ? "ignored: " + why : "pressed by you")); } catch (x) {}
+    }, true);
+  }
   // While a site has a modal <dialog> open, everything outside it is inert
   // (unclickable), so the panel lives inside the topmost modal until it closes.
   var topModal = function () {
