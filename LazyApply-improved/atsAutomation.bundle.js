@@ -157,6 +157,8 @@
   async function waitCaptcha(say, ms) {
     // Job Genie still tailoring this job's CV and cover letter: Submit waits for it.
     try { const T = (typeof globalThis !== "undefined" ? globalThis : window).__lazyTailor; if (T && (T.pending() || window !== window.top)) await T.wait(say); } catch (e) {}
+    // A cover letter file still being written for a form that requires one (letterFile.js).
+    try { const F = (typeof globalThis !== "undefined" ? globalThis : window).__lazyLetter; if (F) await F.wait(); } catch (e) {}
     const t0 = Date.now();
     let told = false;
     for (;;) {
@@ -1570,6 +1572,24 @@
       const me = personal(profile);
       return [homeCity(me), me.country].map((x) => norm(x)).filter(Boolean).map((x) => x.replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
     }
+    // "What city and country do you currently reside in?" (Ashby, 29 Dec 2026):
+    // the AI wrote a name and an e-mail address there.
+    if (/^(what|which|in (what|which)) (city|town|location)( (and|or) (country|state|region|county))?( (and|or) (country|state|region))? (do|are) you (currently |presently |now )?(live|living|reside|residing|based|located)( in| at)?$|^(what is |please (state|enter|provide) )?(your )?(current |present )?(city|town) and country( of residence)?$/.test(t)) {
+      const me = personal(profile);
+      if (me.city && me.country) return [homeCity(me), me.country].map((x) => norm(x).replace(/\b\w/g, (c) => c.toUpperCase())).join(", ");
+    }
+    // "Where are you previously employed? (Company Name)": the last job that has ended.
+    if (/^(where (are|were|have) you (been )?previously (employed|worked|work)|(what is |please state )?(the )?(name of )?(your )?(previous|former|prior) (employer|company|workplace))( s)?( name)?( company name| name of company| company)?$/.test(t)) {
+      const past = ((profile && profile.resume_data && profile.resume_data.workExperience) || []).filter((w) => w && w.company && w.endDate && w.currentlyWorkHere !== true && !/^(present|current|now)$/i.test(String(w.endDate).trim()))
+        .sort((a, b) => String(b.endDate).localeCompare(String(a.endDate)))[0];
+      const c = past && past.company;
+      if (c) return String(typeof c === "object" ? c.name || c.title || "" : c).trim();
+    }
+    // "If your answer is no, please specify your availability" (Ayvens): the AI's own date was five months out.
+    if (/^(if (your answer is )?(no|not)( above)? )?(please )?(specify|state|indicate|give|tell us) (your )?(availability|available date|start availability)( (in the (field|box) )?below| to start)?$/.test(t)) {
+      const d = startDate().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+      return "I can start from " + d + (STD.notice || ownNotice(profile) ? " (" + String(STD.notice || ownNotice(profile)).trim() + " notice)." : ".");
+    }
     // Plain city / country / location boxes: the profile's own.
     { const me = personal(profile); const cap = (x) => norm(x).replace(/\b\w/g, (c) => c.toUpperCase());
       if (/^(current |your )?(city|town|city of residence|town city|city town)$/.test(t) && me.city) return cap(addressForm() ? me.city : homeCity(me));
@@ -1623,7 +1643,7 @@
   // profile's address; Line 2 and the extension stay empty when the profile
   // has nothing for them. Returns null for any other question.
   const ADDR1_Q = /^(street )?address( line)? ?1$|^street address( line 1)?$|^street( and (house )?number)?$/;
-  const ADDR_FULL_Q = /^(your |current |full |home |postal |residential |mailing |permanent )*address$|^(your |current )?(full |home )?address including (postcode|post code|zip|postal code|eircode)$/;
+  const ADDR_FULL_Q = /^(what is |whats |what s |please (state|enter|provide|give) )?(your |current |full |home |postal |residential |mailing |permanent )*address$|^(your |current )?(full |home )?address including (postcode|post code|zip|postal code|eircode)$/;
   const ADDR2_Q = /^(street )?address( line)? ?2$|^address 2$|^(apartment|apt|suite|unit|flat)\b.{0,30}$|^address (line )?(two|continued)$/;
   const ADDR3_Q = /^(street )?address( line)? ?3$/;
   const POSTAL_Q = /^(postal|post|zip|postal zip|zip postal) ?code$|^postcode$|^zip$|^eircode$|^zip code postal code$|^postal code zip code$|^post code eircode$/;

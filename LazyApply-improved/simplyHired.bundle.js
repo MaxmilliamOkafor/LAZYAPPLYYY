@@ -157,6 +157,8 @@
   async function waitCaptcha(say, ms) {
     // Job Genie still tailoring this job's CV and cover letter: Submit waits for it.
     try { const T = (typeof globalThis !== "undefined" ? globalThis : window).__lazyTailor; if (T && (T.pending() || window !== window.top)) await T.wait(say); } catch (e) {}
+    // A cover letter file still being written for a form that requires one (letterFile.js).
+    try { const F = (typeof globalThis !== "undefined" ? globalThis : window).__lazyLetter; if (F) await F.wait(); } catch (e) {}
     const t0 = Date.now();
     let told = false;
     for (;;) {

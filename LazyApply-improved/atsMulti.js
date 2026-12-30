@@ -935,6 +935,8 @@
     const el = q.els[0];
     await spotlight(el);
     if (q.type === "file") {
+      // A cover letter the form insists on: Job Genie's, else one written here (letterFile.js).
+      if (q.cover && q.required && !(el.files && el.files.length) && g.__lazyLetter) return g.__lazyLetter.fill(el);
       if (!q.cv || el.files && el.files.length) return !!(el.files && el.files.length) || !q.required;
       return uploadFile(el, p);
     }

@@ -91,8 +91,18 @@
   const DOB_NAME = /^((please )?(provide|enter|give|state) )?(your )?(date of birth|birth ?date|dob|geburtsdatum|date de naissance|fecha de nacimiento)( ?\([^()]*\))?$/i;
   // The same question still empty each time Next was pressed: nothing here can
   // answer it. The job is left naming it, not after 4 minutes of pressing.
+  // Counted for each question by itself: when one box takes its answer and loses
+  // it again, the list of empty questions changes at every press, and a job
+  // that also wanted a proof of enrolment (28 Dec 2026) was pressed for 4 minutes.
   function hopeless(s, names, now, dobKnown) {
     const key = names.join(" | ");
+    const by = (s.reqBy = s.reqBy || {}), n0 = s.presses || 0;
+    if (s.reqStep !== s.step) { s.reqStep = s.step; for (const k in by) delete by[k]; }
+    for (const x of names) { const b = by[x] || (by[x] = { n: 0, last: -1, at: now }); if (b.last !== n0 && now - (s.pressedAt || 0) >= 1500) { b.last = n0; b.n++; } }
+    if (now - s.hands >= STUCK.hands && now - (s.pressedAt || 0) >= 1500) {
+      const never = names.filter((x) => by[x].n >= 5 && now - by[x].at >= 60000);
+      if (never.length) return "required question left unanswered: " + never.join(" | ").slice(0, 120);
+    }
     if (!key) return "";
     if (key !== s.reqKey) { s.reqKey = key; s.reqFrom = s.presses || 0; s.reqSince = now; return ""; }
     if (now - s.hands < STUCK.hands) return "";
@@ -707,7 +717,13 @@
   const btnText = (b) => (b.textContent || b.getAttribute("aria-label") || b.value || "").replace(/\s+/g, " ").trim();
   function findButton(ids, re) {
     for (const id of ids) { const b = shownAll('[data-automation-id="' + id + '"]')[0]; if (b) return b; }
-    return shownAll('button, [role="button"], input[type="submit"]').find((b) => btnText(b).length < 40 && re.test(btnText(b))) || null;
+    // Never the site's own menu: S&P Global has "Submit A General Application"
+    // up there, which was pressed for the reset form's Submit and left the page
+    // (28 and 29 Dec 2026).
+    const all = shownAll('button, [role="button"], input[type="submit"]').filter((b) => btnText(b).length < 40 && re.test(btnText(b)) && !b.closest('nav, header, footer, [role="navigation"], [role="banner"], [data-automation-id^="navigationItem"], [data-automation-id="header"], #lazy-panel') && !/application|job|profile|\bcv\b|resume/i.test(btnText(b)));
+    const box = emailBox() || passwordBoxes()[0];
+    for (let n = box && box.parentElement; n && n !== document.body; n = n.parentElement) { const b = all.find((x) => n.contains(x)); if (b) return b; }
+    return all[0] || null;
   }
   const emailBox = () => shownAll('input[data-automation-id="email"], input[type="email"]')[0] || null;
   const passwordBoxes = () => shownAll('input[type="password"]');
@@ -917,6 +933,6 @@
     }, 1000);
   }
 
-  g.__lazyStuck = { probe, aiSeen, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS, startReset, resetState, PW_REFUSED };
+  g.__lazyStuck = { hopeless, probe, aiSeen, step, stepOther, fresh, STUCK, codeBox, resendVerification, errorHold, ERR_RELOADS, startReset, resetState, PW_REFUSED };
   try { watch(); } catch (e) {}
 })();
