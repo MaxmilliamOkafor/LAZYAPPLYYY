@@ -1217,7 +1217,7 @@
   // SmartRecruiters writes "Next" outside the button, into its component: read
   // from there (100 of 100 jobs failed on 30 Dec 2026, Next was never seen).
   const textOf = (x) => {
-    const own = clean(x.value && x.tagName === "INPUT" ? x.value : x.textContent || x.getAttribute("aria-label") || "");
+    const own = clean(x.value && x.tagName === "INPUT" ? x.value : clean(x.textContent) || x.getAttribute("aria-label") || "");
     if (own) return own;
     const h = x.querySelector && x.querySelector("slot") && x.getRootNode().host;
     return h ? clean(h.textContent || h.getAttribute("label") || h.getAttribute("aria-label") || "") : "";
@@ -1450,6 +1450,61 @@
   // Boxes for a code the site has e-mailed: nothing here can know it.
   const CODE_Q = /\b(verification|security|confirmation|access|one[- ]time) (code|pin)\b|code de (v[ée]rification|confirmation|s[ée]curit[ée])|(best[äa]tigungs|verifizierungs|sicherheits)code|c[óo]digo de (verificaci[óo]n|seguridad|verifica[çc][ãa]o)|codice di verifica|verificatiecode|kod weryfikacyjny/i;
   const codeWall = () => { const f = formRoot() || document.body; const l = deepAll(f, 'input:not([type="hidden"])').filter((e) => visible(e) && !ours(e)); const c = l.filter((e) => CODE_Q.test(labelText(e))); return c.length > 0 && c.length >= l.length - 2; };
+  // Oracle e-mails a 6-digit code to an address it knows. It is read in your own Gmail
+  // (oracleCode.js, background) and typed in; twice at most, then the job is left to you.
+  let nextAt = 0; // when Next was last pressed: only an e-mail sent after it counts
+  let codesTried = 0;
+  const codeBoxes = () => deepAll(formRoot() || document.body, 'input:not([type="hidden"])').filter((e) => visible(e) && !ours(e) && CODE_Q.test(labelText(e)));
+  const codeRefused = () => { const m = /(maximum (number of )?attempts[^.\n]{0,60}|(code|pin)[^.\n]{0,40}(invalid|incorrect|not valid|wrong|expired|doesn.t match)[^.\n]{0,30}|(invalid|incorrect|wrong|expired)[^.\n]{0,20}(code|pin))/i.exec(pageText()); return m ? m[0].trim() : ""; };
+  function typeCode(boxes, code) {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    const parts = boxes.length === 1 ? [code] : code.split("");
+    boxes.forEach((e, i) => {
+      const v = parts[i] || "";
+      e.focus();
+      for (const k of ["keydown", "keypress"]) e.dispatchEvent(new KeyboardEvent(k, { key: v.slice(-1), bubbles: true }));
+      set.call(e, v);
+      e.dispatchEvent(new InputEvent("input", { bubbles: true, data: v, inputType: "insertText" }));
+      e.dispatchEvent(new KeyboardEvent("keyup", { key: v.slice(-1), bubbles: true }));
+      e.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  async function passCode(email) {
+    if (!SITE || SITE.id !== "oracle") { await codeSent(); return false; }
+    const st = await getState();
+    const link = (st && st.links && st.links[st.currentIndex]) || {};
+    let why = "";
+    for (; codesTried < 2 && codeWall(); ) {
+      codesTried++;
+      const since = nextAt || Date.now() - 9 * 60000;
+      await setJobTimeout(360000);
+      await say("Reading the code Oracle e-mailed you...", "In your Gmail, up to 2 min");
+      log("info", "It e-mailed a code: looking for it in Gmail");
+      const r = await send({ type: "LAZY_ORACLE_CODE", tenant: location.hostname.split(".")[0], company: link.companyName || "", email: email || "", since });
+      if (!r || !r.ok || !/^\d{4,8}$/.test(String(r.code || ""))) { why = (r && r.why) || "Gmail could not be read"; break; }
+      const boxes = codeBoxes();
+      if (!boxes.length) break;
+      if (boxes.length > 1 && boxes.length !== String(r.code).length) { why = "the code has " + String(r.code).length + " digits for " + boxes.length + " boxes"; break; }
+      typeCode(boxes, String(r.code));
+      await sleep(1200);
+      if (codeWall()) { const v = buttons(document).find((x) => /^(verify|v(é|e)rifier|best(ä|ae)tigen|verificar|verifica|submit|confirm|continue|next)$/i.test(textOf(x)) && usable(x)); if (v) v.click(); }
+      const got = await waitFor(() => (!codeWall() ? "in" : codeRefused() ? "no" : null), 25000, 400);
+      if (got === "in") { log("info", "Oracle accepted the e-mailed code"); await sleep(600); await drawn2(25000); return true; }
+      why = got === "no" ? "Oracle refused the code: " + codeRefused().slice(0, 100) : "Oracle did not react to the code";
+      log("warn", why);
+      if (/maximum/i.test(why)) break;
+      const more = codesTried < 2 && buttons(document).find((x) => /^(send|request|get) (a )?new code$|^resend( code)?$/i.test(textOf(x)) && usable(x));
+      if (!more) break;
+      nextAt = Date.now();
+      more.click();
+      await sleep(1500);
+    }
+    if (!codeWall()) return true;
+    await leave("skipped", "oracle e-mailed you a code to type in before the form, and it could not be entered (" + (why || "no code") + "). Nothing was sent; apply to this one by hand", "verify");
+    return false;
+  }
+  // Oracle's "Terms and Conditions" page before the form: its one button is AGREE (Co-op, 31 Dec 2026).
+  const termsGate = () => SITE && SITE.id === "oracle" && /terms (and|&) conditions|privacy (notice|policy|statement)/i.test(pageText()) && buttons(document).find((x) => /^(i )?(agree|accept)$/i.test(textOf(x)) && !x.closest('[class*="cookie" i], [id*="cookie" i]') && x.closest('[class*="apply-flow" i], [class*="app-dialog" i], [role="dialog"], main, form')) || null;
   const codeSent = () => leave("skipped", SITE.id + " e-mailed you a code to type in before the form (it knows your address already). Nothing was sent; apply to this one by hand", "verify");
   // "Choose how you'd like to fill out your application form ... manually".
   const byHand = () => { if (boxes()) return null; const l = deepAll(document, 'a, button, [role="button"], [role="link"], [tabindex="0"]').filter((x) => visible(x) && !ours(x) && /\b(manually|manuell|manuellement|manualmente|handmatig|r[ęe]cznie)\b/i.test(x.textContent) && clean(x.textContent).length < 90); return l.sort((a, b) => a.textContent.length - b.textContent.length)[0] || null; };
@@ -1569,7 +1624,7 @@
         }
       }
       if (accountWall(formRoot())) return leave("skipped", SITE.id + " needs an account on its own site (sign-in or password); not created by the automation");
-      if (T.verify.test(pageText()) && !deepAll(formRoot() || document, 'input[type="email"]').some(visible)) return leave("skipped", SITE.id + " sent a verification code or link to your email; it is needed before applying");
+      if (T.verify.test(pageText()) && !(SITE.id === "oracle" && codeWall()) && !deepAll(formRoot() || document, 'input[type="email"]').some(visible)) return leave("skipped", SITE.id + " sent a verification code or link to your email; it is needed before applying");
 
       await sleep(700);
       const p = await loadProfile();
@@ -1585,7 +1640,8 @@
       let missing = [];
       for (let step = 1; step <= 10; step++) {
         if (step > 1 || SITE.id === "oracle") await drawn2(25000);
-        if (codeWall()) return codeSent();
+        if (codeWall() && !(await passCode(b.email))) return;
+        { const t = termsGate(); if (t) { log("info", "Accepting the application's Terms and Conditions page"); t.click(); await sleep(900); await drawn2(25000); } }
         if (step > 1 && backOnAd()) {
           const k = "lazyOracleBack:" + a.currentIndex;
           if (sessionStorage.getItem(k)) return leave("failed", "The site went back to the job ad twice", "open");
@@ -1614,11 +1670,12 @@
         // Dayforce: each part has its own "Update", which keeps what was typed.
         if (SITE.update) for (const u of deepAll(document, SITE.update.join(", ")).filter((x) => visible(x) && !x.disabled)) { u.click(); await sleep(1500); }
         await spotlight(nxt);
+        nextAt = Date.now();
         nxt.click();
         const moved = await waitFor(() => (pageText().length + ":" + deepAll(document, "input, select, textarea").length) !== sig || T.success.test(pageText()), 12000, 400);
         await sleep(900);
         const errs = flagged(formRoot() || document.body);
-        if (codeWall()) return codeSent();
+        if (codeWall()) { if (!(await passCode(b.email))) return; continue; }
         if (!moved && captcha()) return leave("failed", SITE.id + " shows a robot check (not solved by the automation)", "captcha");
         if (!moved && errs.length) return leave("failed", "The form did not accept step " + step + ": " + errs.join(" | ").slice(0, 300), "validation");
         if (T.success.test(pageText()) && !T.success.test(beforeText)) break;
@@ -1733,7 +1790,7 @@
     setInterval(() => { if (location.href !== last) { last = location.href; setTimeout(run, 900); } }, 1000);
   }
   g.__lazyMultiAtsRun = run;
-  const api = { ours, textOf, countryNames, codeWall, byHand, stillAsking, pageText, listFor, uploading, SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
+  const api = { termsGate, passCode, ours, textOf, countryNames, codeWall, byHand, stillAsking, pageText, listFor, uploading, SITES, siteFor, frameSite, role, labelText, collect, basics, phoneParts, pickIndex, fillOne, comboOpen, comboClose, codePicker, formRoot, opener, submitButton, nextButton, accountWall, flagged, urlSaysSent, asDate, isoDate, aiAnswers, fillStep, setSite: (s) => { SITE = s; }, T };
   g.__lazyMultiAtsApi = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

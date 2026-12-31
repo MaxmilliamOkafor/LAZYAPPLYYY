@@ -56,5 +56,13 @@ const ed = (n) => Array.from({ length: n }, (_, i) => ({ url: 'https://jobs.work
   while (t.I.run && steps < 400) { const b = t.ids().filter((x) => t.I.run.workers[x].idx != null); if (!b.length) break; steps++; idle += 3 - b.length; for (const x of b) if (t.I.run && t.I.run.workers[x] && t.I.run.workers[x].idx != null) await t.done(x); }
   console.log('160 jobs, 40 on one site: ' + steps + ' rounds, ' + idle + ' idle tab-rounds');
   ok(t.over && steps <= 58, 'no long one-site tail: ' + steps + ' rounds (54 is the best possible)');
+  // 5) everything done but Workable's paused jobs: each tab says so and offers to finish (31 Dec: 16 min of it looked like a crash)
+  t = await make([...gh(2), ...ed(2)]); const prog = (id) => new Promise((r) => t.P.route({ type: 'PARALLEL_WHOAMI' }, { tab: { id } }, (x) => r(x.progress), () => r(null)));
+  await t.local.set({ lazyWorkableHold: { until: 1e12 + 9e6 } });
+  const wk = t.ids().find((x) => /workable/.test(t.urls[x])); { const k = 'applicationState@w' + wk, s = JSON.parse(JSON.stringify(t.store[k])); s.links[t.I.run.workers[wk].idx].status = 'held'; await t.local.set({ [k]: s }); await t.msg(wk); }
+  ok(!(await prog(wk)).last, 'another tab still works: not the end');
+  for (const x of t.ids()) if (t.I.run.workers[x].idx != null) await t.done(x);
+  let g = await prog(wk); ok(g.last && g.left === 2 && t.ids().every((x) => /waiting\.html$/.test(t.urls[x])), 'only paused Workable jobs left: ' + JSON.stringify(g));
+  await t.local.set({ lazyWorkableHold: { until: 1 } }); await t.I.watch(); g = await prog(wk); ok(!g.last && t.ids().some((x) => /workable/.test(t.urls[x])), 'the pause over, they are applied to');
   console.log('idletab: ' + pass + ' passed, ' + fail + ' failed'); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

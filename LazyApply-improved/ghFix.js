@@ -292,7 +292,7 @@
     ["first", /^(legal |preferred )?first name$|^given name$|^forename$|^vorname$/],
     ["last", /^(legal )?(last name|surname|family name)$|^(nachname|familienname)$/],
     ["name", /^(your )?(full |legal )?name$|^name and surname$|^first and last name$/],
-    ["email", /^(your )?e ?mail( address)?$/],
+    ["email", /^(your )?e ?mail( address)?$|^(please )?(confirm|re ?enter|re ?type|repeat|verify) (your )?e ?mail( address)?$|^e ?mail( address)? confirmation$/],
     ["phone", /^(your )?(mobile |cell |contact )?(phone|telephone)( number)?$|^mobile( number)?$|^telefon(nummer)?$/],
     ["linkedin", /^(please )?((link|share|provide|enter|add|paste|include|insert|give us) )?((a |the )?(link|url) (to|of|for) )?(your |us your )?linked ?in( profile)?( page| account)?( url| link| address)?$/],
     ["github", /^(please )?((link|share|provide|enter|add|paste|include|insert|give us) )?((a |the )?(link|url) (to|of|for) )?(your |us your )?git ?hub( profile)?( page| account)?( url| link| address)?$/],
@@ -336,6 +336,23 @@
     el.dispatchEvent(new Event("blur", { bubbles: true }));
   }
   // ------------------------------------------------ resume really attached --
+  // Ashby's "Autofill from resume" box is not a question: a CV put there makes Ashby
+  // rewrite the form a few seconds later, and Name, Phone, "Confirm your email" were
+  // emptied after they had been filled (31 Dec 2026: 6 Doit and Act jobs lost).
+  if (/(^|\.)ashbyhq\.com$/i.test(location.hostname)) {
+    const stop = (e) => {
+      const el = e.target;
+      if (e.isTrusted || !el || el.type !== "file" || el.id === "_systemfield_resume" || !(g.__lazyPick && g.__lazyPick.own())) return;
+      let box = el.parentElement;
+      for (let i = 0; i < 6 && box && !/autofill from resume/i.test(box.textContent || ""); i++) box = box.parentElement;
+      if (!box || box.querySelector("#_systemfield_resume") || box.querySelectorAll('input[type="text"], input[type="email"], textarea').length) return;
+      e.stopImmediatePropagation();
+      try { el.files = new DataTransfer().files; } catch (x) {}
+      if (e.type === "change") log("info", "the CV was not given to Ashby's autofill box, which rewrites the answers");
+    };
+    window.addEventListener("input", stop, true);
+    window.addEventListener("change", stop, true);
+  }
   const CV = /\b(resume|cv|curriculum vitae|lebenslauf)\b/i;
   // Lever prints the name against the next words ("CV.pdfATTACH RESUME/CV"):
   // read as "no file", so every Lever CV was attached twice and waited for.
@@ -579,10 +596,11 @@
         ? it.radios.map((r) => ({ el: r, t: ((r.id && document.querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest("label") || { textContent: r.value }).textContent.trim() }))
         : it.btns.map((b) => ({ el: b, t: b.textContent.trim() }));
       const ans = A.answerFor({ question: q, options: items.map((x) => x.t) }, profile(), jobPlace());
-      const hit = ans && items.find((x) => x.t === ans);
+      // "...preferred work arrangement?" with a "no preference" choice: that one.
+      const hit = (ans && items.find((x) => x.t === ans)) || (!ans && /\bprefer(red|ence)?\b/i.test(q) && /\b(work|office|remote|hybrid|location)\b/i.test(q) && items.find((x) => /\bno preference\b|\bflexible\b/i.test(x.t))) || null;
       if (!hit) { log("warn", '"' + q.slice(0, 80) + '": left for you (your profile does not settle it)' + " | options: " + items.map((x) => x.t).slice(0, 25).map((x) => String(x).slice(0, 60)).join(" / ")); return false; }
       hit.el.click();
-      log("info", '"' + q.slice(0, 80) + '" set to "' + ans.slice(0, 60) + '"');
+      log("info", '"' + q.slice(0, 80) + '" set to "' + hit.t.slice(0, 60) + '"');
       return true;
     }
     if (it.kind === "text") {
@@ -787,7 +805,7 @@
   async function ashbyLocation(early) {
     if (ashTries >= 3 || (assisting && !early)) return false;
     const err = Array.from(document.querySelectorAll('[class*="error" i], [role="alert"]')).filter(visible).map((e) => e.textContent || "").join(" ");
-    const m = /missing entry for required field:?\s*([^|\n]*?location)/i.exec(err);
+    const m = /missing entry for required field:?\s*([^|\n]*?(?:location|country (?:are you|do you|you are) [a-z ]{0,30}(?:in|from)))\b/i.exec(err);
     const empty = early ? emptyAshbyPlace() : null;
     if (!m && !empty) return false;
     const want = m ? norm(m[1]) : "";

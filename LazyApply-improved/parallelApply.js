@@ -215,7 +215,8 @@
     const done = links.filter((l) => !PENDING.has(l.status)).length;
     const wk = Object.values(run.workers).find((x) => x.slot === slot) || {};
     const helping = !!(wk.lane && wk.idx != null && links[wk.idx] && laneOf(links[wk.idx]) !== wk.lane);
-    return { slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping, why: wk.waiting && !run.master.isPaused ? wk.why || "" : "" };
+    const last = !!(wk.waiting && wk.held && workerIds().every((id) => run.workers[id].idx == null));
+    return { last, left: links.length - done, slot, slots: run.slots, done, total: links.length, paused: !!run.master.isPaused, lane: wk.lane || null, helping, why: wk.waiting && !run.master.isPaused ? wk.why || "" : "" };
   }
 
   function broadcast() {
@@ -399,6 +400,7 @@
         // on the tab, so a waiting tab never looks paused or stuck.
         w.waiting = true;
         const at = wkHeld ? new Date(Number(wkHold.until)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        w.held = heldSeen && !busySeen;
         w.why = busySeen
           ? "Waiting: another tab is applying on " + busySeen + " (one tab per site)" + (heldSeen ? "; Workable jobs resume at " + at : "")
           : heldSeen ? "Waiting: Workable asked to try again later, its jobs resume at " + at : "Waiting for the next job";

@@ -159,7 +159,10 @@
   // moment (Genesys, 14 Dec 2026: the Country list "Select One, Afghanistan,
   // Aland Islands, ..." was read as this question's and nothing was picked).
   const COUNTRY = /^(select one|afghanistan|aland islands|albania|algeria|american samoa|andorra|angola|anguilla|argentina|armenia|australia|austria)$/;
-  const foreignList = (opts) => opts.filter((o) => COUNTRY.test(norm(o.getAttribute("data-automation-label") || o.textContent))).length >= 3;
+  // A search box's list never starts with "Select One": that is a dropdown's (County,
+  // Title, Phone Device Type), nor holds the site's languages (31 Dec 2026: GE Vernova,
+  // Thales, Philips and Hitachi were given up on, each after reading one of those).
+  const foreignList = (opts) => opts.some((o) => /^select one$/i.test(String(o.getAttribute("data-automation-label") || o.textContent || "").trim())) || siteMenu(opts) || opts.filter((o) => COUNTRY.test(norm(o.getAttribute("data-automation-label") || o.textContent))).length >= 3;
   function best(opts) {
     // Your own standard answer first, whatever it is.
     let own = "";
@@ -212,6 +215,7 @@
   const claim = (kind, wants) => { if (wants) claims.set(kind, Date.now()); else claims.delete(kind); };
   const mustWait = (kind) => { for (const [k, at] of claims) if ((RANK[k] || 9) < (RANK[kind] || 9) && Date.now() - at < 9000) return true; return false; };
   const emptied = new WeakSet(); // source fields this script cleared
+  let foreignSeen = 0; // times another field's list was open instead
   async function check() {
     if (busy || !left("heardTry", 4)) return;
     const f = sourceField();
@@ -268,11 +272,13 @@
           // The list stayed open through Escape: read it as it is.
           if (!opts.length && level === 0) opts = rowsOfSearch(options());
           if (level === 0 && foreignList(opts)) {
+            foreignSeen++;
             // Not this question's list: close it, wait for the other field to
             // settle and try again later (this try is not counted).
             foreign = true;
             mark("another field's list was open (" + opts.slice(0, 3).map((o) => label(o).slice(0, 14)).join(",") + "): trying again");
-            esc(); await sleep(400);
+            esc();
+            for (let t = 0; t < 4000 && foreignList(options()); t += 200) await sleep(200);
             break;
           }
           before = new Set(opts);
@@ -288,7 +294,7 @@
         }
         if (!opened || foreign) break;
       }
-      if (!chosen(f) && foreign) { tried.set(stepKey() + "|heardTry|", Math.max(0, (tried.get(stepKey() + "|heardTry|") || 1) - 1)); return; }
+      if (!chosen(f) && foreign && foreignSeen < 15) { tried.set(stepKey() + "|heardTry|", Math.max(0, (tried.get(stepKey() + "|heardTry|") || 1) - 1)); return; }
       if (!chosen(f)) { mark("no-pick"); log("warn", '"How Did You Hear About Us?": no careers-site, job-board or Other option to pick'); }
       else { emptied.delete(f); mark("picked"); }
       try { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); } catch (e) {}

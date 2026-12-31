@@ -628,6 +628,8 @@
   // back in the shared list and is handed out again when the pause ends. In a
   // one-tab run it moves behind the other jobs; when only Workable jobs are
   // left, the tab waits for the pause to end and then applies.
+  // Every "already handled" mark of this job on this site, whatever try it was.
+  const forget = (i, link) => { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith("lazyWorkable:" + i + ":" + link.url)) sessionStorage.removeItem(k); } catch (e) {} };
   async function deferHeld(until, why) {
     const a = await getState();
     if (!a || !Array.isArray(a.links)) return;
@@ -636,7 +638,7 @@
     link.heldCount = (Number(link.heldCount) || 0) + 1;
     if (link.heldCount > MAX_HELD) return leave("skipped", why + " It was put back " + MAX_HELD + " times, so it is left for a later run.");
     // This tab may be handed the same job again later: let it act then.
-    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    forget(a.currentIndex, link);
     const back = "Workable is refusing applications for now (its own \"please try again later\"). This job was not sent and will be applied to after " + clock(until) + ".";
     log("warn", back);
     if (await inParallel()) {
@@ -676,7 +678,7 @@
     }
     const b = await getState();
     if (b && b.links && b.links[b.currentIndex]) { b.links[b.currentIndex].status = "pending"; await saveState(b); }
-    try { sessionStorage.removeItem("lazyWorkable:" + a.currentIndex + ":" + link.url); } catch (e) {}
+    forget(a.currentIndex, link);
     location.reload();
   }
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -854,13 +856,20 @@
       };
       const want = jobKey(String(link.url)), here = jobKey(location.href);
       if (want && here && want !== here && /^(jobs|apply)\./.test(location.hostname) && new URL(link.url).hostname === location.hostname) return;
-      const onceKey = "lazyWorkable:" + a.currentIndex + ":" + link.url;
+      // heldCount: a job put back by a pause and handed out again is a new try. The
+      // mark left on the job board stayed there (the pause clears only the company
+      // page's), so the tab did nothing for 5 minutes and the job was dropped (31 Dec 2026, twice).
+      const onceKey = "lazyWorkable:" + a.currentIndex + ":" + link.url + (link.heldCount ? ":" + link.heldCount : "");
       if (sessionStorage.getItem(onceKey)) return;
       sessionStorage.setItem(onceKey, "1");
 
       // A job-board link goes to the company's own Workable form when it
       // has one: the board refuses most applications with "please try again
       // later" (8 Dec run: 0 of 77), the company page takes them.
+      if (/^jobs\.workable\.com$/i.test(location.hostname) && /^https:\/\/apply\.workable\.com\//i.test(String(link.wkResolved || ""))) {
+        location.replace(link.wkResolved); // its own form was found the first time
+        return;
+      }
       const boardId = /^jobs\.workable\.com$/i.test(location.hostname) ? (/\/view\/([A-Za-z0-9]{8,40})/.exec(location.pathname) || [])[1] : "";
       if (boardId && !link.wkResolved) {
         await say("Applying Now...", "Finding the company's own Workable form");

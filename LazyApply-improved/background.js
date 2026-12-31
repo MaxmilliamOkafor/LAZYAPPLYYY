@@ -74,6 +74,7 @@ try {
 // Workday "verify your email": its message read in Gmail (see wdVerify.js).
 try {
   importScripts("wdVerify.js");
+  importScripts("oracleCode.js"); // the code Oracle e-mails before its form
 } catch (error) {
   console.error("Workday email check failed to load", error);
 }
