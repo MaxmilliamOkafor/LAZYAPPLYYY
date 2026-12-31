@@ -302,10 +302,41 @@
     });
   }
 
+  // The free site whose jobs alone take longer than an even share per tab, or "".
+  function longSite(links, taken, busySites, held) {
+    const tabs = workerIds().length;
+    if (tabs < 2) return "";
+    const count = new Map();
+    let all = 0;
+    links.forEach((l, i) => {
+      if (!PENDING.has(l.status) || taken.has(i) || l.lazyLate || held(l)) return;
+      all++;
+      const k = siteKey(l.url);
+      count.set(k, (count.get(k) || 0) + 1);
+    });
+    let best = "", n = 2;
+    for (const [k, c] of count) if (c > n && c * tabs > all && !busySites.has(k)) { best = k; n = c; }
+    return best;
+  }
+
+  // A tab with nothing to do yet leaves the last job's page: left there it looked
+  // crashed, and other extensions went on pressing its buttons (31 Dec, CrowdStrike).
+  async function park(tabId) {
+    const w = run && run.workers[tabId];
+    if (!w || w.parked) return;
+    try {
+      const url = chrome.runtime.getURL("waiting.html");
+      w.parked = true;
+      await save();
+      await chrome.tabs.update(tabId, { url });
+    } catch (e) {}
+  }
+
   // Hands the worker its next job (or parks / closes it). Call inside serial().
   async function claimNext(tabId) {
     if (!run || !run.workers[tabId]) return;
     const w = run.workers[tabId];
+    if (w.site) w.lastSite = w.site;
     w.idx = null;
     w.site = "";
     if (run.master.isPaused) {
@@ -317,6 +348,7 @@
       w.waiting = true;
       w.why = "Waiting: LazyApply's server is not answering. The run goes on by itself when it does";
       await save();
+      await park(tabId);
       broadcast();
       return;
     }
@@ -338,6 +370,11 @@
     const lanes = w.lane ? (strict ? [(l) => laneOf(l) === w.lane] : [(l) => laneOf(l) === w.lane, () => true]) : [() => true];
     // Second tries come last, whatever their lane.
     const passes = lanes.map((f) => (l) => !l.lazyLate && f(l)).concat(lanes);
+    // One tab per site: a site with more jobs left than one tab's share would be
+    // all that is left at the end, with the other tabs idle (31 Dec: Doit had 40
+    // of the last 120 jobs). A tab starts on it now, while the others still have work.
+    const long = strict ? "" : longSite(links, taken, busySites, (l) => wkHeld && isWk(l));
+    if (long) passes.unshift((l) => !l.lazyLate && siteKey(l.url) === long);
     for (const ok of passes) {
       for (let i = 0; i < links.length; i++) {
         if (!PENDING.has(links[i].status) || taken.has(i) || !ok(links[i])) continue;
@@ -366,6 +403,7 @@
           ? "Waiting: another tab is applying on " + busySeen + " (one tab per site)" + (heldSeen ? "; Workable jobs resume at " + at : "")
           : heldSeen ? "Waiting: Workable asked to try again later, its jobs resume at " + at : "Waiting for the next job";
         await save();
+        await park(tabId);
         broadcast();
         return;
       }
@@ -380,6 +418,8 @@
     }
     w.waiting = false;
     w.why = "";
+    w.parked = false;
+    w.reopened = 0;
     w.idx = pick;
     w.site = siteKey(links[pick].url);
     w.claimedAt = Date.now();
@@ -545,6 +585,7 @@
     }
     run.master.currentIndex = run.master.links.filter((l) => !PENDING.has(l.status)).length;
     w.idx = null;
+    w.lastSite = w.site;
     w.site = "";
     await save();
     await claimNext(tabId);
@@ -690,10 +731,19 @@
     return true;
   }
 
+  // A "done" or "stuck" from the page of the job before, sent after the next job
+  // was handed out: it would end a job whose page has not even opened.
+  function fromOldPage(id) {
+    const w = run && run.workers[id];
+    const old = !!(w && w.idx != null && w.claimedAt && w.openedAt === 0);
+    if (old) say("info", "Tab " + w.slot + ": a late message from the job before was left aside");
+    return old;
+  }
+
   async function handleWorkerMessage(id, type, request, sendResponse) {
     {
       if (type === "OPEN_NEXT_LINK" || type === "AUTOMATION_COMPLETE") {
-        await serial(() => finishJob(id));
+        await serial(() => (fromOldPage(id) ? null : finishJob(id)));
         sendResponse({ success: true, tabId: id });
       } else if (type === "AUTOMATION_CONTROL") {
         if (request.action === "PAUSE" || request.action === "RESUME") setPaused(request.action === "PAUSE").catch(() => {});
@@ -732,6 +782,19 @@
     touch(tabId);
     if (!tab || !tab.url || run.workers[tabId].idx == null) return true;
     if (!(changeInfo.url || changeInfo.status === "complete")) return true;
+    if (/^chrome-extension:/i.test(tab.url)) return true; // our own waiting page
+    // The page before went somewhere by itself and so stopped the new job from
+    // opening (another extension pressed its button): open the new job again.
+    {
+      const w = run.workers[tabId], link = run.master.links[w.idx], at = siteKey(tab.url);
+      if (!w.openedAt && w.lastSite && at === w.lastSite && at !== siteKey(link.url) && (w.reopened || 0) < 2) {
+        w.reopened = (w.reopened || 0) + 1;
+        save();
+        say("info", "Tab " + w.slot + ": the page before was still moving, the job is opened again");
+        chrome.tabs.update(tabId, { url: link.url }).catch(() => {});
+        return true;
+      }
+    }
     if (!run.workers[tabId].openedAt && !/^about:/i.test(tab.url)) { run.workers[tabId].openedAt = Date.now(); save(); }
     if (changeInfo.status === "complete" && /^https?:/i.test(tab.url)) {
       g.executeScripts(tabId, [{ file: "jquery.min.js" }, { file: "inject-autofill-template.js" }, { file: "autoFillTemplate.bundle.js" }]);
@@ -882,6 +945,7 @@
     await serial(async () => {
       if (!run || !run.workers[id] || run.workers[id].idx == null) return;
       if (run.master.isPaused) { paused = true; return; }
+      if (fromOldPage(id)) return;
       const w = run.workers[id];
       const link = run.master.links[w.idx];
       // "Already applied" on the page this run's own Submit led to: that is its confirmation.
