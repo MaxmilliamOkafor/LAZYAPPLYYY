@@ -36,6 +36,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const done = (id, wander) => ev(async ({ id, wander }) => { const I = self.LazyParallel._internal, k = 'applicationState@w' + id, s = (await chrome.storage.local.get(k))[k]; Object.assign(s.links[I.run.workers[id].idx], { status: 'completed', currentState: 'completed' }); await chrome.storage.local.set({ [k]: s });
       if (wander) await chrome.scripting.executeScript({ target: { tabId: id }, func: () => { setTimeout(() => { location.href = location.pathname + '/next-step'; }, 150); } });
       await I.finishJob(id); }, { id, wander });
+    { const p = await c.newPage(); await p.goto('chrome://extensions'); await sleep(800); const on = await p.evaluate(() => new Promise((r) => chrome.developerPrivate.getExtensionsInfo({}, (x) => r(x.filter((y) => y.state === 'ENABLED').map((y) => y.name + ' ' + y.version))))); await p.close(); ok(on.length === exts.split(',').length, 'every extension asked for is loaded', on); console.log('     ' + on.join(' | ')); }
     let s = await settle(); ok(s.w.length === 3 && s.w.every((x) => x.opened), 'three windows, each on its own job', s);
     ok(s.w.filter((x) => /\/doit\//.test(x.want)).length === 1, 'one window starts on the big site at once', s.w.map((x) => x.want));
     // the page of the finished job goes on moving by itself
