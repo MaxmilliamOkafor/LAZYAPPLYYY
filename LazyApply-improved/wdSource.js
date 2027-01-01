@@ -1496,6 +1496,8 @@
   async function resumeFile() {
     if (busy || !left("cv", 2) || Date.now() - lastTyping < 2500) return;
     if (Date.now() - filePutAt < 20000) { errSeenAt = 0; return; }
+    // Job Genie is making this job's CV: it puts it in, and Save and Continue waits for it.
+    if (g.__lazyTailor && g.__lazyTailor.pending()) { errSeenAt = 0; return; }
     // The error can be Workday's inline message or only the "Errors Found"
     // banner at the top; the upload box is then found from the page itself.
     const ERR = /(upload a file|resume|\bcv\b)[^.]{0,80}\brequired\b/i;

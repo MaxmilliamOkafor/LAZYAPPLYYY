@@ -965,19 +965,49 @@
     const cut = v.slice(0, max), at = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("; "));
     return at > max * 0.5 ? cut.slice(0, at + 1).replace(/;$/, ".") : cut.replace(/\s+\S*$/, "").replace(/[,;:\s]+$/, "");
   }
+  // JOB GENIE'S TAILORED CV STAYS (31 Dec 2026, 26 SmartRecruiters jobs). The
+  // site empties its upload box once a file is in, which read as "no CV yet":
+  // the general CV went in after the tailored one (AECOM, Tieto), into the box
+  // for other documents. A file put in by another extension is noted here.
+  let putting = false, theirs = "", mine = 0;
+  const tailor = () => g.__lazyTailor;
+  if (typeof document !== "undefined") document.addEventListener("change", (e) => {
+    if (putting) return;
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    const f = el && el.type === "file" && el.files && el.files[0];
+    if (f && !COVER.test(f.name.replace(/[_-]/g, " ")) && !/^image\//.test(f.type || "")) theirs = f.name;
+  }, true);
+  /** Waits while Job Genie makes or attaches this job's CV and letter. */
+  async function tailored() {
+    const T = tailor();
+    try { if (T && T.pending()) { await T.wait(); await sleep(500); return true; } } catch (e) {}
+    return false;
+  }
   async function uploadFile(input, p) {
     if (!p.fileUrl) return false;
+    // The form itself says the CV is missing: then it goes in again, whoever's it was.
+    const asked = /resume|r[eé]sum[eé]|\bcv\b|lebenslauf|curriculum/i.test(flagged(formRoot() || document.body).join(" "));
+    if (theirs && !asked) { log("info", "The CV already on this form stays: " + theirs); return true; }
+    // SmartRecruiters has two boxes for the CV, filled once each.
+    if (mine >= 2 && SITE && SITE.id === "smartrecruiters" && !asked) return true;
     const res = await send({ method: "getFile", fileURL: p.fileUrl, name: p.fileName || "resume.pdf" });
     if (!res || !res.arrayBuffer) throw new Error("Could not download the resume file");
     const file = new File([new Uint8Array(res.arrayBuffer).buffer], res.fileName || p.fileName || "resume.pdf", { type: res.type || "application/pdf" });
+    // Attached while this one was being fetched.
+    if (theirs && !asked) return true;
     const dt = new DataTransfer();
     dt.items.add(file);
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files").set.call(input, dt.files);
-    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    putting = true;
+    try {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "files").set.call(input, dt.files);
+      input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    } finally { putting = false; }
+    mine++;
     log("info", "Resume attached: " + file.name);
     return true;
   }
+  const files = (root) => deepAll(root || document, 'input[type="file"]').some((x) => !ours(x));
   const isChecked = (x) => x.checked === true || x.getAttribute("aria-checked") === "true" || x.tagName === "SPL-RADIO" && !!(x.shadowRoot && x.shadowRoot.querySelector("input:checked, [aria-checked='true']"));
   async function tick(x, on) {
     if (isChecked(x) === on) return true;
@@ -1573,6 +1603,7 @@
       ranHere = true;
       sessionStorage.setItem(onceKey, String(times + 1));
 
+      theirs = ""; mine = 0;
       link.status = "inProgress";
       await saveState(a);
       await setJobTimeout(360000);
@@ -1662,6 +1693,8 @@
         await uploadsDone(root);
         if (sub && (!nxt || T.submit.test(textOf(sub)))) break;
         if (!nxt) break;
+        // The upload box is on this page: Job Genie's CV and letter go in before it is left.
+        if (mine || theirs || files(root)) await tailored();
         // Next step: required fields first, or the form will not move.
         if (missing.length) log("warn", "Step " + step + ": required without an answer: " + missing.join(" | "));
         await say("Next step...", textOf(nxt));
@@ -1689,8 +1722,11 @@
       }
       if (missing.length) log("warn", "No answer for required: " + missing.join(" | "));
       if (captcha()) return leave("failed", SITE.id + " shows a captcha before Submit (not solved by the automation)", "captcha");
-      const root = formRoot() || document.body;
       if (codeWall()) return codeSent();
+      // NOTHING IS SENT WHILE THE CV IS STILL BEING MADE. Greenhouse, Ashby and
+      // Workable waited; the sites filled here never did (31 Dec 2026).
+      if (await tailored()) await uploadsDone(formRoot() || document.body);
+      const root = formRoot() || document.body;
       const submit = submitButton(root);
       if (submit) await waitFor(() => usable(submit) || !submit.isConnected, 8000, 300);
       if (!submit) return leave("failed", "No Submit button on the " + SITE.id + " form", "submit");

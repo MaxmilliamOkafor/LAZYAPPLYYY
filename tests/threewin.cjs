@@ -53,6 +53,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const id0 = s.w.find((x) => x.idx != null).id;
     const ctl = await c.newPage(); await ctl.goto('chrome-extension://pgnfaifdbfoiehcndkoeemaifhhbgkmm/debugger.html');
     const si = await c.newPage(); await si.goto('chrome://serviceworker-internals/'); await sleep(1500);
+    await si.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => /^stop$/i.test(b.textContent.trim()) && b.offsetParent), null, { timeout: 15000, polling: 200 }).catch(() => {}); // drawn a moment later on a busy machine
     const stopped = await si.evaluate(async () => { const all = [...document.querySelectorAll('button')].filter((b) => /^stop$/i.test(b.textContent.trim()) && b.offsetParent); const seen = []; const look = () => { const m = /Running Status: (\w+)/.exec(document.body.innerText.replace(/\s+/g, ' ')); if (m && seen[seen.length - 1] !== m[1]) seen.push(m[1]); }; look(); all.forEach((b) => b.click()); for (let i = 0; i < 400; i++) { look(); await new Promise((r) => setTimeout(r, 10)); } return { seen, pressed: all.length, html: all.length ? '' : [...document.querySelectorAll('button')].map((b) => b.outerHTML).join('').slice(0, 600), text: (document.body.innerText.replace(/\s+/g, ' ').match(/pgnfaif.{0,300}/) || [''])[0] }; });
     const gone = stopped.seen.includes('STOPPED') // the waiting page asks every 3 s, so it is soon started again;
     ok(gone, 'the background was stopped in the middle of a job', stopped);
